@@ -214,7 +214,17 @@ fn unwind(spec: &JValue, docs: Vec<JValue>) -> Result<Vec<JValue>, ApiError> {
                     out.push(JValue::Object(n));
                 }
             }
-            Some(JValue::Array(_)) | Some(JValue::Null) | None => {
+            // kept on request: an empty array leaves without the field (as MongoDB's), null
+            // stays null
+            Some(JValue::Array(_)) => {
+                if keep_empty {
+                    let mut n = o.clone();
+                    remove_path(&mut n, &p);
+                    with_index(&mut n, None);
+                    out.push(JValue::Object(n));
+                }
+            }
+            Some(JValue::Null) | None => {
                 if keep_empty {
                     let mut n = o.clone();
                     with_index(&mut n, None);

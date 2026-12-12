@@ -127,6 +127,8 @@ fn value(v: &JValue) -> Result<(String, &'static str), ApiError> {
 fn query_of(op: &str, spec: &JValue, n: &Naming) -> Result<String, ApiError> {
     let o = match spec {
         JValue::Object(o) => o,
+        // a query string as it is
+        JValue::Str(q) if op == "queryString" || op == "lucene" => return Ok(q.to_string()),
         _ => return Err(bad(format!("{op} takes an object"))),
     };
     let path = || o.get("path").ok_or_else(|| bad(format!("{op} needs a path")));
@@ -253,14 +255,11 @@ fn query_of(op: &str, spec: &JValue, n: &Naming) -> Result<String, ApiError> {
                 format!("{}:*", escape_field(p))
             }
         }
-        "queryString" | "lucene" => match spec {
-            JValue::Str(q) => q.to_string(),
-            _ => o
-                .get("query")
-                .and_then(JValue::as_str)
-                .ok_or_else(|| bad(format!("{op} needs a query")))?
-                .to_string(),
-        },
+        "queryString" | "lucene" => o
+            .get("query")
+            .and_then(JValue::as_str)
+            .ok_or_else(|| bad(format!("{op} needs a query")))?
+            .to_string(),
         "compound" => {
             let list = |k: &str| -> Result<Vec<String>, ApiError> {
                 match o.get(k) {
@@ -317,6 +316,23 @@ const OPERATORS: &[&str] = &[
     "queryString",
     "lucene",
     "compound",
+];
+
+/// A stage's options besides its operator: LoungeDB's (`view`) and Atlas Search's (those
+/// not used here are accepted and ignored).
+const STAGE_OPTIONS: &[&str] = &[
+    "index",
+    "view",
+    "sort",
+    "facet",
+    "count",
+    "highlight",
+    "returnStoredSource",
+    "scoreDetails",
+    "searchAfter",
+    "searchBefore",
+    "tracking",
+    "concurrent",
 ];
 
 /// The search index a stage names (`ddoc/name`, or a name), or the only one.
@@ -468,6 +484,16 @@ pub(crate) fn search_stage(
         }
     };
     let filter = crate::access::doc_filter(ctx.h, ctx.req)?;
+    // an option or operator not known is a mistake, not "everything"
+    if let Some(k) = o
+        .keys()
+        .find(|k| !OPERATORS.contains(&&***k) && !STAGE_OPTIONS.contains(&&***k))
+    {
+        return Err(bad(format!(
+            "{kind} has no option or operator {k} (operators: {})",
+            OPERATORS.join(", ")
+        )));
+    }
     // the query: the operator (for $searchMeta: the facet's operator, or the count's)
     let facet = o.get("facet");
     let op_holder = match facet {

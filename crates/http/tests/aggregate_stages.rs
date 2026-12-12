@@ -532,3 +532,664 @@ async fn view_text_many_and_quoted_ids() {
     let none = find(json!({"$text": "value:odd", "key": {"$gte": 5000}})).await;
     assert!(none.is_empty());
 }
+
+/// Each expression on one document, with MongoDB's answer.
+#[tokio::test]
+async fn expression_operators() {
+    let app = setup().await;
+    let doc = json!({"a": 5, "b": -2.5, "s": "  Hello World  ", "w": "café", "arr": [3, 1, 2],
+        "t": [true, 1, "x"], "f": [true, false], "o": {"x": 1, "y": {"z": 2}}, "n": null,
+        "d": "2024-03-05T14:07:09.123Z", "dot.ted": 7});
+    let cases: Vec<(Value, Value)> = vec![
+        // fields, literals, variables
+        (json!({"$literal": "$a"}), json!("$a")),
+        (json!({"$getField": "dot.ted"}), json!(7)),
+        (json!({"$getField": {"field": "x", "input": "$o"}}), json!(1)),
+        (
+            json!({"$setField": {"field": "q", "input": "$o", "value": 9}}),
+            json!({"x": 1, "y": {"z": 2}, "q": 9}),
+        ),
+        (
+            json!({"$unsetField": {"field": "x", "input": "$o"}}),
+            json!({"y": {"z": 2}}),
+        ),
+        (
+            json!({"$let": {"vars": {"k": 3}, "in": {"$multiply": ["$$k", "$a"]}}}),
+            json!(15),
+        ),
+        (
+            json!({"$map": {"input": "$arr", "as": "v", "in": {"$add": ["$$v", 1]}}}),
+            json!([4, 2, 3]),
+        ),
+        (
+            json!({"$filter": {"input": "$arr", "cond": {"$gt": ["$$this", 1]}}}),
+            json!([3, 2]),
+        ),
+        (
+            json!({"$filter": {"input": "$arr", "cond": {"$gt": ["$$this", 0]}, "limit": 2}}),
+            json!([3, 1]),
+        ),
+        (
+            json!({"$reduce": {"input": "$arr", "initialValue": 0, "in": {"$add": ["$$value", "$$this"]}}}),
+            json!(6),
+        ),
+        // arithmetic
+        (json!({"$add": ["$a", 1, 2.5]}), json!(8.5)),
+        (json!({"$subtract": ["$a", 7]}), json!(-2)),
+        (json!({"$multiply": [2, 3, 4]}), json!(24)),
+        (json!({"$divide": [7, 2]}), json!(3.5)),
+        (json!({"$mod": [17, 5]}), json!(2)),
+        (json!({"$pow": [2, 10]}), json!(1024)),
+        (json!({"$log": [100, 10]}), json!(2.0)),
+        (json!({"$abs": "$b"}), json!(2.5)),
+        (json!({"$floor": "$b"}), json!(-3)),
+        (json!({"$ceil": "$b"}), json!(-2)),
+        (json!({"$sqrt": 16}), json!(4.0)),
+        (json!({"$exp": 0}), json!(1.0)),
+        (json!({"$ln": 1}), json!(0.0)),
+        (json!({"$round": [5.4567, 2]}), json!(5.46)),
+        (json!({"$trunc": [-3.7, 0]}), json!(-3)),
+        (json!({"$add": ["$n", 1]}), json!(null)),
+        // strings
+        (json!({"$concat": ["a", "-", "b"]}), json!("a-b")),
+        (json!({"$concat": ["a", "$n"]}), json!(null)),
+        (json!({"$toLower": "ABc"}), json!("abc")),
+        (json!({"$toUpper": "abC"}), json!("ABC")),
+        (json!({"$trim": {"input": "$s"}}), json!("Hello World")),
+        (json!({"$ltrim": {"input": "$s"}}), json!("Hello World  ")),
+        (json!({"$rtrim": {"input": "$s"}}), json!("  Hello World")),
+        (json!({"$trim": {"input": "xxhixx", "chars": "x"}}), json!("hi")),
+        (json!({"$substrCP": ["$w", 2, 2]}), json!("fé")),
+        (json!({"$substrBytes": ["abcdef", 1, 3]}), json!("bcd")),
+        (json!({"$substr": ["abcdef", 2, 2]}), json!("cd")),
+        (json!({"$strLenCP": "$w"}), json!(4)),
+        (json!({"$strLenBytes": "$w"}), json!(5)),
+        (json!({"$strcasecmp": ["abc", "ABD"]}), json!(-1)),
+        (json!({"$indexOfCP": ["café au lait", "au"]}), json!(5)),
+        (json!({"$indexOfBytes": ["café au lait", "au"]}), json!(6)),
+        (json!({"$indexOfCP": ["abc", "z"]}), json!(-1)),
+        (json!({"$indexOfCP": ["abcabc", "b", 2]}), json!(4)),
+        (json!({"$indexOfCP": ["abcabc", "b", 2, 4]}), json!(-1)),
+        (json!({"$indexOfCP": ["abc", "", 1]}), json!(1)),
+        (json!({"$indexOfBytes": ["café café", "é", 5]}), json!(9)),
+        (json!({"$indexOfBytes": ["café", "é", 0, 4]}), json!(-1)),
+        (json!({"$split": ["a,b,c", ","]}), json!(["a", "b", "c"])),
+        (
+            json!({"$replaceOne": {"input": "aXbXc", "find": "X", "replacement": "-"}}),
+            json!("a-bXc"),
+        ),
+        (
+            json!({"$replaceAll": {"input": "aXbXc", "find": "X", "replacement": "-"}}),
+            json!("a-b-c"),
+        ),
+        (
+            json!({"$regexMatch": {"input": "Hello", "regex": "^h", "options": "i"}}),
+            json!(true),
+        ),
+        (
+            json!({"$regexFind": {"input": "a1b22", "regex": "[0-9]+"}}),
+            json!({"match": "1", "idx": 1, "captures": []}),
+        ),
+        (
+            json!({"$size": {"$regexFindAll": {"input": "a1b22c333", "regex": "[0-9]+"}}}),
+            json!(3),
+        ),
+        // types and conversions
+        (json!({"$toString": 42}), json!("42")),
+        (json!({"$toInt": "12"}), json!(12)),
+        (json!({"$toInt": 3.9}), json!(3)),
+        (json!({"$toLong": "7"}), json!(7)),
+        (json!({"$toDouble": "2.5"}), json!(2.5)),
+        (json!({"$toDecimal": 1}), json!(1.0)),
+        (json!({"$toBool": 0}), json!(false)),
+        (json!({"$toBool": "x"}), json!(true)),
+        (
+            json!({"$convert": {"input": "abc", "to": "int", "onError": -1}}),
+            json!(-1),
+        ),
+        (json!({"$convert": {"input": "$n", "to": "int", "onNull": 0}}), json!(0)),
+        (json!({"$isNumber": "$a"}), json!(true)),
+        (json!({"$isNumber": "5"}), json!(false)),
+        (json!({"$isArray": "$arr"}), json!(true)),
+        (json!({"$type": "$o"}), json!("object")),
+        (json!({"$type": "$arr"}), json!("array")),
+        (json!({"$type": "$s"}), json!("string")),
+        (json!({"$type": "$n"}), json!("null")),
+        (json!({"$type": "$missing"}), json!("missing")),
+        // arrays
+        (json!({"$size": "$arr"}), json!(3)),
+        (json!({"$arrayElemAt": ["$arr", -1]}), json!(2)),
+        (json!({"$first": "$arr"}), json!(3)),
+        (json!({"$last": "$arr"}), json!(2)),
+        (json!({"$firstN": {"input": "$arr", "n": 2}}), json!([3, 1])),
+        (json!({"$lastN": {"input": "$arr", "n": 2}}), json!([1, 2])),
+        (json!({"$maxN": {"input": "$arr", "n": 2}}), json!([3, 2])),
+        (json!({"$minN": {"input": "$arr", "n": 2}}), json!([1, 2])),
+        (json!({"$slice": ["$arr", 1, 5]}), json!([1, 2])),
+        (json!({"$slice": ["$arr", -2]}), json!([1, 2])),
+        (json!({"$reverseArray": "$arr"}), json!([2, 1, 3])),
+        (json!({"$sortArray": {"input": "$arr", "sortBy": -1}}), json!([3, 2, 1])),
+        (
+            json!({"$sortArray": {"input": [{"k": 2}, {"k": 1}], "sortBy": {"k": 1}}}),
+            json!([{"k": 1}, {"k": 2}]),
+        ),
+        (json!({"$range": [0, 10, 3]}), json!([0, 3, 6, 9])),
+        (json!({"$indexOfArray": ["$arr", 2]}), json!(2)),
+        (json!({"$concatArrays": ["$arr", [4]]}), json!([3, 1, 2, 4])),
+        (
+            json!({"$zip": {"inputs": [[1, 2], ["a", "b"]]}}),
+            json!([[1, "a"], [2, "b"]]),
+        ),
+        (
+            json!({"$zip": {"inputs": [[1, 2, 3], ["a"]], "useLongestLength": true, "defaults": [0, "z"]}}),
+            json!([[1, "a"], [2, "z"], [3, "z"]]),
+        ),
+        (
+            json!({"$arrayToObject": [[["k", 1], ["j", 2]]]}),
+            json!({"k": 1, "j": 2}),
+        ),
+        (json!({"$arrayToObject": [[{"k": "k", "v": 1}]]}), json!({"k": 1})),
+        (
+            json!({"$objectToArray": "$o"}),
+            json!([{"k": "x", "v": 1}, {"k": "y", "v": {"z": 2}}]),
+        ),
+        (
+            json!({"$mergeObjects": ["$o", {"x": 5}]}),
+            json!({"x": 5, "y": {"z": 2}}),
+        ),
+        (json!({"$in": [2, "$arr"]}), json!(true)),
+        // sets
+        (json!({"$setUnion": [[1, 2], [2, 3]]}), json!([1, 2, 3])),
+        (json!({"$setIntersection": [[1, 2, 3], [2, 3, 4]]}), json!([2, 3])),
+        (json!({"$setDifference": [[1, 2, 3], [2]]}), json!([1, 3])),
+        (json!({"$setEquals": [[1, 2], [2, 1, 1]]}), json!(true)),
+        (json!({"$setIsSubset": [[1], [1, 2]]}), json!(true)),
+        (json!({"$allElementsTrue": ["$t"]}), json!(true)),
+        (json!({"$allElementsTrue": ["$f"]}), json!(false)),
+        (json!({"$anyElementTrue": ["$f"]}), json!(true)),
+        // comparison and logic
+        (json!({"$eq": ["$a", 5]}), json!(true)),
+        (json!({"$ne": ["$a", 5]}), json!(false)),
+        (json!({"$gt": ["$a", 4]}), json!(true)),
+        (json!({"$gte": ["$a", 5]}), json!(true)),
+        (json!({"$lt": ["$a", 5]}), json!(false)),
+        (json!({"$lte": ["$a", 5]}), json!(true)),
+        (json!({"$cmp": ["b", "a"]}), json!(1)),
+        (json!({"$and": [true, "$a"]}), json!(true)),
+        (json!({"$or": [false, 0]}), json!(false)),
+        (json!({"$not": ["$n"]}), json!(true)),
+        (json!({"$cond": [{"$gt": ["$a", 3]}, "big", "small"]}), json!("big")),
+        (json!({"$cond": {"if": false, "then": 1, "else": 2}}), json!(2)),
+        (
+            json!({"$switch": {"branches": [{"case": {"$lt": ["$a", 0]}, "then": "neg"}, {"case": {"$gt": ["$a", 0]}, "then": "pos"}], "default": "zero"}}),
+            json!("pos"),
+        ),
+        (
+            json!({"$switch": {"branches": [{"case": false, "then": 1}], "default": "none"}}),
+            json!("none"),
+        ),
+        (json!({"$ifNull": ["$n", "$missing", "fallback"]}), json!("fallback")),
+        // dates (ISO strings or milliseconds), in UTC
+        (json!({"$year": "$d"}), json!(2024)),
+        (json!({"$month": "$d"}), json!(3)),
+        (json!({"$dayOfMonth": "$d"}), json!(5)),
+        (json!({"$hour": "$d"}), json!(14)),
+        (json!({"$minute": "$d"}), json!(7)),
+        (json!({"$second": "$d"}), json!(9)),
+        (json!({"$millisecond": "$d"}), json!(123)),
+        (json!({"$dayOfWeek": "$d"}), json!(3)),
+        (json!({"$isoDayOfWeek": "$d"}), json!(2)),
+        (json!({"$dayOfYear": "$d"}), json!(65)),
+        (json!({"$year": 0}), json!(1970)),
+        (
+            json!({"$dateToString": {"date": "$d", "format": "%Y-%m-%d %H:%M:%S"}}),
+            json!("2024-03-05 14:07:09"),
+        ),
+        (
+            json!({"$dateDiff": {"startDate": "2024-03-01T00:00:00Z", "endDate": "$d", "unit": "day"}}),
+            json!(4),
+        ),
+        (
+            json!({"$dateDiff": {"startDate": "2023-12-31T00:00:00Z", "endDate": "2024-01-01T00:00:00Z", "unit": "year"}}),
+            json!(1),
+        ),
+        (
+            json!({"$dateToString": {"date": {"$dateAdd": {"startDate": "$d", "unit": "month", "amount": 1}}, "format": "%Y-%m-%d"}}),
+            json!("2024-04-05"),
+        ),
+        (
+            json!({"$dateToString": {"date": {"$dateSubtract": {"startDate": "$d", "unit": "hour", "amount": 15}}, "format": "%Y-%m-%dT%H"}}),
+            json!("2024-03-04T23"),
+        ),
+        (
+            json!({"$dateToString": {"date": {"$dateFromString": {"dateString": "2020-02-29T12:00:00Z"}}, "format": "%j"}}),
+            json!("060"),
+        ),
+        (json!({"$year": {"$toDate": 1_700_000_000_000i64}}), json!(2023)),
+        // numbers of an array
+        (json!({"$sum": "$arr"}), json!(6)),
+        (json!({"$avg": "$arr"}), json!(2.0)),
+        (json!({"$min": "$arr"}), json!(1)),
+        (json!({"$max": "$arr"}), json!(3)),
+        (json!({"$sum": [1, 2, "x"]}), json!(3)),
+        (json!({"$stdDevPop": [[2, 4, 4, 4, 5, 5, 7, 9]]}), json!(2.0)),
+        (json!({"$median": {"input": "$arr", "method": "approximate"}}), json!(2)),
+        (
+            json!({"$percentile": {"input": [1, 2, 3, 4], "p": [0.5, 1.0], "method": "approximate"}}),
+            json!([2.0, 4.0]),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (expr, want) in &cases {
+        let body = json!({"pipeline": [{"$documents": [doc.clone()]}, {"$project": {"_id": 0, "r": expr}}]});
+        let (s, v) = call(&app, "POST", "/studies/_aggregate", Some(body)).await;
+        let got = if s == 200 {
+            v["docs"][0]["r"].clone()
+        } else {
+            json!({"status": s, "error": v})
+        };
+        let same = match (got.as_f64(), want.as_f64()) {
+            (Some(x), Some(y)) => (x - y).abs() < 1e-9,
+            _ => &got == want,
+        };
+        if !same {
+            wrong.push(format!("{expr} -> {got}, want {want}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {} wrong:\n{}",
+        wrong.len(),
+        cases.len(),
+        wrong.join("\n")
+    );
+}
+
+/// A pipeline over literal documents: its documents, or the error's status and reason.
+async fn docs_of(app: &axum::Router, docs: Value, stages: Value) -> Result<Value, (u16, String)> {
+    let mut pipeline = vec![json!({"$documents": docs})];
+    pipeline.extend(stages.as_array().unwrap().iter().cloned());
+    let (s, v) = call(app, "POST", "/studies/_aggregate", Some(json!({"pipeline": pipeline}))).await;
+    if s == 200 {
+        Ok(v["docs"].clone())
+    } else {
+        Err((s, v["reason"].as_str().unwrap_or_default().to_string()))
+    }
+}
+
+#[tokio::test]
+async fn stage_forms_and_errors() {
+    let app = setup().await;
+    let d = json!([
+        {"_id": 1, "g": "a", "x": 1, "tags": ["p", "q"], "o": {"k": 1, "j": 2}},
+        {"_id": 2, "g": "a", "x": null, "tags": [], "o": {"k": 3}},
+        {"_id": 3, "g": "b", "x": 4, "tags": "solo"},
+        {"_id": 4, "g": "b", "tags": null}
+    ]);
+    let ok = |r: Result<Value, (u16, String)>| r.unwrap_or_else(|e| panic!("{e:?}"));
+    // $project: exclusion, _id alone dropped, a computed _id, mixed is an error
+    let r = ok(docs_of(
+        &app,
+        d.clone(),
+        json!([{"$project": {"tags": 0, "o.j": 0}}, {"$limit": 1}]),
+    )
+    .await);
+    assert_eq!(r, json!([{"_id": 1, "g": "a", "x": 1, "o": {"k": 1}}]));
+    let r = ok(docs_of(
+        &app,
+        d.clone(),
+        json!([{"$project": {"_id": 0}}, {"$limit": 1}, {"$project": {"g": 1, "_id": 0}}]),
+    )
+    .await);
+    assert_eq!(r, json!([{"g": "a"}]));
+    let r = ok(docs_of(
+        &app,
+        d.clone(),
+        json!([{"$project": {"_id": {"$concat": ["$g", "!"]}, "x": 1}}, {"$limit": 1}]),
+    )
+    .await);
+    assert_eq!(r, json!([{"_id": "a!", "x": 1}]));
+    let e = docs_of(&app, d.clone(), json!([{"$project": {"x": 1, "g": 0}}]))
+        .await
+        .unwrap_err();
+    assert_eq!(e.0, 400, "{e:?}");
+    // $unset (a field or a list), $replaceRoot, $replaceWith
+    let r = ok(docs_of(
+        &app,
+        d.clone(),
+        json!([{"$unset": "tags"}, {"$unset": ["o", "x"]}, {"$limit": 2}]),
+    )
+    .await);
+    assert_eq!(r, json!([{"_id": 1, "g": "a"}, {"_id": 2, "g": "a"}]));
+    let r = ok(docs_of(
+        &app,
+        d.clone(),
+        json!([{"$limit": 2}, {"$replaceRoot": {"newRoot": "$o"}}]),
+    )
+    .await);
+    assert_eq!(r, json!([{"k": 1, "j": 2}, {"k": 3}]));
+    let r = ok(docs_of(
+        &app,
+        d.clone(),
+        json!([{"$limit": 1}, {"$replaceWith": {"$mergeObjects": ["$o", {"id": "$_id"}]}}]),
+    )
+    .await);
+    assert_eq!(r, json!([{"k": 1, "j": 2, "id": 1}]));
+    let e = docs_of(&app, d.clone(), json!([{"$replaceRoot": {"newRoot": "$o"}}]))
+        .await
+        .unwrap_err();
+    assert!(e.1.contains("new root must be an object"), "{e:?}");
+    assert_eq!(
+        docs_of(&app, d.clone(), json!([{"$replaceRoot": {}}]))
+            .await
+            .unwrap_err()
+            .0,
+        400
+    );
+    // $unwind's object form: indexes, and null, empty and missing arrays kept
+    let r = ok(docs_of(
+        &app,
+        d.clone(),
+        json!([{"$unwind": {"path": "$tags", "includeArrayIndex": "i", "preserveNullAndEmptyArrays": true}}, {"$project": {"tags": 1, "i": 1}}]),
+    )
+    .await);
+    assert_eq!(
+        r,
+        json!([
+            {"_id": 1, "tags": "p", "i": 0}, {"_id": 1, "tags": "q", "i": 1}, {"_id": 2, "i": null},
+            {"_id": 3, "tags": "solo", "i": null}, {"_id": 4, "tags": null, "i": null}
+        ])
+    );
+    let r = ok(docs_of(&app, d.clone(), json!([{"$unwind": "$tags"}, {"$count": "n"}])).await);
+    assert_eq!(r, json!([{"n": 3}]));
+    assert_eq!(
+        docs_of(&app, d.clone(), json!([{"$unwind": 5}])).await.unwrap_err().0,
+        400
+    );
+    // $bucket: a default, outputs, and its errors
+    let r = ok(docs_of(
+        &app,
+        d.clone(),
+        json!([{"$bucket": {"groupBy": "$x", "boundaries": [0, 2, 10], "default": "other", "output": {"ids": {"$push": "$_id"}}}}]),
+    )
+    .await);
+    assert_eq!(
+        r,
+        json!([{"_id": 0, "ids": [1]}, {"_id": 2, "ids": [3]}, {"_id": "other", "ids": [2, 4]}])
+    );
+    let e = docs_of(
+        &app,
+        d.clone(),
+        json!([{"$bucket": {"groupBy": "$x", "boundaries": [0, 2]}}]),
+    )
+    .await
+    .unwrap_err();
+    assert!(e.1.contains("no default"), "{e:?}");
+    assert!(docs_of(
+        &app,
+        d.clone(),
+        json!([{"$bucket": {"groupBy": "$x", "boundaries": [2, 1]}}])
+    )
+    .await
+    .unwrap_err()
+    .1
+    .contains("ascend"));
+    assert!(docs_of(
+        &app,
+        d.clone(),
+        json!([{"$bucket": {"groupBy": "$x", "boundaries": [2]}}])
+    )
+    .await
+    .unwrap_err()
+    .1
+    .contains("two"));
+    // $bucketAuto with an output
+    let r = ok(docs_of(
+        &app,
+        json!([{"v": 1}, {"v": 2}, {"v": 3}, {"v": 4}]),
+        json!([{"$bucketAuto": {"groupBy": "$v", "buckets": 2, "output": {"s": {"$sum": "$v"}}}}]),
+    )
+    .await);
+    assert_eq!(
+        r,
+        json!([{"_id": {"min": 1, "max": 3}, "s": 3}, {"_id": {"min": 3, "max": 4}, "s": 7}])
+    );
+    // $redact into arrays of objects
+    let r = ok(docs_of(
+        &app,
+        json!([{"_id": 1, "lvl": 1, "parts": [{"lvl": 1, "a": 1}, {"lvl": 3, "a": 2}, 5]}]),
+        json!([{"$redact": {"$cond": [{"$lte": [{"$ifNull": ["$lvl", 0]}, 2]}, "$$DESCEND", "$$PRUNE"]}}]),
+    )
+    .await);
+    assert_eq!(r, json!([{"_id": 1, "lvl": 1, "parts": [{"lvl": 1, "a": 1}, 5]}]));
+    assert!(docs_of(&app, d.clone(), json!([{"$redact": "x"}]))
+        .await
+        .unwrap_err()
+        .1
+        .contains("$$DESCEND"));
+    // $setWindowFields: windows of documents and of a range, ranks, carried values, plain
+    // accumulators over a partition
+    let w = json!([{"t": 1, "v": 10}, {"t": 2, "v": null}, {"t": 4, "v": 30}, {"t": 4, "v": 40}, {"t": 9, "v": 50}]);
+    let r = ok(docs_of(
+        &app,
+        w.clone(),
+        json!([{"$setWindowFields": {"sortBy": {"t": 1}, "output": {
+            "near": {"$sum": "$v", "window": {"range": [-2, 0]}},
+            "prev": {"$sum": "$v", "window": {"documents": [-1, "current"]}},
+            "rest": {"$count": {}, "window": {"documents": ["current", "unbounded"]}},
+            "dense": {"$denseRank": {}},
+            "rank": {"$rank": {}},
+            "carried": {"$locf": "$v"},
+            "all": {"$max": "$v"}
+        }}}, {"$project": {"_id": 0, "t": 1, "near": 1, "prev": 1, "rest": 1, "dense": 1, "rank": 1, "carried": 1, "all": 1}}]),
+    )
+    .await);
+    assert_eq!(
+        r,
+        json!([
+            {"t": 1, "near": 10, "prev": 10, "rest": 5, "dense": 1, "rank": 1, "carried": 10, "all": 50},
+            {"t": 2, "near": 10, "prev": 10, "rest": 4, "dense": 2, "rank": 2, "carried": 10, "all": 50},
+            {"t": 4, "near": 70, "prev": 30, "rest": 3, "dense": 3, "rank": 3, "carried": 30, "all": 50},
+            {"t": 4, "near": 70, "prev": 70, "rest": 2, "dense": 3, "rank": 3, "carried": 40, "all": 50},
+            {"t": 9, "near": 50, "prev": 90, "rest": 1, "dense": 4, "rank": 5, "carried": 50, "all": 50}
+        ])
+    );
+    let e = docs_of(
+        &app,
+        w.clone(),
+        json!([{"$setWindowFields": {"output": {"s": {"$sum": "$v", "window": {"range": [0, 1]}}}}}]),
+    )
+    .await;
+    assert!(e.unwrap_err().1.contains("sortBy"));
+    assert!(docs_of(
+        &app,
+        w.clone(),
+        json!([{"$setWindowFields": {"sortBy": 1, "output": {}}}])
+    )
+    .await
+    .is_err());
+    // $fill: a value, and locf per partition
+    let r = ok(docs_of(
+        &app,
+        json!([{"g": 1, "v": 1, "s": null}, {"g": 1, "v": null}, {"g": 2, "v": null}]),
+        json!([{"$fill": {"partitionBy": "$g", "sortBy": {"g": 1}, "output": {"v": {"method": "locf"}, "s": {"value": "none"}}}},
+               {"$project": {"_id": 0, "g": 1, "v": 1, "s": 1}}]),
+    )
+    .await);
+    assert_eq!(
+        r,
+        json!([{"g": 1, "v": 1, "s": "none"}, {"g": 1, "v": 1, "s": "none"}, {"g": 2, "v": null, "s": "none"}])
+    );
+    assert!(docs_of(&app, d.clone(), json!([{"$fill": {"output": {"v": {}}}}]))
+        .await
+        .is_err());
+    // $facet needs pipelines; $sample keeps a sample; unknown stages and shapes are errors
+    assert!(docs_of(&app, d.clone(), json!([{"$facet": {"a": 1}}]))
+        .await
+        .unwrap_err()
+        .1
+        .contains("pipeline"));
+    let r = ok(docs_of(&app, d.clone(), json!([{"$sample": {"size": 2}}, {"$count": "n"}])).await);
+    assert_eq!(r, json!([{"n": 2}]));
+    assert_eq!(
+        docs_of(&app, d.clone(), json!([{"$nope": {}}])).await.unwrap_err().0,
+        400
+    );
+    assert_eq!(
+        docs_of(&app, d.clone(), json!([{"$limit": 1, "$skip": 1}]))
+            .await
+            .unwrap_err()
+            .0,
+        400
+    );
+    for bad in [json!([{"$out": "x"}]), json!([{"$merge": "x"}])] {
+        assert_eq!(docs_of(&app, d.clone(), bad).await.unwrap_err().0, 400);
+    }
+    // $lookup's shapes
+    assert!(
+        docs_of(&app, d.clone(), json!([{"$lookup": {"from": "people", "as": "p"}}]))
+            .await
+            .is_err()
+    );
+    assert!(docs_of(
+        &app,
+        d.clone(),
+        json!([{"$lookup": {"from": "people", "pipeline": 3, "as": "p"}}])
+    )
+    .await
+    .is_err());
+}
+
+#[tokio::test]
+async fn search_operator_forms() {
+    let app = setup().await;
+    call(
+        &app,
+        "PUT",
+        "/studies/_design/s",
+        Some(json!({"indexes": {"t": {
+            "analyzer": {"name": "perfield", "default": "standard", "fields": {"lab": "keyword"}},
+            "index": "function(d) { index('default', d.title); index('title', d.title); index('lab', d.lab); if (typeof d.subjects === 'number') index('subjects', d.subjects); }"
+        }}})),
+    )
+    .await;
+    let (s, v) = call(
+        &app,
+        "POST",
+        "/studies/_index",
+        Some(json!({"index": {}, "type": "text", "ddoc": "mt", "name": "all"})),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    let ids = |r: Result<Value, (u16, String)>| -> Vec<String> {
+        let mut v: Vec<String> = r
+            .unwrap_or_else(|e| panic!("{e:?}"))
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["_id"].as_str().unwrap().to_string())
+            .collect();
+        v.sort();
+        v
+    };
+    let run = |op: Value| {
+        let app = app.clone();
+        async move {
+            let (s, v) = call(
+                &app,
+                "POST",
+                "/studies/_aggregate",
+                Some(json!({"pipeline": [{"$search": op}, {"$project": {"_id": 1}}]})),
+            )
+            .await;
+            if s == 200 {
+                Ok(v["docs"].clone())
+            } else {
+                Err((s, v["reason"].as_str().unwrap_or_default().to_string()))
+            }
+        }
+    };
+    let cases: Vec<(Value, Vec<&str>)> = vec![
+        (
+            json!({"index": "s/t", "text": {"path": ["title", "lab"], "query": "kahana"}}),
+            vec!["s2", "s4"],
+        ),
+        (
+            json!({"index": "s/t", "wildcard": {"path": "title", "query": "Mem*"}}),
+            vec!["s2", "s4"],
+        ),
+        (
+            json!({"index": "s/t", "regex": {"path": "title", "query": "rhym.*"}}),
+            vec!["s3"],
+        ),
+        (
+            json!({"index": "s/t", "phrase": {"path": "title", "query": "working memory"}}),
+            vec!["s2"],
+        ),
+        (
+            json!({"index": "s/t", "equals": {"path": "lab", "value": "smith"}}),
+            vec!["s5"],
+        ),
+        (
+            json!({"index": "s/t", "in": {"path": "lab", "value": ["smith", "kahana"]}}),
+            vec!["s2", "s4", "s5"],
+        ),
+        (
+            json!({"index": "s/t", "range": {"path": "subjects", "gt": 13, "lt": 30}}),
+            vec!["s1"],
+        ),
+        (
+            json!({"index": "s/t", "range": {"path": "subjects", "gte": 30}}),
+            vec!["s2", "s4"],
+        ),
+        (
+            json!({"index": "s/t", "queryString": {"query": "title:rhyme OR title:reward"}}),
+            vec!["s3", "s4"],
+        ),
+        (
+            json!({"index": "s/t", "lucene": "lab:poldrack AND subjects:[14 TO *]"}),
+            vec!["s1"],
+        ),
+        (
+            json!({"index": "s/t", "compound": {"should": [{"text": {"path": "title", "query": "rhyme"}}, {"text": {"path": "title", "query": "balloon"}}]}}),
+            vec!["s1", "s3"],
+        ),
+        (
+            json!({"index": "s/t", "compound": {"filter": [{"equals": {"path": "lab", "value": "poldrack"}}], "mustNot": [{"text": {"path": "title", "query": "rhyme"}}]}}),
+            vec!["s1"],
+        ),
+        // a Mango text index: its fields named path:type
+        (
+            json!({"index": "mt/all", "text": {"path": "lab", "query": "kahana"}}),
+            vec!["s2", "s4"],
+        ),
+        (
+            json!({"index": "all", "range": {"path": "year", "gte": 2020}}),
+            vec!["s4", "s5"],
+        ),
+        (
+            json!({"index": "mt/all", "exists": {"path": "tags"}}),
+            vec!["s1", "s2", "s3", "s4", "s5"],
+        ),
+        (
+            json!({"index": "mt/all", "equals": {"path": "lab", "value": "smith"}}),
+            vec!["s5"],
+        ),
+    ];
+    for (op, want) in cases {
+        assert_eq!(ids(run(op.clone()).await), want, "{op}");
+    }
+    for bad in [
+        json!({"index": "s/t", "text": {"path": 5, "query": "x"}}),
+        json!({"index": "s/t", "text": {"path": "title"}}),
+        json!({"index": "s/t", "text": {"path": "title", "query": ""}}),
+        json!({"index": "s/t", "equals": {"path": "lab", "value": {"a": 1}}}),
+        json!({"index": "s/t", "in": {"path": "lab", "value": "smith"}}),
+        json!({"index": "s/t", "text": 3}),
+        json!({"index": "s/t", "nearby": {"path": "x"}}),
+        json!({"index": "nope", "text": {"path": "title", "query": "x"}}),
+    ] {
+        let e = run(bad.clone()).await;
+        assert!(matches!(e, Err((400 | 404, _))), "{bad}: {e:?}");
+    }
+}

@@ -300,12 +300,23 @@ pub(super) fn operator(op: &str, arg: &JValue, env: &Env) -> Result<Option<JValu
             let v = a()?;
             let t = v.first().map(text).unwrap_or_default();
             let sub = v.get(1).map(text).unwrap_or_default();
-            let start = v.get(2).and_then(num).unwrap_or(0.0) as usize;
-            let hay: String = t.chars().skip(start).collect();
-            some(JValue::Int(match hay.find(&sub) {
-                Some(b) => (start + hay[..b].chars().count()) as i64,
-                None => -1,
-            }))
+            let start = v.get(2).and_then(num).unwrap_or(0.0).max(0.0) as usize;
+            let end = v.get(3).and_then(num).map(|e| e.max(0.0) as usize);
+            // positions in bytes ($indexOfBytes) or code points ($indexOfCP), the end excluded
+            let found = if op == "$indexOfBytes" {
+                let end = end.unwrap_or(t.len()).min(t.len());
+                (start..end)
+                    .filter(|&i| t.is_char_boundary(i))
+                    .find(|&i| t[i..].starts_with(&*sub) && i + sub.len() <= end)
+            } else {
+                let chars: Vec<char> = t.chars().collect();
+                let sub: Vec<char> = sub.chars().collect();
+                let end = end.unwrap_or(chars.len()).min(chars.len());
+                (start..=end.saturating_sub(sub.len()))
+                    .filter(|_| start <= end && sub.len() <= end)
+                    .find(|&i| chars[i..i + sub.len()] == sub[..])
+            };
+            some(JValue::Int(found.map_or(-1, |i| i as i64)))
         }
         "$split" => {
             let (x, y) = two(op)?;
