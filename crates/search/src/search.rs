@@ -322,6 +322,12 @@ struct SegCollect {
     total: u64,
     found: Vec<Found>,
     buf: String,
+    /// The worst key kept at the last trim (when `keep` were kept): a hit whose first sort
+    /// value is worse cannot be among the best.
+    floor: Option<KeyVal>,
+    /// The floor's id, as its ordinal in this segment's id column (ids sort as their
+    /// ordinals): ties on the first value are settled by it when the id sorts next.
+    floor_id: Option<u64>,
 }
 
 fn str_col(r: &SegmentReader, path: &str) -> Option<StrColumn> {
@@ -376,6 +382,8 @@ impl Collector for Collect {
             total: 0,
             found: Vec::new(),
             buf: String::new(),
+            floor: None,
+            floor_id: None,
         })
     }
 
@@ -435,6 +443,37 @@ impl SegmentCollector for SegCollect {
                 }
             }
         }
+        // worse than the floor on the first sort value (a score or a number): not kept
+        if let (Some(floor), Some(first), Some(part)) = (&self.floor, self.cols.first(), self.s.parts.first()) {
+            let v = match first {
+                Col::Score => Some(KeyVal::Score(score)),
+                Col::Num(c) => Some(KeyVal::Num(c.as_ref().and_then(|c| c.first(doc)))),
+                _ => None,
+            };
+            if let Some(v) = v {
+                match cmp_keys(
+                    std::slice::from_ref(&v),
+                    std::slice::from_ref(floor),
+                    std::slice::from_ref(part),
+                ) {
+                    Ordering::Greater => return,
+                    Ordering::Equal => {
+                        // then the id, when it is the next (and last) sort value
+                        if let (Some(fo), Some(SortPart::Id { desc }), Some(c), 2) =
+                            (self.floor_id, self.s.parts.get(1), &self.id, self.s.parts.len())
+                        {
+                            if let Some(o) = c.term_ords(doc).next() {
+                                let worse = if *desc { o < fo } else { o > fo };
+                                if worse {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    Ordering::Less => {}
+                }
+            }
+        }
         let id = first_str(&self.id, doc, &mut self.buf).unwrap_or_default();
         let key: Vec<KeyVal> = self
             .cols
@@ -462,10 +501,18 @@ impl SegmentCollector for SegCollect {
             group,
         });
         // the best `keep`, trimmed now and then
-        if self.s.group.is_none() && self.found.len() >= 2 * self.s.keep.max(64) {
+        if self.s.group.is_none() && self.found.len() >= self.s.keep.max(64).saturating_mul(2) {
             let parts = &self.s.parts;
             self.found.sort_by(|a, b| cmp_keys(&a.key, &b.key, parts));
             self.found.truncate(self.s.keep);
+            if self.found.len() == self.s.keep {
+                let last = self.found.last();
+                self.floor = last.and_then(|f| f.key.first().cloned());
+                self.floor_id = match (last, &self.id) {
+                    (Some(f), Some(c)) => c.term_ords(f.addr.doc_id).next(),
+                    _ => None,
+                };
+            }
         }
     }
 
@@ -686,9 +733,38 @@ pub fn run(e: &Engine, req: &Request) -> Result<Partial, Error> {
         }
         part.groups = Some(out);
     } else {
-        part.hits = fruit.found.iter().map(hit).collect::<Result<Vec<_>, _>>()?;
+        part.hits = hits_of(&fruit.found, &hit)?;
     }
     Ok(part)
+}
+
+/// The hits of what was found, in order: read from the stored documents on several threads
+/// when there are many (a pipeline's or a set's every hit).
+fn hits_of(found: &[Found], hit: &(dyn Fn(&Found) -> Result<Hit, Error> + Sync)) -> Result<Vec<Hit>, Error> {
+    const PER_THREAD: usize = 2048;
+    if found.len() < 2 * PER_THREAD {
+        return found.iter().map(hit).collect();
+    }
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8);
+    let chunk = found.len().div_ceil(threads).max(PER_THREAD);
+    let parts: Vec<Result<Vec<Hit>, Error>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = found
+            .chunks(chunk)
+            .map(|c| scope.spawn(move || c.iter().map(hit).collect::<Result<Vec<_>, _>>()))
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| Err(Error::Internal("a hit reader failed".into())))
+            })
+            .collect()
+    });
+    let mut out = Vec::with_capacity(found.len());
+    for p in parts {
+        out.extend(p?);
+    }
+    Ok(out)
 }
 
 /// Merges shards' results (of `e`'s index): hits by key, counts summed.

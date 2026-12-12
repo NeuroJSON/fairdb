@@ -31,9 +31,6 @@ use lounge_search::search::{KeyVal, Request};
 use crate::aggregate::{bad, field_path, Ctx, SCORE};
 use crate::util::{obj, s, ApiError};
 
-/// The most hits a `$search` hands on.
-const MAX_HITS: usize = 100_000;
-
 /// How fields are named in the index searched.
 struct Naming {
     /// A Mango index: `path:type`, escaped.
@@ -433,6 +430,7 @@ pub(crate) fn search_stage(
     ctx: &Ctx,
     stage: &JValue,
     fields: Option<&[Vec<String>]>,
+    want: Option<usize>,
     explain: bool,
 ) -> Result<(Vec<JValue>, Vec<(&'static str, JValue)>), ApiError> {
     let JValue::Object(st) = stage else {
@@ -491,7 +489,13 @@ pub(crate) fn search_stage(
     }
     let mut r = Request {
         q,
-        limit: if meta { 0 } else { MAX_HITS },
+        // every hit (within [aggregate] max_memory), or the best `want` when a $limit follows
+        // and no hit can be hidden from the user
+        limit: match (meta, want) {
+            (true, _) => 0,
+            (false, Some(n)) if filter.is_none() => n,
+            _ => usize::MAX,
+        },
         group_limit: 1,
         top_n: usize::MAX,
         ..Default::default()

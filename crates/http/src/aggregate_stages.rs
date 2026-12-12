@@ -19,12 +19,13 @@ fn project(spec: &Object, docs: Vec<JValue>, vars: &[(String, JValue)]) -> Resul
     let drop_id = spec.get("_id").is_some_and(excl);
     let only_id_dropped = others.is_empty() && drop_id;
     let mut out = Vec::with_capacity(docs.len());
+    let paths: Vec<Vec<String>> = others.iter().map(|(k, _)| field_path(k)).collect();
     for d in docs {
-        let JValue::Object(src) = &d else { continue };
         if exclusion || only_id_dropped {
-            let mut o = src.clone();
-            for (k, _) in &others {
-                remove_path(&mut o, &field_path(k));
+            // the document itself, less the fields
+            let JValue::Object(mut o) = d else { continue };
+            for p in &paths {
+                remove_path(&mut o, p);
             }
             if drop_id {
                 o.shift_remove("_id");
@@ -32,6 +33,7 @@ fn project(spec: &Object, docs: Vec<JValue>, vars: &[(String, JValue)]) -> Resul
             out.push(JValue::Object(o));
             continue;
         }
+        let JValue::Object(src) = &d else { continue };
         let env = Env::of(&d, vars);
         let mut o = Object::new();
         if !drop_id {
@@ -48,11 +50,10 @@ fn project(spec: &Object, docs: Vec<JValue>, vars: &[(String, JValue)]) -> Resul
                 }
             }
         }
-        for (k, v) in &others {
-            let path = field_path(k);
-            let val = if incl(v) { get_path(&d, &path) } else { eval(v, &env)? };
+        for ((_, v), path) in others.iter().zip(&paths) {
+            let val = if incl(v) { get_path(&d, path) } else { eval(v, &env)? };
             if let Some(val) = val {
-                set_path(&mut o, &path, val);
+                set_path(&mut o, path, val);
             }
         }
         if let Some(sc) = src.get(SCORE) {
@@ -777,15 +778,23 @@ pub(crate) fn run(
             "$project" => project(spec_object(spec, "$project")?, docs, vars)?,
             "$addFields" | "$set" => {
                 let spec = spec_object(spec, name)?;
+                let fields: Vec<(Vec<String>, &JValue)> = spec.iter().map(|(k, e)| (field_path(k), e)).collect();
                 let mut out = Vec::with_capacity(docs.len());
+                let mut values = Vec::with_capacity(fields.len());
                 for d in docs {
-                    let JValue::Object(mut o) = d.clone() else { continue };
-                    let env = Env::of(&d, vars);
-                    for (k, e) in spec {
-                        let p = field_path(k);
-                        match eval(e, &env)? {
-                            Some(v) => set_path(&mut o, &p, v),
-                            None => remove_path(&mut o, &p),
+                    // every expression sees the document as it came, then the fields are set
+                    values.clear();
+                    {
+                        let env = Env::of(&d, vars);
+                        for (_, e) in &fields {
+                            values.push(eval(e, &env)?);
+                        }
+                    }
+                    let JValue::Object(mut o) = d else { continue };
+                    for ((p, _), v) in fields.iter().zip(values.drain(..)) {
+                        match v {
+                            Some(v) => set_path(&mut o, p, v),
+                            None => remove_path(&mut o, p),
                         }
                     }
                     out.push(JValue::Object(o));

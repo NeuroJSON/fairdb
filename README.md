@@ -800,7 +800,10 @@ curl -X POST http://adm:pass@127.0.0.1:5984/openneuro/_aggregate/_explain -H 'Co
   `$lookup` reads the documents it joins in one query, `$sort` then `$limit` keeps only
   the best. `POST /{db}/_aggregate/_explain` shows the plan.
 - **Limits**: values compare in CouchDB's collation (not BSON's). Stages that hold data
-  stop at `[aggregate] max_memory` (100 MiB). The result obeys the response budget
+  stop at `[aggregate] max_memory`: by default half the memory the process may use (the
+  least of its container's cgroup limit, `ulimit -v`/`-d` and the machine's memory), as the
+  size held is estimated as JSON text, which takes less room than the documents in memory.
+  It takes bytes, or another share (`25%`). The result obeys the response budget
   (`large=true`). Not done: `$densify`, `$geoNear`; not planned: `$out` and `$merge`
   (they would write past revisions and validation).
 
@@ -1241,7 +1244,7 @@ winning), and its settings can be read and changed at runtime through
 | `[attachments]` | `compression_level`, `compressible_types` |
 | `[cluster]` | `q`, `n`, `nodes`, `secret`, `sync_interval_ms` |
 | `[smoosh]`, `[smoosh.<channel>]` | automatic compaction (below) |
-| `[aggregate]` | `max_memory` ([Aggregation](#aggregation)) |
+| `[aggregate]` | `max_memory`: bytes or `N%` of the process's memory limit, 50% by default ([Aggregation](#aggregation)) |
 | `[hooks]` | change hooks: `enabled`, `allowed_hosts`, `timeout`, `secret.<name>` ([Change hooks](#change-hooks)) |
 | `[log]` | `level` |
 

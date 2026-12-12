@@ -126,6 +126,10 @@ impl Ctx<'_> {
             Node::Phrase { field, text, slop } => self.phrase(name(field), text, *slop)?,
             Node::Prefix { field, text } => {
                 let f = name(field);
+                // `field:*`: any value, numbers too
+                if text.is_empty() {
+                    return Ok(Some(self.exists(f)));
+                }
                 let p = self.fold(f, text);
                 Some(self.expand(f, &|t| t.starts_with(p.as_str())))
             }
@@ -244,7 +248,14 @@ impl Ctx<'_> {
     fn exists(&self, field: &str) -> Box<dyn Query> {
         match self.kind(field) {
             None => boxed(EmptyQuery),
-            Some(Kind::Num) => boxed(ExistsQuery::new(format!("n.{}", enc(field)), false)),
+            // (the number column of a JSON field is not found by name: the terms are)
+            Some(Kind::Num) => {
+                let f = self.e.f.n;
+                boxed(RangeQuery::new(
+                    Bound::Included(num_term(f, field, f64::NEG_INFINITY)),
+                    Bound::Included(num_term(f, field, f64::INFINITY)),
+                ))
+            }
             Some(Kind::Str) => boxed(ExistsQuery::new(format!("s.{}", enc(field)), false)),
             Some(Kind::Text) => self.expand(field, &|_| true),
         }

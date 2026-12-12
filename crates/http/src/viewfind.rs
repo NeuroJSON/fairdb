@@ -61,18 +61,30 @@ fn column(path: &[String], names: &[String]) -> Option<usize> {
 
 pub fn plan(sel: &Selector, names: &[String]) -> Plan {
     let conj = sel.conjuncts();
-    // the whole key: a scalar key's range
+    // the whole key: its range, from every condition on it (`$gte` and `$lt` both bound it)
+    let mut whole: Option<Plan> = None;
     for (p, c) in &conj {
         if p.len() == 1 && p[0] == "key" {
             if let Some((lo, hi)) = c.range() {
-                return Plan {
-                    start: lo.map(|(v, _)| v),
-                    end: hi.map(|(v, _)| v),
-                    fixed: usize::from(matches!(c, Cond::Eq(_))),
-                    ranged: !matches!(c, Cond::Eq(_)),
-                };
+                if matches!(c, Cond::Eq(_)) {
+                    return Plan {
+                        start: lo.map(|(v, _)| v),
+                        end: hi.map(|(v, _)| v),
+                        fixed: 1,
+                        ranged: false,
+                    };
+                }
+                let w = whole.get_or_insert_with(|| Plan {
+                    ranged: true,
+                    ..Plan::default()
+                });
+                w.start = w.start.take().or(lo.map(|(v, _)| v));
+                w.end = w.end.take().or(hi.map(|(v, _)| v));
             }
         }
+    }
+    if let Some(w) = whole {
+        return w;
     }
     let mut prefix: Vec<JValue> = Vec::new();
     loop {
@@ -335,7 +347,8 @@ pub fn view_find_value(h: &DbHandle, ddoc: &str, view: &str, req: &Req) -> Resul
         .map(|r| (filter.row_json(&r.id, &r.key, &r.value, r.doc.as_ref()), r))
         .collect();
     if let Some(q) = &text_q {
-        let found = crate::search::view_text_rows(h, req, ddoc, view, q)?;
+        let ids: std::collections::HashSet<&str> = rows.iter().map(|(_, r)| r.id.as_str()).collect();
+        let found = crate::search::view_text_rows(h, ddoc, view, q, Some(&ids))?;
         rows.retain(|(_, r)| found.contains(&(r.id.clone(), r.key.to_json_string())));
     }
     if sorted {
@@ -457,6 +470,14 @@ mod tests {
         // nothing on the first item: all of it
         assert_eq!(plan(&sel(r#"{"sex": "F"}"#), &names), Plan::default());
         // a scalar key
+        // both bounds of the whole key, whichever comes first
+        for s in [
+            r#"{"key": {"$gte": ["a"], "$lt": ["b"]}}"#,
+            r#"{"key": {"$lt": ["b"], "$gte": ["a"]}}"#,
+        ] {
+            let p = plan(&sel(s), &[]);
+            assert_eq!((p.start, p.end), (Some(j(r#"["a"]"#)), Some(j(r#"["b"]"#))), "{s}");
+        }
         let p = plan(&sel(r#"{"key": {"$gte": "m"}}"#), &[]);
         assert_eq!((p.start, p.end), (Some(j(r#""m""#)), None));
         // $or is checked row by row

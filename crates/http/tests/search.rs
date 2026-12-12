@@ -380,3 +380,81 @@ async fn mango_text_and_nouveau_indexes() {
     .await;
     assert_eq!(e["index"]["type"], "nouveau");
 }
+
+#[tokio::test]
+async fn best_kept_with_ties_across_pages() {
+    // 3,000 documents in scrambled order and three batches (several segments), all scoring
+    // the same: pages of the best must follow the full order (score, then id), as must a
+    // sort on a number with many ties
+    let app = router(Couch::in_memory());
+    call(&app, "PUT", "/t", None).await;
+    call(
+        &app,
+        "PUT",
+        "/t/_design/s",
+        Some(json!({"indexes": {"ds": {"index": "function(d) { index('default', d.word); index('n', d.n); }"}}})),
+    )
+    .await;
+    let n_of = |i: usize| (i * 7) % 37;
+    for batch in 0..3 {
+        let docs: Vec<Value> = (0..1000)
+            .map(|k| {
+                let i = (batch * 1000 + k) * 7919 % 3000;
+                json!({"_id": format!("d{i:04}"), "word": "same", "n": n_of(i)})
+            })
+            .collect();
+        call(&app, "POST", "/t/_bulk_docs", Some(json!({"docs": docs}))).await;
+        let (s, _) = search(&app, "/t", "same", "&limit=1").await;
+        assert_eq!(s, 200);
+    }
+    let pages = |q: &'static str, extra: String, size: usize| {
+        let app = app.clone();
+        async move {
+            let mut all = Vec::new();
+            let mut bookmark = String::new();
+            loop {
+                let more = format!(
+                    "&limit={size}{extra}{}",
+                    if bookmark.is_empty() {
+                        String::new()
+                    } else {
+                        format!("&bookmark={bookmark}")
+                    }
+                );
+                let (s, v) = search(&app, "/t", q, &more).await;
+                assert_eq!(s, 200, "{v}");
+                let got = ids(&v, "rows");
+                if got.is_empty() {
+                    break;
+                }
+                all.extend(got);
+                bookmark = v["bookmark"].as_str().unwrap().to_string();
+            }
+            all
+        }
+    };
+    let mut by_id: Vec<usize> = (0..3000).collect();
+    let name = |i: &usize| format!("d{i:04}");
+    assert_eq!(
+        pages("same", String::new(), 200).await,
+        by_id.iter().map(name).collect::<Vec<_>>()
+    );
+    by_id.sort_by_key(|&i| (std::cmp::Reverse(n_of(i)), i));
+    let desc: Vec<String> = by_id.iter().map(name).collect();
+    assert_eq!(
+        pages("same", format!("&sort={}", enc("\"-n<number>\"")), 75).await,
+        desc
+    );
+    by_id.sort_by_key(|&i| (n_of(i), i));
+    let asc: Vec<String> = by_id.iter().map(name).collect();
+    assert_eq!(pages("same", format!("&sort={}", enc("\"n<number>\"")), 75).await, asc);
+    // the id, reversed, after the score
+    let (_, v) = search(
+        &app,
+        "/t",
+        "same",
+        &format!("&limit=3&sort={}", enc("[\"<score>\",\"-<doc>\"]")),
+    )
+    .await;
+    assert_eq!(ids(&v, "rows"), ["d2999", "d2998", "d2997"]);
+}

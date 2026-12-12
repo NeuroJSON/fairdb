@@ -451,3 +451,90 @@ pub fn dbs_info(couch: &Couch, req: &Req) -> ApiResult {
     }
     Ok(json(200, &JValue::Array(out)))
 }
+
+/// The most memory this process may use: the least of its cgroup's limit (in a container),
+/// its address-space and data-size limits (`ulimit -v`, `-d`) and the machine's memory; read
+/// once. `None` where none of them can be read (not Linux).
+pub fn process_memory_limit() -> Option<u64> {
+    static LIMIT: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        let read = |p: &str| std::fs::read_to_string(p).ok();
+        let mut found: Vec<u64> = Vec::new();
+        // cgroup v2, then v1 ("max", or v1's near-u64::MAX, is no limit)
+        for p in [
+            "/sys/fs/cgroup/memory.max",
+            "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+        ] {
+            if let Some(n) = read(p).and_then(|s| s.trim().parse::<u64>().ok()) {
+                if n < 1 << 60 {
+                    found.push(n);
+                }
+            }
+        }
+        if let Some(limits) = read("/proc/self/limits") {
+            found.extend(memory_rlimits(&limits));
+        }
+        if let Some(info) = read("/proc/meminfo") {
+            found.extend(mem_total(&info));
+        }
+        found.into_iter().min()
+    })
+}
+
+/// The soft address-space and data-size limits in `/proc/self/limits`, in bytes.
+fn memory_rlimits(limits: &str) -> Vec<u64> {
+    limits
+        .lines()
+        .filter(|l| l.starts_with("Max address space") || l.starts_with("Max data size"))
+        .filter_map(|l| l.split_whitespace().nth(3)?.parse::<u64>().ok())
+        .collect()
+}
+
+/// `MemTotal` of `/proc/meminfo`, in bytes.
+fn mem_total(info: &str) -> Option<u64> {
+    let l = info.lines().find(|l| l.starts_with("MemTotal:"))?;
+    let kb: u64 = l.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kb.saturating_mul(1024))
+}
+
+/// A memory setting: bytes, or `N%` of the process's memory limit (as is when that cannot
+/// be read: then `default`).
+pub fn memory_setting(value: Option<&str>, default: u64) -> u64 {
+    let limit = process_memory_limit();
+    match value.map(str::trim) {
+        Some(v) if v.ends_with('%') => match (v[..v.len() - 1].trim().parse::<f64>(), limit) {
+            (Ok(p), Some(l)) if p > 0.0 => ((l as f64) * p.min(100.0) / 100.0) as u64,
+            _ => default,
+        },
+        Some(v) => v.parse().unwrap_or(default),
+        None => default,
+    }
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+
+    #[test]
+    fn limits_parsed() {
+        let limits = "Limit                     Soft Limit           Hard Limit           Units     \n\
+                      Max data size             8589934592           unlimited            bytes     \n\
+                      Max address space         unlimited            unlimited            bytes     \n";
+        assert_eq!(memory_rlimits(limits), vec![8_589_934_592]);
+        assert_eq!(
+            mem_total("MemTotal:       31935204 kB\nMemFree: 1 kB\n"),
+            Some(31_935_204 * 1024)
+        );
+        assert_eq!(mem_total("nothing"), None);
+        assert_eq!(memory_setting(Some("12345"), 7), 12345);
+        assert_eq!(memory_setting(Some("bad"), 7), 7);
+        assert_eq!(memory_setting(None, 7), 7);
+        if let Some(l) = process_memory_limit() {
+            assert_eq!(memory_setting(Some("50%"), 7), l / 2);
+            assert_eq!(memory_setting(Some("100 %"), 7), l);
+        } else {
+            assert_eq!(memory_setting(Some("50%"), 7), 7);
+        }
+        assert_eq!(memory_setting(Some("0%"), 7), 7);
+    }
+}

@@ -29,7 +29,8 @@
 //!   stored bytes, unless its output is whole documents. `$sort` then `$limit` keeps only the
 //!   best, rather than sorting everything.
 //! - Values compare and sort in CouchDB's collation, not BSON's. Stages that hold data stop
-//!   at `[aggregate] max_memory` bytes (100 MiB). Not done: `$out`, `$merge` (they would
+//!   at `[aggregate] max_memory`: bytes, or `N%` of the memory the process may use (its
+//!   cgroup's limit, `ulimit -v`/`-d`, or the machine's memory), half of it by default. Not done: `$out`, `$merge` (they would
 //!   write past revisions and validation), `$densify`, `$geoNear`.
 
 use std::cmp::Ordering;
@@ -892,6 +893,26 @@ fn spec_object<'a>(v: &'a JValue, stage: &str) -> Result<&'a Object, ApiError> {
     }
 }
 
+/// How many of the first documents the stages after a `$search` can use: `n` (plus the
+/// skipped) when a `$limit` follows, through `$skip` and stages that keep each document
+/// (`$project`, `$addFields`/`$set`, `$unset`, `$replaceRoot`); none otherwise.
+fn hits_wanted(stages: &[JValue]) -> Result<Option<usize>, ApiError> {
+    let mut skipped = 0usize;
+    for st in stages {
+        let JValue::Object(o) = st else { return Ok(None) };
+        let Some((name, arg)) = o.iter().next().filter(|_| o.len() == 1) else {
+            return Ok(None);
+        };
+        match &**name {
+            "$limit" => return Ok(Some(skipped.saturating_add(int_arg(arg, "$limit")?))),
+            "$skip" => skipped = skipped.saturating_add(int_arg(arg, "$skip")?),
+            "$project" | "$addFields" | "$set" | "$unset" | "$replaceRoot" | "$replaceWith" => {}
+            _ => return Ok(None),
+        }
+    }
+    Ok(None)
+}
+
 fn int_arg(v: &JValue, stage: &str) -> Result<usize, ApiError> {
     match v {
         JValue::Int(n) if *n >= 0 => Ok(*n as usize),
@@ -1191,7 +1212,9 @@ fn input(
         }
         if o.contains_key("$search") || o.contains_key("$searchMeta") {
             let fields = needed_fields(&stages[1..]);
-            let (docs, info) = crate::aggregate_search::search_stage(ctx, &stages[0], fields.as_deref(), explain)?;
+            let want = hits_wanted(&stages[1..])?;
+            let (docs, info) =
+                crate::aggregate_search::search_stage(ctx, &stages[0], fields.as_deref(), want, explain)?;
             return Ok(Input {
                 docs,
                 rest: stages[1..].to_vec(),
@@ -1315,9 +1338,10 @@ fn reply(req: &Req, v: JValue) -> ApiResult {
 }
 
 fn ctx<'a>(couch: &'a Couch, h: &'a DbHandle, req: &'a Req) -> Ctx<'a> {
-    let max = crate::node::setting(couch, "aggregate", "max_memory")
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(100 << 20);
+    // bytes or a share of the process's memory; half of it unless set
+    let limit = crate::node::process_memory_limit().map_or(100 << 20, |l| l / 2);
+    let max =
+        crate::node::memory_setting(crate::node::setting(couch, "aggregate", "max_memory").as_deref(), limit) as usize;
     Ctx { couch, h, req, max }
 }
 

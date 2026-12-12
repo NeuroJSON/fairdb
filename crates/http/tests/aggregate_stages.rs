@@ -282,6 +282,38 @@ async fn search_stages() {
     sorted.sort();
     assert_eq!(sorted, ["s2", "s4"]);
     assert!(d[0]["score"].as_f64().unwrap() > 0.0);
+    // `field:*` on numbers (an empty prefix: any value), and its [* TO *]
+    for q in ["subjects:*", "subjects:[*%20TO%20*]"] {
+        let (_, v) = call(&app, "GET", &format!("/studies/_design/s/_search/t?q={q}"), None).await;
+        assert_eq!(v["total_rows"], 4, "{q}: {v}");
+    }
+    // a $limit after (through $skip and $project) fetches only the hits it uses: the same
+    // documents as the whole list, cut
+    let all = agg(
+        &app,
+        json!([{"$search": {"index": "s/t", "sort": {"subjects": 1}, "exists": {"path": "subjects"}}}, {"$project": {"_id": 1}}]),
+    )
+    .await;
+    assert_eq!(all, json!([{"_id": "s3"}, {"_id": "s1"}, {"_id": "s2"}, {"_id": "s4"}]));
+    let cut = agg(
+        &app,
+        json!([
+            {"$search": {"index": "s/t", "sort": {"subjects": 1}, "exists": {"path": "subjects"}}},
+            {"$skip": 1}, {"$project": {"_id": 1}}, {"$limit": 2}
+        ]),
+    )
+    .await;
+    assert_eq!(cut, json!([{"_id": "s1"}, {"_id": "s2"}]));
+    // a $match in between needs every hit
+    let m = agg(
+        &app,
+        json!([
+            {"$search": {"index": "s/t", "sort": {"subjects": 1}, "exists": {"path": "subjects"}}},
+            {"$match": {"lab": "kahana"}}, {"$limit": 1}, {"$project": {"_id": 1}}
+        ]),
+    )
+    .await;
+    assert_eq!(m, json!([{"_id": "s2"}]));
     let d = agg(
         &app,
         json!([
@@ -449,4 +481,54 @@ async fn whole_documents_stream() {
     let (s, v) = call(&app, "POST", "/big/_aggregate", Some(body)).await;
     assert_eq!(s, 413, "{v}");
     assert_eq!(v["error"], "aggregate_too_large");
+}
+
+#[tokio::test]
+async fn view_text_many_and_quoted_ids() {
+    let app = setup().await;
+    call(&app, "PUT", "/rows", None).await;
+    // 1,200 documents (more ids than go into one query) and ids that need escaping
+    let mut docs: Vec<Value> = (0..1200)
+        .map(|i| json!({"_id": format!("r{i:04}"), "n": i, "word": if i % 2 == 0 { "even" } else { "odd" }}))
+        .collect();
+    docs.push(json!({"_id": "q\"uote", "n": 5000, "word": "even"}));
+    docs.push(json!({"_id": "back\\slash", "n": 5001, "word": "even"}));
+    call(&app, "POST", "/rows/_bulk_docs", Some(json!({"docs": docs}))).await;
+    call(
+        &app,
+        "PUT",
+        "/rows/_design/v",
+        Some(json!({"views": {"w": {"map": "function(d) { emit(d.n, d.word); }"}}})),
+    )
+    .await;
+    let find = |sel: Value| {
+        let app = app.clone();
+        async move {
+            let (s, v) = call(
+                &app,
+                "POST",
+                "/rows/_design/v/_view/w/_find",
+                Some(json!({"selector": sel, "limit": 5000})),
+            )
+            .await;
+            assert_eq!(s, 200, "{v}");
+            v["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["id"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        }
+    };
+    // every row: the whole search, then the rows kept
+    let all = find(json!({"$text": "value:even"})).await;
+    assert_eq!(all.len(), 602);
+    // a few rows: their ids added to the query, quotes and backslashes escaped
+    let few = find(json!({"$text": "value:even", "key": {"$gte": 1190}})).await;
+    assert_eq!(
+        few,
+        ["r1190", "r1192", "r1194", "r1196", "r1198", "q\"uote", "back\\slash"]
+    );
+    let none = find(json!({"$text": "value:odd", "key": {"$gte": 5000}})).await;
+    assert!(none.is_empty());
 }

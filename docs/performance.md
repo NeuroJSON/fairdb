@@ -481,6 +481,24 @@ row a search document; 535 MB index), 8 cores:
 | `value.suffix:nii.gz AND key.0:ds000030` (2,531 hits) | < 5 ms |
 | `value.file:T1w*` (prefix, 9,878 hits) | 60 ms |
 
+Queries over the built index, after the changes below (best of 3):
+
+| | before | after |
+|---|---:|---:|
+| `value.suffix:nii.gz`, best 200 of 399,559 (all scoring the same) | 0.94 s | 0.020 s |
+| `value.file:*T1w*`, best 10 of 64,322 | 0.25 s | 0.087 s |
+| view `_find` with `$text` and a key range (`$gte`/`$lt`) of one dataset | 1.87 s | 0.018 s |
+| `$search` of the view, then `$group` over all 399,559 rows | 2.46 s | 2.03 s |
+
+- Keeping the best `limit` hits: once that many are kept, the worst of them is a floor, and a
+  hit whose score (or first sort number) is worse, or equal with a later id (compared as the
+  id's ordinal in the segment, without reading the id), is passed over before its id and
+  sort key are read.
+- A view `_find`'s range on the whole key used only the first of its conditions (`$gte` or
+  `$lt`), so it read the view from one end; it now takes both. With `$text`, the documents of
+  the rows in range (up to 1,024) are added to the search query, which then scores only them.
+- Many hits (a pipeline's, a `$text` set's) are read from the stored documents on 8 threads.
+
 Of the 30 s, 19 were tantivy merging the build's segments; the next update of the index
 waits for those merges instead. Rows now come from the view (brought up to date first, and
 indexed only as far as it went), so a JavaScript map runs once per change, for the view,

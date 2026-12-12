@@ -450,23 +450,34 @@ pub fn view_search_req(couch: &Couch, h: &DbHandle, ddoc: &str, view: &str, req:
 /// `_find`): `(doc id, key as JSON)`.
 pub(crate) fn view_text_rows(
     h: &DbHandle,
-    req: &Req,
     ddoc: &str,
     view: &str,
     q: &str,
+    ids: Option<&std::collections::HashSet<&str>>,
 ) -> Result<std::collections::HashSet<(String, String)>, ApiError> {
     let def = h.design_read(&format!("view search {ddoc} {view}"), || {
         let d = h.db.open_doc(ddoc, &OpenOptions::default())?;
         SearchDef::for_view(ddoc, &d, view).map_err(search_error)
     })?;
+    // only the rows of these documents: the search scores those alone
+    let q = match ids {
+        Some(ids) if !ids.is_empty() && ids.len() <= MAX_ID_TERMS => {
+            let quoted: Vec<String> = ids
+                .iter()
+                .map(|i| format!("\"{}\"", i.replace('\\', "\\\\").replace('"', "\\\"")))
+                .collect();
+            format!("({q}) AND id:({})", quoted.join(" OR "))
+        }
+        _ => q.to_string(),
+    };
     let r = Request {
-        q: q.to_string(),
-        limit: 1_000_000,
+        q,
+        // every row found (a set, not a page)
+        limit: usize::MAX,
         group_limit: 1,
         top_n: usize::MAX,
         ..Default::default()
     };
-    let _ = req;
     let (part, _) = run_search(h, &def, &r, true)?;
     Ok(part
         .hits
@@ -477,6 +488,10 @@ pub(crate) fn view_text_rows(
         })
         .collect())
 }
+
+/// The most document ids a view's `$text` adds to its query (more: the whole search, then
+/// the rows kept).
+const MAX_ID_TERMS: usize = 1024;
 
 /// The numbers of an index, its shards' summed, as `_search_info` and `_nouveau_info` give
 /// them.
