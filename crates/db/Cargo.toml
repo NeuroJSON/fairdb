@@ -20,6 +20,8 @@ zstd = "0.14"
 md-5 = "0.10"
 thiserror.workspace = true
 serde_json.workspace = true
+# the thread pool tantivy brings: a scan's documents evaluated side by side
+rayon = "1"
 
 [dev-dependencies]
 flate2 = "1"

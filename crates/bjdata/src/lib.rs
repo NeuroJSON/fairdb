@@ -5,10 +5,10 @@ pub mod decode;
 pub mod encode;
 
 pub use decode::{
-    decode, decode_all, decode_at, decode_with, get_path, object_members, skip, write_json_members, write_json_value,
-    ReadOptions, Step,
+    decode, decode_all, decode_at, decode_with, get_path, has_no_ext, object_members, skip, write_json_members,
+    write_json_value, ReadOptions, Step,
 };
-pub use encode::{encode, encode_into, WriteOptions};
+pub use encode::{encode, encode_into, write_key, write_string, WriteOptions};
 
 /// A malformed or unsupported document, with the byte offset where reading stopped.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -32,6 +32,42 @@ pub use lounge_jvalue::{f16_to_f32, f32_to_f64_shortest};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extension_values_found() {
+        use lounge_jvalue::{JValue, Object};
+        let o = WriteOptions::storage();
+        let ext = JValue::Ext {
+            kind: 7,
+            bytes: vec![1, 2, 3],
+        };
+        let mut inner = Object::new();
+        inner.insert("e".into(), ext.clone());
+        let cases = [
+            (JValue::Str("x".into()), true),
+            (
+                JValue::Array(vec![JValue::Int(1), JValue::Array(vec![]), JValue::Str("s".into())]),
+                true,
+            ),
+            (JValue::Array(vec![JValue::Int(1), ext.clone()]), false),
+            (JValue::Object(inner.clone()), false),
+            (
+                JValue::Array(vec![JValue::Object(Object::new()), JValue::Object(inner)]),
+                false,
+            ),
+            (JValue::Array((0..300).map(|i| JValue::Int(i % 7)).collect()), true),
+            (JValue::BigNum("123456789012345678901234567890".into()), true),
+            (ext, false),
+        ];
+        for (v, plain) in cases {
+            let b = encode(&v, &o).unwrap();
+            assert_eq!(has_no_ext(&b, &ReadOptions::default()), Some(plain), "{v:?}");
+        }
+        // counted containers, as other writers make them
+        assert_eq!(has_no_ext(b"[#U\x02i\x01i\x02", &ReadOptions::default()), Some(true));
+        assert_eq!(has_no_ext(b"{#U\x01U\x01aZ", &ReadOptions::default()), Some(true));
+        assert_eq!(has_no_ext(b"[i\x01", &ReadOptions::default()), None);
+    }
 
     #[test]
     fn half_precision() {

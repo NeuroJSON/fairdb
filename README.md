@@ -153,7 +153,9 @@ PouchDB's own test suites, against a running CouchDB 3, and through Fauxton (see
   as JData-annotated JSON, or written as a new revision. Only the tiles the box meets are
   decoded; decoded tiles are cached by content.
 - **`_jpath`**: one member of a document by a JSON-Mmap path (`$.meta.subject`,
-  `$.vol._ArraySize_[2]`), read from the stored BJData without decoding the rest.
+  `$.vol._ArraySize_[2]`), read from the stored BJData without decoding the rest. A key
+  with a dot in it is written `$.dataset_description\.json` (as the `_datalinks` view
+  and jsonlab write paths) or `$['dataset_description.json']`.
 - **Copy-on-write tiles**: a revision that changes some tiles of an array shares the others
   with every revision and document that holds them; equal attachments are stored once too.
 - **Compression at rest**: document bodies of 1 KiB or more and data chunks are

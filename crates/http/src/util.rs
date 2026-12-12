@@ -77,10 +77,14 @@ fn is_bjdata(content_type: &str) -> bool {
 
 /// A BJData response.
 pub fn bjdata(status: u16, v: &JValue) -> Response {
-    let body = match lounge_bjdata::encode(v, &lounge_bjdata::WriteOptions::storage()) {
-        Ok(b) => b,
-        Err(e) => return ApiError::new(500, "internal_server_error", e.to_string()).into_response(),
-    };
+    match lounge_bjdata::encode(v, &lounge_bjdata::WriteOptions::storage()) {
+        Ok(b) => bjdata_bytes(status, b),
+        Err(e) => ApiError::new(500, "internal_server_error", e.to_string()).into_response(),
+    }
+}
+
+/// A BJData response of encoded bytes.
+pub fn bjdata_bytes(status: u16, body: Vec<u8>) -> Response {
     let mut r = Response::new(Body::from(body));
     *r.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     r.headers_mut()

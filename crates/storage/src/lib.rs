@@ -644,6 +644,45 @@ impl ReadTxn {
     }
 }
 
+/// A value to read later, on any thread: a large (spilled) value is read from its log only
+/// when loaded, so that many can be read side by side.
+pub struct Deferred(DeferredKind);
+
+enum DeferredKind {
+    Inline(Vec<u8>),
+    Spilled(std::sync::Arc<log::LogFile>, Marker),
+}
+
+impl Deferred {
+    /// The value's bytes (checked against their checksum when spilled).
+    pub fn load(&self) -> Result<Vec<u8>> {
+        match &self.0 {
+            DeferredKind::Inline(v) => Ok(v.clone()),
+            DeferredKind::Spilled(f, m) => log::read_from(f, m),
+        }
+    }
+}
+
+impl ReadTxn {
+    /// [`Reader::get`], a spilled value left to read with [`Deferred::load`].
+    pub fn get_deferred(&self, t: Table, key: &[u8]) -> Result<Option<Deferred>> {
+        let Some(table) = self.table(t)? else { return Ok(None) };
+        let Some(v) = table.get(key)? else { return Ok(None) };
+        let v = v.value();
+        if t.spill {
+            if let Some(m) = Marker::decode(v) {
+                let f = self
+                    .files
+                    .get(&m.gen)
+                    .cloned()
+                    .ok_or_else(|| log::corrupt(format!("no value log of generation {}", m.gen)))?;
+                return Ok(Some(Deferred(DeferredKind::Spilled(f, m))));
+            }
+        }
+        Ok(Some(Deferred(DeferredKind::Inline(v.to_vec()))))
+    }
+}
+
 impl Reader for ReadTxn {
     fn get(&self, t: Table, key: &[u8]) -> Result<Option<Vec<u8>>> {
         let Some(table) = self.table(t)? else { return Ok(None) };

@@ -123,6 +123,9 @@ pub enum KeyVal {
     Num(Option<f64>),
     Str(Option<String>),
     Id(String),
+    /// An id as its ordinal in a segment's id column, while that segment is collected (ids
+    /// sort as their ordinals there); made an [`KeyVal::Id`] before the segments merge.
+    IdOrd(u64),
 }
 
 fn cmp_val(a: &KeyVal, b: &KeyVal) -> Ordering {
@@ -141,6 +144,7 @@ fn cmp_val(a: &KeyVal, b: &KeyVal) -> Ordering {
             (None, None) => Ordering::Equal,
         },
         (KeyVal::Id(x), KeyVal::Id(y)) => x.as_bytes().cmp(y.as_bytes()),
+        (KeyVal::IdOrd(x), KeyVal::IdOrd(y)) => x.cmp(y),
         _ => Ordering::Equal,
     }
 }
@@ -172,6 +176,8 @@ fn key_json(k: &[KeyVal]) -> serde_json::Value {
                 KeyVal::Str(Some(s)) => serde_json::json!(["s", s]),
                 KeyVal::Str(None) => serde_json::json!(["s"]),
                 KeyVal::Id(s) => serde_json::json!(["i", s]),
+                // (named before results leave a segment)
+                KeyVal::IdOrd(_) => serde_json::json!(["i", ""]),
             })
             .collect(),
     )
@@ -443,6 +449,10 @@ impl SegmentCollector for SegCollect {
                 }
             }
         }
+        // nothing kept (counts and facets only): counted above, and done
+        if self.s.keep == 0 && self.s.group.is_none() {
+            return;
+        }
         // worse than the floor on the first sort value (a score or a number): not kept
         if let (Some(floor), Some(first), Some(part)) = (&self.floor, self.cols.first(), self.s.parts.first()) {
             let v = match first {
@@ -474,12 +484,25 @@ impl SegmentCollector for SegCollect {
                 }
             }
         }
-        let id = first_str(&self.id, doc, &mut self.buf).unwrap_or_default();
+        // ids as ordinals (named once, at the end), unless compared with a bookmark's
+        let by_ord = self.s.after.is_none();
+        let id = if by_ord {
+            String::new()
+        } else {
+            first_str(&self.id, doc, &mut self.buf).unwrap_or_default()
+        };
+        let id_ord = || {
+            self.id
+                .as_ref()
+                .and_then(|c| c.term_ords(doc).next())
+                .unwrap_or(u64::MAX)
+        };
         let key: Vec<KeyVal> = self
             .cols
             .iter()
             .map(|c| match c {
                 Col::Score => KeyVal::Score(score),
+                Col::Id if by_ord => KeyVal::IdOrd(id_ord()),
                 Col::Id => KeyVal::Id(id.clone()),
                 Col::Num(c) => KeyVal::Num(c.as_ref().and_then(|c| c.first(doc))),
                 Col::Str(c) => KeyVal::Str(first_str(c, doc, &mut self.buf)),
@@ -535,11 +558,61 @@ impl SegmentCollector for SegCollect {
             self.found.sort_by(|a, b| cmp_keys(&a.key, &b.key, parts));
             self.found.truncate(self.s.keep);
         }
+        name_ids(&self.id, &mut self.found);
         Fruit {
             total: self.total,
             found: self.found,
             counts,
             ranges: self.range_counts,
+        }
+    }
+}
+
+/// The ids kept as ordinals named, in one pass over the segment's id dictionary.
+fn name_ids(col: &Option<StrColumn>, found: &mut [Found]) {
+    let is_ord = |k: &KeyVal| matches!(k, KeyVal::IdOrd(_));
+    if !found.iter().any(|f| f.key.iter().any(is_ord)) {
+        return;
+    }
+    let mut ords: Vec<u64> = found
+        .iter()
+        .flat_map(|f| f.key.iter())
+        .filter_map(|k| match k {
+            KeyVal::IdOrd(o) if *o != u64::MAX => Some(*o),
+            _ => None,
+        })
+        .collect();
+    ords.sort_unstable();
+    ords.dedup();
+    let mut names: Vec<String> = Vec::with_capacity(ords.len());
+    if let Some(c) = col {
+        let _ = c.dictionary().sorted_ords_to_term_cb(ords.iter().copied(), |b| {
+            names.push(String::from_utf8_lossy(b).into_owned());
+            Ok(())
+        });
+        // (a short answer: each named alone)
+        if names.len() != ords.len() {
+            names = ords
+                .iter()
+                .map(|&o| {
+                    let mut s = String::new();
+                    let _ = c.ord_to_str(o, &mut s);
+                    s
+                })
+                .collect();
+        }
+    }
+    for f in found.iter_mut() {
+        for k in f.key.iter_mut() {
+            if let KeyVal::IdOrd(o) = k {
+                let name = ords
+                    .binary_search(o)
+                    .ok()
+                    .and_then(|i| names.get(i))
+                    .cloned()
+                    .unwrap_or_default();
+                *k = KeyVal::Id(name);
+            }
         }
     }
 }
@@ -1013,6 +1086,7 @@ fn order_nouveau(k: &[KeyVal]) -> JValue {
                     KeyVal::Num(x) => ("double", x.map_or(JValue::Null, JValue::Float)),
                     KeyVal::Str(s) => ("string", s.as_deref().map_or(JValue::Null, |s| JValue::Str(s.into()))),
                     KeyVal::Id(s) => ("string", JValue::Str(s.as_str().into())),
+                    KeyVal::IdOrd(_) => ("string", JValue::Str("".into())),
                 };
                 let mut o = Object::new();
                 o.insert("@type".into(), JValue::Str(t.into()));

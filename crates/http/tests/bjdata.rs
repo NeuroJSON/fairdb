@@ -270,3 +270,64 @@ async fn bulk_get_text_matches_its_values() {
         assert_eq!(text, lounge_bjdata::decode(&b).unwrap().to_json_string(), "{q}");
     }
 }
+
+/// A plain BJData read is the stored members as they are; it must decode to what the full
+/// route (taken with `?rev=`) gives, and step aside for what needs rendering.
+#[tokio::test]
+async fn stored_bjdata_read_matches_the_full_route() {
+    let app = setup().await;
+    let big = (0..400).map(|i| (i % 251) as u8).collect::<Vec<u8>>();
+    let b64 = |b: &[u8]| base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b);
+    let docs = [
+        json!({"_id": "plain", "name": "Balloon", "n": 16, "x": -2.5, "big": 12345678901234567890u64,
+               "nested": {"a": [1, "two", null, true, {"b": []}], "é": "café"}, "empty": {}}),
+        // a JData array small enough to stay in the body, and one whose data is stored apart
+        json!({"_id": "small_array", "vol": {"_ArrayType_": "uint8", "_ArraySize_": [2, 2],
+               "_ArrayZipType_": "zlib", "_ArrayZipSize_": [1, 4], "_ArrayZipData_": b64(&[1, 2, 3, 4])}}),
+        json!({"_id": "large_array", "vol": {"_ArrayType_": "uint8", "_ArraySize_": [400],
+               "_ArrayData_": big}}),
+        json!({"_id": "with_att", "a": 1, "_attachments": {"f.txt": {"content_type": "text/plain", "data": b64(b"hello")}}}),
+    ];
+    for d in &docs {
+        let (s, _, b) = call(
+            &app,
+            "PUT",
+            &format!("/db/{}", d["_id"].as_str().unwrap()),
+            &[("content-type", "application/json")],
+            d.to_string().into_bytes(),
+        )
+        .await;
+        assert_eq!(s, 201, "{}", String::from_utf8_lossy(&b));
+    }
+    for d in &docs {
+        let id = d["_id"].as_str().unwrap();
+        let (s, ct, plain) = call(&app, "GET", &format!("/db/{id}"), &[("accept", BJ)], vec![]).await;
+        assert_eq!((s, ct.as_str()), (200, BJ), "{id}");
+        let v = lounge_bjdata::decode(&plain).unwrap();
+        let rev = match &v {
+            JValue::Object(o) => o["_rev"].as_str().unwrap().to_string(),
+            _ => panic!("{id}: not an object"),
+        };
+        let (_, _, full) = call(&app, "GET", &format!("/db/{id}?rev={rev}"), &[("accept", BJ)], vec![]).await;
+        assert_eq!(v, lounge_bjdata::decode(&full).unwrap(), "{id}");
+        // the revision is the ETag, and it answers If-None-Match
+        let (s, _, _) = call(
+            &app,
+            "GET",
+            &format!("/db/{id}"),
+            &[("accept", BJ), ("if-none-match", &format!("\"{rev}\""))],
+            vec![],
+        )
+        .await;
+        assert_eq!(s, 304, "{id}");
+    }
+    // a deleted document is not found either way
+    let (_, _, b) = call(&app, "GET", "/db/plain", &[], vec![]).await;
+    let rev = serde_json::from_slice::<Value>(&b).unwrap()["_rev"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    call(&app, "DELETE", &format!("/db/plain?rev={rev}"), &[], vec![]).await;
+    let (s, _, _) = call(&app, "GET", "/db/plain", &[("accept", BJ)], vec![]).await;
+    assert_eq!(s, 404);
+}

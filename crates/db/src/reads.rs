@@ -281,14 +281,8 @@ impl Database {
         descending: bool,
         f: &mut dyn FnMut(String, Rev, &crate::RawFields<'_>) -> bool,
     ) -> Result<(), Error> {
-        let r = self.store().read()?;
-        let (lo, hi) = id_bounds(start, end, descending);
-        let mut err = None;
-        // the winners of a run of documents, then their bodies read together
-        let mut chunk: Vec<(String, Rev)> = Vec::with_capacity(SCAN_CHUNK);
-        let mut stopped = false;
-        let mut flush = |chunk: &mut Vec<(String, Rev)>| -> Result<bool, Error> {
-            let bodies = bodies_of(&r, chunk)?;
+        self.scan_winners(start, end, descending, (SCAN_CHUNK, SCAN_CHUNK), &mut |r, chunk| {
+            let bodies = bodies_of(r, chunk)?;
             for ((id, rev), body) in chunk.drain(..).zip(bodies) {
                 let Some(body) = body else { continue };
                 if !f(id, rev, &crate::RawFields::from_body(&body)?) {
@@ -296,7 +290,67 @@ impl Database {
                 }
             }
             Ok(true)
-        };
+        })
+    }
+
+    /// [`Database::scan_docs_raw`] with each document put through `eval` on several threads,
+    /// a run of documents at a time (each run in one snapshot, the runs growing from a few
+    /// documents), the results handed to `sink` in listing order. For filters that read
+    /// members of large documents: their segments are decompressed side by side.
+    pub fn scan_docs_raw_par<T: Send>(
+        &self,
+        start: Option<&str>,
+        end: Option<(&str, bool)>,
+        descending: bool,
+        eval: &(dyn Fn(&str, &Rev, &crate::RawFields<'_>) -> T + Sync),
+        sink: &mut dyn FnMut(String, Rev, T) -> bool,
+    ) -> Result<(), Error> {
+        use rayon::prelude::*;
+        self.scan_winners(start, end, descending, (16, PAR_SCAN_CHUNK), &mut |r, chunk| {
+            // the bodies found here, read (a large one from the log) side by side
+            let bodies = chunk
+                .iter()
+                .map(|(id, rev)| r.get_deferred(BODIES, &body_key(id, rev)))
+                .collect::<Result<Vec<_>, _>>()?;
+            let results: Vec<Option<Result<T, Error>>> = chunk
+                .par_iter()
+                .zip(bodies.par_iter())
+                .map(|((id, rev), body)| {
+                    body.as_ref().map(|d| {
+                        let b = d.load()?;
+                        crate::RawFields::from_body(&b).map(|f| eval(id, rev, &f))
+                    })
+                })
+                .collect();
+            for ((id, rev), r) in chunk.drain(..).zip(results) {
+                let Some(r) = r else { continue };
+                if !sink(id, rev, r?) {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        })
+    }
+
+    /// The winners of the live documents of an id range, in runs (the first of `sizes.0`,
+    /// doubling up to `sizes.1`), each handed to `flush` (which empties the run) with the
+    /// snapshot to read their bodies in; stops when it returns false.
+    #[allow(clippy::type_complexity)]
+    fn scan_winners(
+        &self,
+        start: Option<&str>,
+        end: Option<(&str, bool)>,
+        descending: bool,
+        sizes: (usize, usize),
+        flush: &mut dyn FnMut(&lounge_storage::ReadTxn, &mut Vec<(String, Rev)>) -> Result<bool, Error>,
+    ) -> Result<(), Error> {
+        let r = self.store().read()?;
+        let (lo, hi) = id_bounds(start, end, descending);
+        let mut err = None;
+        let mut size = sizes.0.max(1);
+        let mut chunk: Vec<(String, Rev)> = Vec::with_capacity(size);
+        let mut stopped = false;
+        let mut flush_run = |chunk: &mut Vec<(String, Rev)>| -> Result<bool, Error> { flush(&r, chunk) };
         r.scan(BY_ID, lo, hi, descending, &mut |k, v| {
             match FullDocInfo::peek_deleted(v) {
                 Ok(true) => return true,
@@ -324,10 +378,11 @@ impl Database {
             if let Some((rev, _)) = winner {
                 chunk.push((id, rev));
             }
-            if chunk.len() < SCAN_CHUNK {
+            if chunk.len() < size {
                 return true;
             }
-            match flush(&mut chunk) {
+            size = (size * 2).min(sizes.1.max(1));
+            match flush_run(&mut chunk) {
                 Ok(true) => true,
                 Ok(false) => {
                     stopped = true;
@@ -343,7 +398,7 @@ impl Database {
             return Err(e);
         }
         if !stopped && !chunk.is_empty() {
-            flush(&mut chunk)?;
+            flush_run(&mut chunk)?;
         }
         Ok(())
     }
@@ -772,6 +827,8 @@ fn open_revs_text_in(
 
 /// Documents [`Database::scan_docs_raw`] reads between reading their bodies.
 const SCAN_CHUNK: usize = 64;
+/// The largest run [`Database::scan_docs_raw_par`] evaluates at once.
+const PAR_SCAN_CHUNK: usize = 256;
 
 /// The stored bodies of revisions (None where one is not stored), in the list's order: read
 /// by range rather than one by one. Body keys sort by id length, then id: the revisions of

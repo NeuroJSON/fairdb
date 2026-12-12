@@ -908,6 +908,24 @@ fn get_doc(couch: &Couch, h: &DbHandle, id: &str, req: &Req) -> ApiResult {
         let (ct, body) = related_doc(h, id, &d, &couch.new_uuid())?;
         return Ok(with_etag(raw(200, &ct, body), &rev));
     }
+    // a BJData answer of a plain request that reading leaves as stored: the stored members
+    // as they are
+    if req.wants_bjdata() && req.query.is_empty() && !couch.is_users_db(h.db.name()) {
+        if let Some((body, rev)) = h.db.open_doc_bjdata(id)? {
+            let mut tag = String::with_capacity(48);
+            rev.write_text(&mut tag);
+            let quoted = format!("\"{tag}\"");
+            let fresh = req.header("if-none-match").is_some_and(|v| {
+                v.split(',')
+                    .map(|t| t.trim())
+                    .any(|t| t == quoted || t.strip_prefix("W/") == Some(quoted.as_str()) || t == "*")
+            });
+            if fresh {
+                return Ok(with_etag(crate::util::not_modified("application/bjdata"), &tag));
+            }
+            return Ok(with_etag(crate::util::bjdata_bytes(200, body), &tag));
+        }
+    }
     // a JSON answer that reading leaves as stored: its text written straight from the store
     let (d, rev) = if !req.wants_bjdata() && !couch.is_users_db(h.db.name()) {
         let t = h.db.open_doc_text(id, &o)?;

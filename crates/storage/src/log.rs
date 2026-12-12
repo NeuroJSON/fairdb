@@ -87,7 +87,7 @@ pub(crate) fn spills(value: &[u8]) -> bool {
     value.len() >= SPILL_MIN || value.first() == Some(&MARK)
 }
 
-fn corrupt(m: impl Into<String>) -> Error {
+pub(crate) fn corrupt(m: impl Into<String>) -> Error {
     Error::from(redb::StorageError::Corrupted(m.into()))
 }
 
@@ -502,6 +502,11 @@ pub(crate) fn read(files: &HashMap<u32, Arc<LogFile>>, m: &Marker) -> Result<Vec
     let f = files
         .get(&m.gen)
         .ok_or_else(|| corrupt(format!("no value log of generation {}", m.gen)))?;
+    read_from(f, m)
+}
+
+/// A spilled value from the log file it is in.
+pub(crate) fn read_from(f: &LogFile, m: &Marker) -> Result<Vec<u8>> {
     let v = f.read_at(m.off, m.len as usize)?;
     if crc32fast::hash(&v) != m.crc {
         return Err(corrupt(format!(

@@ -1,6 +1,6 @@
 //! JSON-Mmap paths (<https://neurojson.org/jsonmmap/draft1>, jdai's `mmap_steps`): `$` for the
-//! document, then `.key` or `['key']` for members (a `'` or `\` in a key escaped by `\`), and
-//! `[i]` for array items.
+//! document, then `.key` or `['key']` for members (a `'` or `\` in a key escaped by `\`; in
+//! `.key`, `\.`, `\[` and `\\` for those characters), and `[i]` for array items.
 
 use lounge_jvalue::JValue;
 
@@ -25,13 +25,25 @@ pub fn parse(path: &str) -> Result<Vec<Step>, Error> {
     while k < b.len() {
         match b[k] {
             b'.' => {
-                let start = k + 1;
-                let end = path[start..].find(['.', '[']).map_or(path.len(), |e| start + e);
-                if end == start {
+                // up to the next unescaped `.` or `[`; `\.`, `\[` and `\\` stand for the
+                // character (as the `_datalinks` view and jsonlab write `$.a\.nii\.gz`)
+                let mut key = String::new();
+                let mut i = k + 1;
+                while i < b.len() && b[i] != b'.' && b[i] != b'[' {
+                    if b[i] == b'\\' && matches!(b.get(i + 1), Some(b'.' | b'[' | b'\\')) {
+                        key.push(b[i + 1] as char);
+                        i += 2;
+                        continue;
+                    }
+                    let c = path[i..].chars().next().ok_or_else(bad)?;
+                    key.push(c);
+                    i += c.len_utf8();
+                }
+                if i == k + 1 {
                     return Err(bad());
                 }
-                steps.push(Step::Member(path[start..end].to_string()));
-                k = end;
+                steps.push(Step::Member(key));
+                k = i;
             }
             b'[' if b.get(k + 1) == Some(&b'\'') => {
                 let mut key = String::new();
@@ -116,6 +128,20 @@ mod tests {
             ]
         );
         assert_eq!(parse(r"$['it\'s']").unwrap(), [Member("it's".into())]);
+        // escapes in the dotted form, as the _datalinks view writes paths; other backslashes
+        // stay as they are; keys that are not ASCII
+        assert_eq!(
+            parse(r"$.sub-01.anat.sub-01_T1w\.nii\.gz").unwrap(),
+            [
+                Member("sub-01".into()),
+                Member("anat".into()),
+                Member("sub-01_T1w.nii.gz".into())
+            ]
+        );
+        assert_eq!(parse(r"$.a\[0]").unwrap(), [Member("a[0]".into())]);
+        assert_eq!(parse(r"$.a\\.b").unwrap(), [Member(r"a\".into()), Member("b".into())]);
+        assert_eq!(parse(r"$.a\b").unwrap(), [Member(r"a\b".into())]);
+        assert_eq!(parse("$.café.x").unwrap(), [Member("café".into()), Member("x".into())]);
         for bad in ["", "a", "$.", "$[x]", "$['a'", "$['a'x", "$[1", "$x"] {
             assert!(parse(bad).is_err(), "{bad}");
         }

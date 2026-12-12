@@ -803,6 +803,48 @@ impl Database {
         open_doc_text_in(&r, id, o)
     }
 
+    /// The winning revision of a document as BJData, from its stored bytes: `_id`, `_rev`
+    /// and the stored members as they are, when nothing in them needs rendering (one
+    /// unbranched path, no attachments, no array data stored apart). None when it needs
+    /// [`Database::open_doc`]; not found when there is none or it is deleted.
+    pub fn open_doc_bjdata(&self, id: &str) -> Result<Option<(Vec<u8>, Rev)>, Error> {
+        let r = self.store().read()?;
+        let b = r.get(BY_ID, id.as_bytes())?.ok_or(Error::NotFound("missing"))?;
+        let Some((last, Some(deleted))) = FullDocInfo::peek_last(&b)? else {
+            return Ok(None);
+        };
+        if deleted {
+            return Err(Error::NotFound("deleted"));
+        }
+        let Some(bytes) = r.get(BODIES, &body_key(id, &last))? else {
+            return Ok(None);
+        };
+        let Some(fields) = StoredBody::fields_without_atts(&bytes)? else {
+            return Ok(None);
+        };
+        let ro = lounge_bjdata::ReadOptions::default();
+        if lounge_bjdata::has_no_ext(&fields, &ro) != Some(true) {
+            return Ok(None);
+        }
+        let Some(members) = lounge_bjdata::object_members(&fields, &ro) else {
+            return Ok(None);
+        };
+        let mut out = Vec::with_capacity(fields.len() + id.len() + 64);
+        out.push(b'{');
+        lounge_bjdata::write_key(&mut out, "_id");
+        lounge_bjdata::write_string(&mut out, id);
+        lounge_bjdata::write_key(&mut out, "_rev");
+        let mut rev = String::with_capacity(48);
+        last.write_text(&mut rev);
+        lounge_bjdata::write_string(&mut out, &rev);
+        for (k, range) in members {
+            lounge_bjdata::write_key(&mut out, &k);
+            out.extend_from_slice(&fields[range]);
+        }
+        out.push(b'}');
+        Ok(Some((out, last)))
+    }
+
     /// Documents (each at the revision given, else its winner), in one snapshot: what a feed
     /// with `include_docs` reads for a page of rows.
     pub fn open_docs(

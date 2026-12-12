@@ -244,6 +244,11 @@ impl Db {
         self.shard(id).open_doc_text(id, o)
     }
 
+    /// [`lounge_db::Database::open_doc_bjdata`] of the document's shard.
+    pub fn open_doc_bjdata(&self, id: &str) -> Result<Option<(Vec<u8>, Rev)>, Error> {
+        self.shard(id).open_doc_bjdata(id)
+    }
+
     /// Documents (each at its revision, else its winner): one call per shard, the answers in
     /// the list's order.
     pub fn open_docs(
@@ -629,6 +634,25 @@ impl Db {
     }
 
     /// The live documents in id order (or reverse), raw: each shard read in chunks, merged.
+    /// [`lounge_db::Database::scan_docs_raw_par`] on a database of one shard; on several,
+    /// the merged scan with `eval` run in turn.
+    pub fn scan_docs_raw_par<T: Send>(
+        &self,
+        start: Option<&str>,
+        end: Option<(&str, bool)>,
+        descending: bool,
+        eval: &(dyn Fn(&str, &Rev, &lounge_db::RawFields<'_>) -> T + Sync),
+        sink: &mut dyn FnMut(String, Rev, T) -> bool,
+    ) -> Result<(), Error> {
+        if let Some(d) = self.single_shard() {
+            return d.scan_docs_raw_par(start, end, descending, eval, sink);
+        }
+        self.scan_docs_raw(start, end, descending, &mut |id, rev, f| {
+            let r = eval(&id, &rev, f);
+            sink(id, rev, r)
+        })
+    }
+
     pub fn scan_docs_raw(
         &self,
         start: Option<&str>,

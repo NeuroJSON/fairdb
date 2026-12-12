@@ -1007,6 +1007,19 @@ fn put_nested(out: &mut Object, path: &[String], v: JValue) {
 
 /// A value read from the stored bytes that renders as it is: no N-D arrays or array data
 /// stored apart (those render as JData, which reading the document does).
+/// The `fields` that can be read from the stored bytes, as paths: none when whole documents
+/// are wanted, or a step may index an array (rendered as before then).
+fn raw_field_paths(f: &Find) -> Option<Vec<Vec<String>>> {
+    f.fields
+        .as_ref()
+        .filter(|fs| !fs.is_empty())
+        .map(|fs| fs.iter().map(|x| lounge_mango::split_field(x)).collect::<Vec<_>>())
+        .filter(|ps: &Vec<Vec<String>>| {
+            ps.iter()
+                .all(|p| !p.is_empty() && p.iter().all(|s| s.is_empty() || !s.bytes().all(|c| c.is_ascii_digit())))
+        })
+}
+
 fn renders_as_is(v: &JValue) -> bool {
     match v {
         JValue::NdArray(_) | JValue::Ext { .. } => false,
@@ -1021,9 +1034,13 @@ fn renders_as_is(v: &JValue) -> bool {
 fn covers(cols: &[String], f: &Find) -> bool {
     match &f.fields {
         Some(fields) if !fields.is_empty() => {
-            let mut needed: Vec<String> = fields.clone();
-            needed.extend(f.selector.fields());
-            needed.iter().all(|n| n == "_id" || cols.contains(n))
+            // compared as paths: `a\.b.c` (a name with a dot) is the selector's ["a.b", "c"]
+            let cols: Vec<Vec<String>> = cols.iter().map(|c| lounge_mango::split_field(c)).collect();
+            let mut needed: Vec<Vec<String>> = fields.iter().map(|x| lounge_mango::split_field(x)).collect();
+            needed.extend(f.selector.paths());
+            needed
+                .iter()
+                .all(|n| (n.len() == 1 && n[0] == "_id") || cols.contains(n))
         }
         _ => false,
     }
@@ -1192,6 +1209,15 @@ fn run(h: &DbHandle, f: &Find, p: &Plan) -> Result<Run, ApiError> {
                 }
             }
             let mut update = if f.update { Update::True } else { Update::False };
+            // with `fields` (and no _rev or conflicts), what the selector and the fields name
+            // is read from the stored bytes; only matches whose fields do not render as they
+            // are stored are opened, together at the end
+            let no_rev = |p: &Vec<String>| !(p.len() == 1 && p[0] == "_rev");
+            let raw = raw_field_paths(f).filter(|ps| {
+                !covering && !f.conflicts && ps.iter().all(no_rev) && f.selector.paths().iter().all(no_rev)
+            });
+            let ro = lounge_bjdata::ReadOptions::default();
+            let mut to_open: Vec<(usize, String)> = Vec::new();
             // a first page of what is wanted (and the row after), larger ones after it
             let mut lim = want.saturating_add(1).min(PAGE);
             'pages: loop {
@@ -1212,6 +1238,54 @@ fn run(h: &DbHandle, f: &Find, p: &Plan) -> Result<Run, ApiError> {
                 let mut fetched: std::collections::VecDeque<Result<Object, lounge_db::Error>> = Default::default();
                 for (i, row) in rows.iter().enumerate() {
                     keys_examined += 1;
+                    if let Some(paths) = &raw {
+                        if row.id.starts_with("_design/") {
+                            continue;
+                        }
+                        let Some(fields) = h.db.fields_of(&row.id)? else {
+                            continue;
+                        };
+                        docs_examined += 1;
+                        let id = row.id.as_str();
+                        let mut lookup = |path: &[String]| -> Option<JValue> {
+                            match path {
+                                [p] if p == "_id" => Some(s(id)),
+                                _ => {
+                                    let steps: Vec<lounge_bjdata::Step> =
+                                        path.iter().map(|p| lounge_bjdata::Step::Key(p)).collect();
+                                    fields.get_path(&steps, &ro).ok().flatten()
+                                }
+                            }
+                        };
+                        if !f.selector.matches_with(&mut lookup) {
+                            continue;
+                        }
+                        if let Some(x) = &f.doc_filter {
+                            if !x.admits_value(lookup(&[x.field().to_string()]).as_ref()) {
+                                continue;
+                            }
+                        }
+                        let mut out = Object::new();
+                        let mut as_is = true;
+                        for p in paths {
+                            if let Some(v) = lookup(p) {
+                                as_is &= renders_as_is(&v);
+                                put_nested(&mut out, p, v);
+                            }
+                        }
+                        if !as_is {
+                            to_open.push((matched.len(), row.id.clone()));
+                        }
+                        matched.push((JValue::Array(vec![row.key.clone(), s(&row.id)]), JValue::Object(out)));
+                        if matched.len() as u64 >= want {
+                            if i + 1 < rows.len() || n == lim {
+                                keys_examined += 1;
+                                docs_examined += 1;
+                            }
+                            break 'pages;
+                        }
+                        continue;
+                    }
                     if !covering && fetched.is_empty() {
                         let need = (want.saturating_sub(matched.len() as u64)).clamp(16, 256);
                         let ids: Vec<(String, Option<Rev>)> = rows[i..]
@@ -1267,6 +1341,21 @@ fn run(h: &DbHandle, f: &Find, p: &Plan) -> Result<Run, ApiError> {
                     lo = Bound::Excluded(after);
                 }
             }
+            // matches with array data in their fields: rendered from the whole document
+            if !to_open.is_empty() {
+                let ids: Vec<(String, Option<Rev>)> = to_open.iter().map(|(_, id)| (id.clone(), None)).collect();
+                let mut gone = Vec::new();
+                for ((at, _), d) in to_open.iter().zip(h.db.open_docs(&ids, &o)?) {
+                    match d {
+                        Ok(doc) => matched[*at].1 = JValue::Object(doc),
+                        Err(lounge_db::Error::NotFound(_)) => gone.push(*at),
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+                for at in gone.into_iter().rev() {
+                    matched.remove(at);
+                }
+            }
         }
         Plan::Text(_) => unreachable!("answered above"),
         Plan::AllDocs { start, end, descending } => {
@@ -1289,66 +1378,68 @@ fn run(h: &DbHandle, f: &Find, p: &Plan) -> Result<Run, ApiError> {
             // with `fields`, the matches' fields are read from the stored bytes too, rather
             // than rendering each whole document to keep a few of its fields (a field that
             // holds array data, or a step that may index an array, is rendered as before)
-            let raw_paths: Option<Vec<Vec<String>>> = f
-                .fields
-                .as_ref()
-                .filter(|fs| !fs.is_empty())
-                .map(|fs| fs.iter().map(|x| lounge_mango::split_field(x)).collect::<Vec<_>>())
-                .filter(|ps: &Vec<Vec<String>>| {
-                    ps.iter().all(|p| {
-                        !p.is_empty() && p.iter().all(|s| s.is_empty() || !s.bytes().all(|c| c.is_ascii_digit()))
-                    })
-                });
+            let raw_paths = raw_field_paths(f);
             // (position among the hits, the projected document)
             let mut projected: Vec<(usize, Object)> = Vec::new();
-            h.db.scan_docs_raw(
+            // each document matched (and its fields read) on several threads, a run at a
+            // time; the matches are counted in order: None when it does not match, else its
+            // projection when its fields render as stored
+            let eval = |id: &str, rev: &Rev, fields: &lounge_db::RawFields<'_>| -> Option<Option<Object>> {
+                // design documents are not query results (mango_cursor)
+                if id.starts_with("_design/") {
+                    return None;
+                }
+                // only the members the selector names are read from the stored bytes
+                let mut lookup = |path: &[String]| -> Option<JValue> {
+                    match path {
+                        [p] if p == "_id" => Some(s(id)),
+                        [p] if p == "_rev" => Some(s(rev.to_string())),
+                        _ => {
+                            let steps: Vec<lounge_bjdata::Step> =
+                                path.iter().map(|p| lounge_bjdata::Step::Key(p)).collect();
+                            fields.get_path(&steps, &ro).ok().flatten()
+                        }
+                    }
+                };
+                if !f.selector.matches_with(&mut lookup) {
+                    return None;
+                }
+                if let Some(x) = &f.doc_filter {
+                    if !x.admits_value(lookup(&[x.field().to_string()]).as_ref()) {
+                        return None;
+                    }
+                }
+                // a match; projected here when the fields can be read as stored
+                let Some(paths) = raw_paths.as_ref() else {
+                    return Some(None);
+                };
+                let mut out = Object::new();
+                for p in paths {
+                    if let Some(v) = lookup(p) {
+                        if !renders_as_is(&v) {
+                            return Some(None);
+                        }
+                        put_nested(&mut out, p, v);
+                    }
+                }
+                Some(Some(out))
+            };
+            h.db.scan_docs_raw_par(
                 first.as_deref(),
                 last.as_ref().map(|(e, inc)| (e.as_str(), *inc)),
                 *descending,
-                &mut |id, rev, fields| {
+                &eval,
+                &mut |id, _rev, found| {
                     if skip_first.take().is_some_and(|x| x == id) {
                         return true;
                     }
                     keys_examined += 1;
                     docs_examined += 1;
-                    // design documents are not query results (mango_cursor)
-                    if id.starts_with("_design/") {
-                        return true;
+                    let Some(proj) = found else { return true };
+                    if let Some(out) = proj {
+                        projected.push((hits.len(), out));
                     }
-                    // only the members the selector names are read from the stored bytes
-                    let mut lookup = |path: &[String]| -> Option<JValue> {
-                        match path {
-                            [p] if p == "_id" => Some(s(&id)),
-                            [p] if p == "_rev" => Some(s(rev.to_string())),
-                            _ => {
-                                let steps: Vec<lounge_bjdata::Step> =
-                                    path.iter().map(|p| lounge_bjdata::Step::Key(p)).collect();
-                                fields.get_path(&steps, &ro).ok().flatten()
-                            }
-                        }
-                    };
-                    if !f.selector.matches_with(&mut lookup) {
-                        return true;
-                    }
-                    if let Some(x) = &f.doc_filter {
-                        if !x.admits_value(lookup(&[x.field().to_string()]).as_ref()) {
-                            return true;
-                        }
-                    }
-                    if let Some(paths) = &raw_paths {
-                        let mut out = Object::new();
-                        let mut ok = true;
-                        for p in paths {
-                            if let Some(v) = lookup(p) {
-                                ok &= renders_as_is(&v);
-                                put_nested(&mut out, p, v);
-                            }
-                        }
-                        if ok {
-                            projected.push((hits.len(), out));
-                        }
-                    }
-                    hits.push((id.to_string(), None));
+                    hits.push((id, None));
                     (hits.len() as u64) < want
                 },
             )?;

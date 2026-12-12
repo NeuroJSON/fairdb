@@ -784,6 +784,79 @@ pub fn write_json_members(bytes: &[u8], o: &ReadOptions, out: &mut Vec<u8>) -> O
     done
 }
 
+/// Whether a value holds no extension (`E`) values anywhere: None when the bytes are not one
+/// well-formed value. Typed and other optimized containers are skipped whole (they hold
+/// numbers).
+pub fn has_no_ext(bytes: &[u8], o: &ReadOptions) -> Option<bool> {
+    let mut r = Reader::new(bytes, 0, o);
+    let plain = r.no_ext_value()?;
+    r.skip_noop();
+    (r.at == bytes.len()).then_some(plain)
+}
+
+impl Reader<'_> {
+    /// Past one value; false when it holds an extension value.
+    fn no_ext_value(&mut self) -> Option<bool> {
+        self.skip_noop();
+        self.depth += 1;
+        if self.depth > self.max_depth {
+            return None;
+        }
+        let plain = match self.peek().ok()? {
+            b'E' => {
+                self.skip_value().ok()?;
+                false
+            }
+            m @ (b'[' | b'{') => {
+                let close = if m == b'[' { b']' } else { b'}' };
+                let start = self.at;
+                self.at += 1;
+                if self.peek().ok()? == b'$' {
+                    // typed: numbers (or the SoA records' fields), skipped whole
+                    self.at = start;
+                    self.skip_value().ok()?;
+                    true
+                } else {
+                    let counted = self.peek().ok()? == b'#';
+                    let k = if counted {
+                        self.at += 1;
+                        Some(self.count().ok()?)
+                    } else {
+                        None
+                    };
+                    let mut plain = true;
+                    let mut i = 0u64;
+                    loop {
+                        if let Some(k) = k {
+                            if i == k {
+                                break;
+                            }
+                        } else {
+                            self.skip_noop();
+                            if self.peek().ok()? == close {
+                                self.at += 1;
+                                break;
+                            }
+                        }
+                        if m == b'{' {
+                            self.member_key(false).ok()?;
+                        }
+                        plain &= self.no_ext_value()?;
+                        i += 1;
+                    }
+                    plain
+                }
+            }
+            _ => {
+                self.skip_value().ok()?;
+                true
+            }
+        };
+        self.depth -= 1;
+        Some(plain)
+    }
+}
+
 /// The members of an object (`{...}`, not a typed one), each key with the byte range of its
 /// value, without decoding them. None when the bytes are not such an object, are malformed,
 /// or repeat a key (decoding keeps a repeated key's first place and last value).

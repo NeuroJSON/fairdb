@@ -68,6 +68,24 @@ pub fn encode_into(v: &JValue, o: &WriteOptions, out: &mut Vec<u8>) -> Result<()
     Writer { o, out }.any(v)
 }
 
+/// Appends an object key (length, then the bytes) as `encode` writes one.
+pub fn write_key(out: &mut Vec<u8>, s: &str) {
+    Writer {
+        o: &WriteOptions::storage(),
+        out,
+    }
+    .key(s);
+}
+
+/// Appends a string value as `encode` writes one.
+pub fn write_string(out: &mut Vec<u8>, s: &str) {
+    Writer {
+        o: &WriteOptions::storage(),
+        out,
+    }
+    .string(s);
+}
+
 pub(crate) fn marker_of(t: DType) -> u8 {
     match t {
         DType::Int8 => b'i',

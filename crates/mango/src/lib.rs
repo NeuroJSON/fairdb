@@ -227,6 +227,24 @@ impl Selector {
         out
     }
 
+    /// The paths of the fields the selector names, as steps (a name with a dot in it stays
+    /// one step, as `fields` cannot show).
+    pub fn paths(&self) -> Vec<Vec<String>> {
+        fn walk(s: &Selector, out: &mut Vec<Vec<String>>) {
+            match s {
+                Selector::And(v) | Selector::Or(v) | Selector::Nor(v) => v.iter().for_each(|x| walk(x, out)),
+                Selector::Not(x) => walk(x, out),
+                Selector::Field(p, _) if !p.is_empty() => out.push(p.clone()),
+                Selector::Field(..) => {}
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, &mut out);
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// The top-level conjuncts: conditions that must all hold (for index selection).
     /// Whether a document must have the field at `path` to match (mango_selector:
     /// has_required_fields/2): a condition on it other than `$exists: false`, seen through

@@ -1240,6 +1240,7 @@ dependencies = [
  "lounge-storage",
  "md-5",
  "proptest",
+ "rayon",
  "serde_json",
  "thiserror",
  "zstd 0.14.5",

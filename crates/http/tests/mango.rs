@@ -326,3 +326,79 @@ async fn changes_filters() {
     assert_eq!(call(&app, "GET", "/db/_changes?filter=nope", None).await.0, 400);
     assert_eq!(call(&app, "GET", "/db/_changes?filter=_selector", None).await.0, 400);
 }
+
+/// A scan over runs of documents matched side by side: matches in id order across runs,
+/// pages that follow on, design and deleted documents left out, early stopping as before.
+#[tokio::test]
+async fn scan_in_parallel_runs_keeps_order() {
+    let app = router(Couch::in_memory());
+    call(&app, "PUT", "/p", None).await;
+    let docs: Vec<Value> = (0..700)
+        .rev()
+        .map(|i| json!({"_id": format!("d{i:04}"), "n": i, "o": {"k": i % 7}}))
+        .collect();
+    call(&app, "POST", "/p/_bulk_docs", Some(json!({"docs": docs}))).await;
+    call(&app, "PUT", "/p/_design/x", Some(json!({"n": 3}))).await;
+    // deleted documents do not match
+    for i in [3, 300, 699] {
+        let (_, d) = call(&app, "GET", &format!("/p/d{i:04}"), None).await;
+        let rev = d["_rev"].as_str().unwrap().to_string();
+        call(&app, "DELETE", &format!("/p/d{i:04}?rev={rev}"), None).await;
+    }
+    let want: Vec<String> = (0..700)
+        .filter(|i| i % 3 == 0 && ![3, 300, 699].contains(i))
+        .map(|i| format!("d{i:04}"))
+        .collect();
+    // pages of 40, by bookmark
+    let mut got = Vec::new();
+    let mut bookmark = Value::Null;
+    loop {
+        let mut body = json!({"selector": {"n": {"$mod": [3, 0]}}, "fields": ["_id", "o.k"], "limit": 40});
+        if !bookmark.is_null() {
+            body["bookmark"] = bookmark.clone();
+        }
+        let (s, v) = call(&app, "POST", "/p/_find", Some(body)).await;
+        assert_eq!(s, 200, "{v}");
+        let page = v["docs"].as_array().unwrap();
+        if page.is_empty() {
+            break;
+        }
+        for d in page {
+            let id = d["_id"].as_str().unwrap();
+            let n: usize = id[1..].parse().unwrap();
+            assert_eq!(d["o"]["k"], json!(n % 7), "{d}");
+            got.push(id.to_string());
+        }
+        bookmark = v["bookmark"].clone();
+    }
+    assert_eq!(got, want);
+    // the scan stops after the match wanted: examined up to it (and one more)
+    let (_, v) = call(
+        &app,
+        "POST",
+        "/p/_find",
+        Some(json!({"selector": {"n": {"$gte": 10}}, "limit": 5, "execution_stats": true})),
+    )
+    .await;
+    assert_eq!(names_of(&v), ["d0010", "d0011", "d0012", "d0013", "d0014"]);
+    assert_eq!(v["execution_stats"]["total_docs_examined"], 15);
+    // descending, whole documents
+    let (_, v) = call(
+        &app,
+        "POST",
+        "/p/_find",
+        Some(json!({"selector": {"_id": {"$gt": "d0690"}}, "sort": [{"_id": "desc"}], "limit": 3})),
+    )
+    .await;
+    assert_eq!(names_of(&v), ["d0698", "d0697", "d0696"]);
+    assert_eq!(v["docs"][0]["n"], 698);
+}
+
+fn names_of(v: &Value) -> Vec<String> {
+    v["docs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["_id"].as_str().unwrap().to_string())
+        .collect()
+}

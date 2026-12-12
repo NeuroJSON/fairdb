@@ -504,6 +504,50 @@ waits for those merges instead. Rows now come from the view (brought up to date 
 indexed only as far as it went), so a JavaScript map runs once per change, for the view,
 and not again for its search index.
 
+### Reading NeuroJSON datasets (compat/njbench.py)
+
+`compat/njbench.py BASEURL DB` times what a NeuroJSON portal asks of the OpenNeuro
+digests (1,224 documents, the largest 30 MB): whole digests and parts of them, listings,
+Mango with and without an index, the `_datalinks` view, full-text search and aggregation,
+one request at a time (median of 7) and 16 clients at once. 8 cores, before and after the
+changes below:
+
+| | before | after |
+|---|---:|---:|
+| GET the largest digest as BJData (30 MB) | 86 ms | 30 ms |
+| GET the largest digest as JSON | 44 ms | 47 ms |
+| `_find` License=CC0 through a json index, 25 ids | 56 ms | 0.1 ms |
+| the same, all 1,031 ids | 5,502 ms | 0.9 ms |
+| the same, 16 clients | 92 /s | 11,800-14,900 /s |
+| `_find` without an index (BIDSVersion, `$regex` on Name, `$elemMatch` on Authors) | 56-91 ms | 14-16 ms |
+| `_find` `sub-01` `$exists`, no index | 111 ms | 35 ms |
+| `_aggregate` datasets by license / top authors | 58 / 66 ms | 15 / 24 ms |
+| `$searchMeta` count of 399,559 view rows, or `_search` with `limit=0` | 870 ms | 1.4-6 ms |
+| `$search` of the view then `$limit 1` | 37 ms | 7 ms |
+| `$search` of the view then `$group` over all 399,559 rows | 2,050 ms | 980 ms |
+| `_jpath` of a member, 16 clients | | 16,000-18,500 /s |
+| `_search`, 25 hits, 16 clients | | 12,000-15,600 /s |
+
+- **Covering json indexes**: whether an index holds every field asked for was decided on
+  field names with their dots joined (`dataset_description.json.License`), while the index
+  keeps the escaped name (`dataset_description\.json.License`): no field of a name with a
+  dot was ever covered, so each match was opened whole (up to 30 MB) to show its `_id`.
+  Fields are now compared as paths. An index that does not cover the request reads the
+  selector's and the fields' members from the stored bytes, as a scan does, and opens only
+  matches whose fields hold array data.
+- **BJData documents from the stored bytes**: a document with nothing that needs rendering
+  (no attachments, no array data stored apart) is sent as its stored members with `_id`
+  and `_rev` before them, as JSON already was, instead of being decoded and encoded again.
+- **Scans on several threads**: `_find` without an index (and `_aggregate` through it)
+  matches each run of documents side by side, the runs growing from 16 to 256 documents,
+  in one snapshot each; matches are counted in id order, so pages, bookmarks and early
+  stopping are as before. A large body is read from the value log by the thread that
+  matches it (`Deferred` values), not by the scanning thread.
+- **Search counts**: a search that keeps no hits (`limit=0`, `$searchMeta`) counted and
+  faceted each match, then also built its id and sort key; it now stops at the counts. Ids
+  of kept hits are collected as their ordinals in the segment and named once, in one pass
+  over the segment's dictionary.
+
 ### Reading inside encoded files
 
 A real OpenNeuro BOLD image (`ds000001`, 64×64×33×300 int16) encoded by pyjdata three ways,

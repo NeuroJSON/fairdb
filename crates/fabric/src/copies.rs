@@ -158,6 +158,10 @@ impl Range {
         self.read(|c| c.open_doc_text(id, o))
     }
 
+    pub fn open_doc_bjdata(&self, id: &str) -> R<Option<(Vec<u8>, Rev)>> {
+        self.read(|c| c.open_doc_bjdata(id))
+    }
+
     pub fn open_revs(&self, id: &str, which: &OpenRevs, latest: bool, o: &OpenOptions) -> R<Vec<Result<Object, Rev>>> {
         self.read(|c| c.open_revs(id, which, latest, o))
     }
@@ -289,6 +293,17 @@ impl Range {
     ) -> R<()> {
         // a copy that goes away halfway would give rows twice: the first that answers, whole
         self.read(|c| c.scan_docs_raw(start, end, descending, f))
+    }
+
+    pub fn scan_docs_raw_par<T: Send>(
+        &self,
+        start: Option<&str>,
+        end: Option<(&str, bool)>,
+        descending: bool,
+        eval: &(dyn Fn(&str, &Rev, &lounge_db::RawFields<'_>) -> T + Sync),
+        sink: &mut dyn FnMut(String, Rev, T) -> bool,
+    ) -> R<()> {
+        self.read(|c| c.scan_docs_raw_par(start, end, descending, eval, sink))
     }
 
     /// Changes after a tagged sequence (see [`split_seq`]): each given to `f` with its

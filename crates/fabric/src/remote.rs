@@ -150,6 +150,15 @@ impl Shard {
         }
     }
 
+    /// The stored BJData of a local shard's document; None on another node (the caller reads
+    /// it the usual way).
+    pub fn open_doc_bjdata(&self, id: &str) -> R<Option<(Vec<u8>, Rev)>> {
+        match self {
+            Shard::Local(d) => d.open_doc_bjdata(id),
+            Shard::Remote(_) => Ok(None),
+        }
+    }
+
     pub fn open_doc_text(&self, id: &str, o: &OpenOptions) -> R<lounge_db::DocText> {
         match self {
             Shard::Local(d) => d.open_doc_text(id, o),
@@ -540,6 +549,25 @@ impl Shard {
 
     /// The live documents from `start` (or after `after`, exclusive), in id order (or
     /// reverse); for a remote shard in pages.
+    /// [`lounge_db::Database::scan_docs_raw_par`] here; on another node, its scan with `eval`
+    /// run in turn.
+    pub fn scan_docs_raw_par<T: Send>(
+        &self,
+        start: Option<&str>,
+        end: Option<(&str, bool)>,
+        descending: bool,
+        eval: &(dyn Fn(&str, &Rev, &lounge_db::RawFields<'_>) -> T + Sync),
+        sink: &mut dyn FnMut(String, Rev, T) -> bool,
+    ) -> R<()> {
+        match self {
+            Shard::Local(d) => d.scan_docs_raw_par(start, end, descending, eval, sink),
+            Shard::Remote(_) => self.scan_docs_raw(start, end, descending, &mut |id, rev, f| {
+                let r = eval(&id, &rev, f);
+                sink(id, rev, r)
+            }),
+        }
+    }
+
     pub fn scan_docs_raw(
         &self,
         start: Option<&str>,
