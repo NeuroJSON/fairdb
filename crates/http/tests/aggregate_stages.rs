@@ -1644,3 +1644,100 @@ async fn accumulators_and_requests() {
     .await;
     assert_eq!(s, 200);
 }
+
+/// More `$search` forms: paths as lists and the wildcard, values of other types, a
+/// compound of exclusions, sorts by score and typed fields, facets of numbers with a
+/// default, and the forms refused.
+#[tokio::test]
+async fn search_forms_more() {
+    let app = setup().await;
+    call(
+        &app,
+        "PUT",
+        "/studies/_design/s",
+        Some(json!({"indexes": {"t": {
+            "analyzer": {"name": "perfield", "default": "standard", "fields": {"lab": "keyword"}},
+            "index": "function(d) { index('default', d.title); index('title', d.title, {store: true}); index('lab', d.lab, {facet: true}); if (typeof d.subjects === 'number') index('subjects', d.subjects, {facet: true}); index('open', d.year > 2015 ? 'true' : 'false'); }"
+        }}})),
+    )
+    .await;
+    let run = |stages: Value| {
+        let app = app.clone();
+        async move {
+            let (s, v) = call(&app, "POST", "/studies/_aggregate", Some(json!({"pipeline": stages}))).await;
+            if s == 200 {
+                Ok(v["docs"].clone())
+            } else {
+                Err((s, v["reason"].as_str().unwrap_or_default().to_string()))
+            }
+        }
+    };
+    let ids = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["_id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    // the wildcard path (the default field); exclusions only; a boolean value
+    let v = run(json!([{"$search": {"index": "s/t", "text": {"path": {"wildcard": "*"}, "query": "memory"}}}, {"$sort": {"_id": 1}}])).await.unwrap();
+    assert_eq!(ids(&v), ["s2", "s4"]);
+    let v = run(json!([{"$search": {"index": "s/t", "compound": {"mustNot": [{"equals": {"path": "lab", "value": "kahana"}}]}}}, {"$sort": {"_id": 1}}])).await.unwrap();
+    assert_eq!(ids(&v), ["s1", "s3", "s5"]);
+    let v =
+        run(json!([{"$search": {"index": "s/t", "equals": {"path": "open", "value": true}}}, {"$sort": {"_id": 1}}]))
+            .await
+            .unwrap();
+    assert_eq!(ids(&v), ["s2", "s4", "s5"]);
+    let v = run(json!([{"$search": {"index": "s/t", "compound": {"filter": [{"range": {"path": "subjects", "gte": 16}}], "should": [{"text": {"path": "title", "query": "memory"}}]}}}, {"$sort": {"_id": 1}}])).await.unwrap();
+    assert_eq!(ids(&v), ["s1", "s2", "s4"]);
+    // sorts: a number descending, a string, the score
+    let v = run(json!([{"$search": {"index": "s/t", "range": {"path": "subjects", "gt": 0}, "sort": {"subjects:number": -1}}}, {"$project": {"_id": 1}}])).await.unwrap();
+    assert_eq!(ids(&v), ["s4", "s2", "s1", "s3"]);
+    let v = run(json!([{"$search": {"index": "s/t", "range": {"path": "subjects", "gt": 0}, "sort": {"lab": 1, "score": {"$meta": "searchScore"}}}}, {"$project": {"_id": 1}}])).await.unwrap();
+    assert_eq!(v.as_array().unwrap().len(), 4);
+    // dotted fields after the search, made as objects
+    let v = run(json!([{"$search": {"index": "s/t", "equals": {"path": "lab", "value": "smith"}}}, {"$project": {"_id": 0, "a.b": "$title"}}])).await.unwrap();
+    assert_eq!(v, json!([{"a": {"b": "Resting state"}}]));
+    // a facet of numbers with a default bucket, counted beside the strings
+    let v = run(json!([{"$searchMeta": {"index": "s/t", "facet": {
+        "facets": {"subj": {"type": "number", "path": "subjects", "boundaries": [0, 20, 40], "default": "other"},
+                   "labs": {"type": "string", "path": "lab", "numBuckets": 1}}}}}]))
+    .await
+    .unwrap();
+    let f = &v[0]["facet"];
+    assert_eq!(
+        f["subj"]["buckets"],
+        json!([{"_id": 0, "count": 2}, {"_id": 20, "count": 1}, {"_id": "other", "count": 2}]),
+        "{v}"
+    );
+    assert_eq!(f["labs"]["buckets"].as_array().unwrap().len(), 1, "{v}");
+    // refused
+    for bad in [
+        json!([{"$search": {"index": "s/t", "text": {"path": 3, "query": "x"}}}]),
+        json!([{"$search": {"index": "s/t", "text": {"path": "title", "query": [3]}}}]),
+        json!([{"$search": {"index": "s/t", "text": {"path": "title", "query": "x"}, "sort": 3}}]),
+        json!([{"$search": {"index": "s/t", "compound": 3}}]),
+        json!([{"$search": 3}]),
+        json!([{"$searchMeta": {"index": "s/t", "facet": {"facets": 3}}}]),
+        json!([{"$searchMeta": {"index": "s/t", "facet": {"facets": {"a": 3}}}}]),
+        json!([{"$searchMeta": {"index": "s/t", "facet": {"facets": {"a": {"type": "number", "path": "subjects"}}}}}]),
+        json!([{"$searchMeta": {"index": "s/t", "facet": {"facets": {"a": {"type": "date", "path": "subjects"}}}}}]),
+        json!([{"$search": {"index": "nonesuch/x", "text": {"path": "title", "query": "x"}}}]),
+    ] {
+        let r = run(bad.clone()).await;
+        assert!(matches!(r, Err((400, _)) | Err((404, _))), "{bad}: {r:?}");
+    }
+    // several indexes: one must be named
+    call(
+        &app,
+        "PUT",
+        "/studies/_design/s2",
+        Some(json!({"indexes": {"t": {"index": "function(d) { index('default', d.title); }"}}})),
+    )
+    .await;
+    let r = run(json!([{"$search": {"text": {"path": "title", "query": "x"}}}])).await;
+    assert!(matches!(r, Err((400, _))), "{r:?}");
+    let r = run(json!([{"$search": {"index": "t", "text": {"path": "title", "query": "x"}}}])).await;
+    assert!(matches!(r, Err((400, _))), "{r:?}");
+}

@@ -393,14 +393,19 @@ fn sort_of(v: &JValue, n: &Naming) -> Result<Vec<String>, ApiError> {
             }
             _ => return Err(bad("sort takes 1 or -1 per field")),
         };
-        let field = if n.mango {
-            let (name, ty) = match k.rsplit_once(':') {
-                Some((nm, t @ ("string" | "number"))) => (nm.to_string(), t),
-                _ => (k.to_string(), "string"),
-            };
-            format!("{}<{ty}>", mango::escape_user(&format!("{name}:{ty}")))
-        } else {
-            escape_field(k)
+        // `name:number` or `name:string` on either kind of index; a Mango index's sort is
+        // typed (string when not said), a search index's as its field was indexed
+        let typed = match k.rsplit_once(':') {
+            Some((nm, t @ ("string" | "number"))) => Some((nm.to_string(), t)),
+            _ => None,
+        };
+        let field = match (n.mango, typed) {
+            (true, typed) => {
+                let (name, ty) = typed.unwrap_or_else(|| (k.to_string(), "string"));
+                format!("{}<{ty}>", mango::escape_user(&format!("{name}:{ty}")))
+            }
+            (false, Some((name, ty))) => format!("{}<{ty}>", escape_field(&name)),
+            (false, None) => escape_field(k),
         };
         out.push(if desc { format!("-{field}") } else { field });
     }
