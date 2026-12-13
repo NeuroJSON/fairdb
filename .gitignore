@@ -13,3 +13,5 @@ gui/.lazpcp/
 gui/tests/lib/
 gui/icons.png
 gui/*.lps
+gui/tests/*test
+gui/tests/*test.exe

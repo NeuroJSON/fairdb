@@ -1,0 +1,119 @@
+{ FairBird - what every tab has in common.
+
+  A page is a tab with a key that says what it shows ('dbs', 'db:study', 'doc:study/sub-01'),
+  so opening the same thing twice brings the tab forward instead of making a second one.  It
+  reaches the rest of the window through IFbHost: the client to ask with, and the few things
+  a page can ask the window to do (open another page, say something in the status bar, know
+  that the list of databases changed).
+
+  When a page closes it tells the client to forget it, so an answer still on its way is not
+  delivered to a page that is gone.
+
+  Copyright (C) 2026 Qianqian Fang <q.fang at neu.edu>
+  Licensed under the Apache License, Version 2.0; see LICENSE in the repository root. }
+unit fbpage;
+
+{$mode objfpc}{$H+}
+{$interfaces corba}
+
+interface
+
+uses
+  Classes, SysUtils, Controls, ComCtrls, ExtCtrls, StdCtrls, Buttons, Graphics, Forms,
+  fbclient, fbapi;
+
+type
+  IFbHost = interface
+    function Client: TFbClient;
+    function ServerInfo: TFbServerInfo;
+    procedure OpenDatabase(const ADb: string);
+    procedure OpenDocument(const ADb, AId: string);
+    { The databases were created or deleted: the navigator lists them again. }
+    procedure DatabasesChanged;
+    procedure Say(const AText: string);
+    { Facts about what the page has selected, for the inspector: name=value lines. }
+    procedure Inspect(const ATitle: string; AFacts: TStrings);
+  end;
+
+  TFbPage = class(TTabSheet)
+  private
+    FKey: string;
+  protected
+    FHost: IFbHost;
+    FBar: TPanel;
+    { A button on the page's own bar, left to right in the order they are made. }
+    function AddButton(const ACaption, AHint: string; AClick: TNotifyEvent): TButton;
+    { Puts AControl on the bar after what is there. }
+    procedure AddToBar(AControl: TControl);
+    function Ask(const AMethod, APath: string; AOnDone: TFbDoneEvent;
+      const ABody: RawByteString = ''; ATag: PtrInt = 0): TFbRequest;
+  public
+    constructor CreatePage(AOwner: TPageControl; AHost: IFbHost; const AKey, ACaption: string);
+      virtual;
+    destructor Destroy; override;
+    { Asks the server again for what the page shows. }
+    procedure Reload; virtual; abstract;
+    { The page became the one shown: it tells the inspector about itself. }
+    procedure Shown; virtual;
+    property Key: string read FKey;
+  end;
+
+implementation
+
+constructor TFbPage.CreatePage(AOwner: TPageControl; AHost: IFbHost;
+  const AKey, ACaption: string);
+begin
+  inherited Create(AOwner);
+  PageControl := AOwner;
+  FHost := AHost;
+  FKey := AKey;
+  Caption := ACaption;
+  FBar := TPanel.Create(Self);
+  FBar.Parent := Self;
+  FBar.Align := alTop;
+  FBar.Height := 38;
+  FBar.BevelOuter := bvNone;
+  FBar.ParentColor := True;
+end;
+
+destructor TFbPage.Destroy;
+begin
+  if FHost <> nil then FHost.Client.Forget(Self);
+  inherited Destroy;
+end;
+
+procedure TFbPage.Shown;
+begin
+end;
+
+function TFbPage.AddButton(const ACaption, AHint: string; AClick: TNotifyEvent): TButton;
+begin
+  Result := TButton.Create(Self);
+  AddToBar(Result);
+  Result.Caption := ACaption;
+  Result.Hint := AHint;
+  Result.ShowHint := AHint <> '';
+  Result.OnClick := AClick;
+  Result.AutoSize := True;
+  Result.Constraints.MinWidth := 72;
+end;
+
+procedure TFbPage.AddToBar(AControl: TControl);
+begin
+  { Aligned to the left, each after the last: the bar lays them out at their real sizes,
+    which an auto-sized button only knows once it has been measured. }
+  AControl.Parent := FBar;
+  AControl.Align := alLeft;
+  AControl.Left := 300 * FBar.ControlCount;
+  AControl.BorderSpacing.Left := 6;
+  AControl.BorderSpacing.Top := 5;
+  AControl.BorderSpacing.Bottom := 5;
+end;
+
+function TFbPage.Ask(const AMethod, APath: string; AOnDone: TFbDoneEvent;
+  const ABody: RawByteString; ATag: PtrInt): TFbRequest;
+begin
+  Result := FHost.Client.Ask(AMethod, APath, Self, AOnDone, ABody, ATag);
+end;
+
+end.

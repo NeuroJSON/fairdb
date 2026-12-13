@@ -1,0 +1,437 @@
+{ FairBird - tests of the headless units: fbapi, fbconn, and fbclient and fbserver against a
+  real FairDB server.
+
+  The server is the fairdb program named by FAIRDB_BIN, or the one cargo built in this
+  repository (target/debug, then target/release).  Without one, the server half is skipped
+  and says so; the rest still runs.
+
+  Exits with the number of failures.
+
+  Copyright (C) 2026 Qianqian Fang <q.fang at neu.edu>
+  Licensed under the Apache License, Version 2.0; see LICENSE in the repository root. }
+program fbcoretest;
+
+{$mode objfpc}{$H+}
+
+uses
+ {$IFDEF UNIX}
+  cthreads, BaseUnix,
+ {$ENDIF}
+  Classes, SysUtils, fpjson, jsonparser, fbapi, fbconn, fbclient, fbserver;
+
+var
+  Failures: Integer = 0;
+  Checks: Integer = 0;
+
+  procedure Check(AOk: Boolean; const AWhat: string);
+  begin
+    Inc(Checks);
+    if AOk then Exit;
+    Inc(Failures);
+    WriteLn('FAIL: ', AWhat);
+  end;
+
+  procedure Same(const AGot, AWant, AWhat: string);
+  begin
+    Check(AGot = AWant, AWhat + ': got <' + AGot + '>, want <' + AWant + '>');
+  end;
+
+  function TempDir(const AName: string): string;
+  begin
+    Result := IncludeTrailingPathDelimiter(GetTempDir(False)) +
+      Format('fairbird-%s-%d', [AName, GetProcessID]);
+  end;
+
+  procedure RemoveTree(const ADir: string);
+  var
+    R: TSearchRec;
+  begin
+    if FindFirst(IncludeTrailingPathDelimiter(ADir) + '*', faAnyFile, R) = 0 then
+    begin
+      repeat
+        if (R.Name = '.') or (R.Name = '..') then Continue;
+        if (R.Attr and faDirectory) <> 0 then
+          RemoveTree(IncludeTrailingPathDelimiter(ADir) + R.Name)
+        else
+          DeleteFile(IncludeTrailingPathDelimiter(ADir) + R.Name);
+      until FindNext(R) <> 0;
+      FindClose(R);
+    end;
+    RemoveDir(ADir);
+  end;
+
+  { ------------------------------------------------------------------ fbapi -- }
+
+  procedure TestApi;
+  var
+    J: TJSONData;
+    Info: TFbServerInfo;
+    Db: TFbDbInfo;
+    Rows: TFbDocRows;
+    Total: Int64;
+    Why: string;
+    Many: specialize TArray<TFbDbInfo>;
+  begin
+    Same(FbEncode('a/b c+d'), 'a%2Fb%20c%2Bd', 'FbEncode');
+    Same(FbEncode('sub-01_x.y~'), 'sub-01_x.y~', 'FbEncode keeps unreserved');
+    Same(FbDbPath('study/one'), '/study%2Fone', 'FbDbPath');
+    Same(FbDocPath('db', '_design/v1'), '/db/_design/v1', 'design doc path');
+    Same(FbDocPath('db', '_local/x y'), '/db/_local/x%20y', 'local doc path');
+    Same(FbDocPath('db', 'sub-01/anat'), '/db/sub-01%2Fanat', 'doc id with slash');
+    Same(FbJsonString('a"b\c'), '"a\"b\\c"', 'FbJsonString');
+    Same(FbAllDocsPath('db', '', 50, 0), '/db/_all_docs?limit=50', 'all docs first page');
+    Same(FbAllDocsPath('db', 'k', 50, 1), '/db/_all_docs?limit=50&skip=1&startkey=%22k%22',
+      'all docs next page');
+    Check(Pos('&endkey=%22sub%EF%BF%B0%22', FbAllDocsPath('db', '', 10, 0, 'sub')) > 0,
+      'prefix endkey: ' + FbAllDocsPath('db', '', 10, 0, 'sub'));
+    Same(FbDbsInfoBody(['a', 'b"c']), '{"keys":["a","b\"c"]}', 'dbs_info body');
+
+    Check(FbValidDbName('study_01/raw', Why), 'valid db name');
+    Check(not FbValidDbName('Study', Why) and (Pos('lowercase', Why) > 0), 'uppercase first');
+    Check(not FbValidDbName('a b', Why) and (Pos('" "', Why) > 0), 'space in name: ' + Why);
+    Check(not FbValidDbName('', Why), 'empty name');
+
+    Same(FbFormatBytes(512), '512 B', 'bytes');
+    Same(FbFormatBytes(1536), '1.5 KiB', 'KiB');
+    Same(FbFormatBytes(250 * 1024 * 1024), '250 MiB', 'MiB');
+    Same(FbFormatCount(1234567), '1,234,567', 'count');
+    Same(FbFormatCount(12), '12', 'small count');
+
+    J := GetJSON('{"couchdb":"Welcome","version":"3.5.0","vendor":{"name":"fairdb","version":"0.1.0"}}');
+    try
+      Info := FbParseServerInfo(J, nil);
+      Check(Info.IsFairDB, 'FairDB recognised');
+      Same(Info.Version, '0.1.0', 'FairDB version from vendor');
+      Same(Info.Vendor, 'FairDB', 'vendor name');
+    finally
+      J.Free;
+    end;
+
+    J := GetJSON('{"db_name":"x","doc_count":3,"doc_del_count":1,"update_seq":"5-abc",' +
+      '"sizes":{"file":4096,"active":100}}');
+    try
+      Db := FbParseDbInfo(J);
+      Check(Db.Valid and (Db.Name = 'x') and (Db.DocCount = 3) and (Db.DelCount = 1) and
+        (Db.FileSize = 4096) and (Db.ActiveSize = 100) and (Db.UpdateSeq = '5-abc'),
+        'db info parsed');
+    finally
+      J.Free;
+    end;
+
+    J := GetJSON('[{"key":"a","info":{"db_name":"a","doc_count":2}},{"key":"gone","error":"not_found"}]');
+    try
+      Many := FbParseDbsInfo(J);
+      Check((Length(Many) = 2) and Many[0].Valid and (Many[0].DocCount = 2) and
+        not Many[1].Valid and (Many[1].Name = 'gone'), 'dbs_info parsed');
+    finally
+      J.Free;
+    end;
+
+    J := GetJSON('{"total_rows":3,"offset":0,"rows":[{"id":"a","key":"a","value":{"rev":"1-x"}},' +
+      '{"key":"zz","error":"not_found"},{"id":"b","key":"b","value":{"rev":"2-y","deleted":true}}]}');
+    try
+      Rows := FbParseAllDocs(J, Total);
+      Check((Total = 3) and (Length(Rows) = 2) and (Rows[0].Id = 'a') and (Rows[0].Rev = '1-x') and
+        not Rows[0].Deleted and Rows[1].Deleted, 'all docs parsed');
+    finally
+      J.Free;
+    end;
+  end;
+
+  { ----------------------------------------------------------------- fbconn -- }
+
+  procedure TestProfiles;
+  var
+    Dir, F: string;
+    P: TFbProfile;
+    L: TFbProfiles;
+    Text: TStringList;
+  {$IFDEF UNIX}
+    St: Stat;
+  {$ENDIF}
+  begin
+    Same(FbNormalizeURL('localhost:5984/'), 'http://localhost:5984', 'normalize url');
+    Same(FbNormalizeURL(' https://neurojson.io:7777 '), 'https://neurojson.io:7777', 'keeps https');
+    Same(FbNormalizeURL(''), '', 'empty url');
+    Same(FbProfileNameFor('http://127.0.0.1:5984'), '127.0.0.1', 'name drops the usual port');
+    Same(FbProfileNameFor('https://neurojson.io:7777/'), 'neurojson.io:7777', 'name keeps a port');
+
+    Dir := TempDir('conn');
+    F := IncludeTrailingPathDelimiter(Dir) + 'connections.ini';
+    L := TFbProfiles.Create(F);
+    try
+      P := Default(TFbProfile);
+      P.Name := 'local';
+      P.URL := 'http://127.0.0.1:5984';
+      P.User := 'adm';
+      P.Password := 'secret';
+      P.Remember := False;
+      L.Put(P);
+      P.Name := 'kept';
+      P.Remember := True;
+      P.Password := 'pa=ss';
+      L.Put(P);
+      L.Last := 'kept';
+      L.Save;
+    finally
+      L.Free;
+    end;
+    Text := TStringList.Create;
+    try
+      Text.LoadFromFile(F);
+      Check(Pos('secret', Text.Text) = 0, 'a password not to remember is not written');
+    finally
+      Text.Free;
+    end;
+  {$IFDEF UNIX}
+    Check((FpStat(F, St) = 0) and ((St.st_mode and &077) = 0), 'connections.ini is private');
+  {$ENDIF}
+    L := TFbProfiles.Create(F);
+    try
+      L.Load;
+      Check(L.Count = 2, 'two profiles back');
+      Same(L.Last, 'kept', 'last connection');
+      Check((L.IndexOf('local') >= 0) and (L[L.IndexOf('local')].Password = ''),
+        'no password for local');
+      Check((L.IndexOf('kept') >= 0) and (L[L.IndexOf('kept')].Password = 'pa=ss'),
+        'remembered password with = in it');
+      L.Delete('local');
+      Check(L.Count = 1, 'delete');
+    finally
+      L.Free;
+    end;
+    RemoveTree(Dir);
+  end;
+
+  { ------------------------------------------------- fbclient and fbserver -- }
+
+type
+  TCatcher = class
+    Got: Integer;
+    LastStatus: Integer;
+    Logged: Integer;
+    procedure Done(R: TFbRequest);
+    procedure Log(R: TFbRequest);
+  end;
+
+  procedure TCatcher.Done(R: TFbRequest);
+  begin
+    Inc(Got);
+    LastStatus := R.Status;
+  end;
+
+  procedure TCatcher.Log(R: TFbRequest);
+  begin
+    Inc(Logged);
+  end;
+
+  function ServerBinary: string;
+  var
+    Root: string;
+  begin
+    Result := GetEnvironmentVariable('FAIRDB_BIN');
+    if (Result <> '') and FileExists(Result) then Exit;
+    Root := ExpandFileName(ExtractFilePath(ParamStr(0)) + '../../target/');
+    Result := Root + 'debug/fairdb' {$IFDEF WINDOWS} + '.exe'{$ENDIF};
+    if FileExists(Result) then Exit;
+    Result := Root + 'release/fairdb' {$IFDEF WINDOWS} + '.exe'{$ENDIF};
+    if not FileExists(Result) then Result := '';
+  end;
+
+  function Call(C: TFbClient; const AMethod, APath: string; const ABody: string = ''): TFbRequest;
+  begin
+    Result := TFbRequest.Create;
+    Result.Method := AMethod;
+    Result.Path := APath;
+    Result.Body := ABody;
+    C.Perform(Result);
+  end;
+
+  procedure TestServer;
+  var
+    S: TFbLocalServer;
+    C: TFbClient;
+    R, R2: TFbRequest;
+    Info: TFbServerInfo;
+    Names: TStringArray;
+    Rows: TFbDocRows;
+    Total: Int64;
+    Cat, Gone: TCatcher;
+    Body: string;
+    i: Integer;
+    Many: specialize TArray<TFbDbInfo>;
+  begin
+    S := TFbLocalServer.Create;
+    C := TFbClient.Create;
+    Cat := TCatcher.Create;
+    Gone := TCatcher.Create;
+    try
+      S.Binary := ServerBinary;
+      if S.Binary = '' then
+      begin
+        WriteLn('  (no fairdb program: set FAIRDB_BIN or cargo build; server tests skipped)');
+        Exit;
+      end;
+      S.DataDir := TempDir('server');
+      RemoveTree(S.DataDir);
+      S.Bind := '127.0.0.1:0';
+      S.Admin := 'adm:pass';
+      Check(S.Start, 'server starts: ' + S.Error);
+      if S.URL = '' then Exit;
+      Check(Copy(S.URL, 1, 17) = 'http://127.0.0.1:', 'its address: ' + S.URL);
+
+      C.BaseURL := S.URL + '/';
+      Same(C.BaseURL, S.URL, 'trailing slash dropped');
+      C.User := 'adm';
+      C.Password := 'pass';
+
+      R := Call(C, 'GET', '/');
+      R2 := Call(C, 'GET', '/_session');
+      try
+        Check(R.Ok and (R.JsonObject <> nil), 'GET / answers JSON');
+        Info := FbParseServerInfo(R.Json, R2.Json);
+        Check(Info.IsFairDB, 'it is FairDB');
+        Same(Info.UserName, 'adm', 'signed in as adm');
+        Check(Info.IsAdmin, 'adm is an admin');
+      finally
+        R.Free;
+        R2.Free;
+      end;
+
+      R := Call(C, 'PUT', FbDbPath('fb-test/one'));
+      Check(R.Status = 201, 'create database: ' + IntToStr(R.Status) + ' ' + R.Error);
+      R.Free;
+      R := Call(C, 'PUT', FbDbPath('fb-test/one'));
+      Check((R.Status = 412) and (R.Error <> '') and (R.Error <> 'HTTP 412'),
+        'creating it again: the reason is the message: ' + R.Error);
+      R.Free;
+
+      R := Call(C, 'GET', '/_all_dbs');
+      try
+        Names := FbParseNames(R.Json);
+        Check(Length(Names) > 0, 'all dbs');
+        i := 0;
+        while (i < Length(Names)) and (Names[i] <> 'fb-test/one') do Inc(i);
+        Check(i < Length(Names), 'the new database is listed');
+      finally
+        R.Free;
+      end;
+
+      Body := '{"docs":[';
+      for i := 1 to 25 do
+      begin
+        if i > 1 then Body := Body + ',';
+        Body := Body + Format('{"_id":"sub-%.2d/anat","n":%d}', [i, i]);
+      end;
+      Body := Body + ',{"_id":"other"}]}';
+      R := Call(C, 'POST', FbDbPath('fb-test/one') + '/_bulk_docs', Body);
+      Check(R.Status = 201, '_bulk_docs: ' + IntToStr(R.Status) + ' ' + R.Error);
+      R.Free;
+
+      R := Call(C, 'POST', '/_dbs_info', FbDbsInfoBody(['fb-test/one', 'no-such-db']));
+      try
+        Many := FbParseDbsInfo(R.Json);
+        Check((Length(Many) = 2) and Many[0].Valid and (Many[0].DocCount = 26),
+          '_dbs_info counts the documents');
+        Check((Length(Many) = 2) and not Many[1].Valid, 'a missing database is not valid');
+      finally
+        R.Free;
+      end;
+
+      R := Call(C, 'GET', FbAllDocsPath('fb-test/one', '', 10, 0, 'sub-'));
+      try
+        Rows := FbParseAllDocs(R.Json, Total);
+        Check((Length(Rows) = 10) and (Rows[0].Id = 'sub-01/anat') and (Total = 26),
+          'first page of a prefix');
+      finally
+        R.Free;
+      end;
+      R := Call(C, 'GET', FbAllDocsPath('fb-test/one', Rows[9].Id, 10, 1, 'sub-'));
+      try
+        Rows := FbParseAllDocs(R.Json, Total);
+        Check((Length(Rows) = 10) and (Rows[0].Id = 'sub-11/anat'), 'second page');
+      finally
+        R.Free;
+      end;
+      R := Call(C, 'GET', FbAllDocsPath('fb-test/one', Rows[9].Id, 10, 1, 'sub-'));
+      try
+        Rows := FbParseAllDocs(R.Json, Total);
+        Check((Length(Rows) = 5) and (Rows[4].Id = 'sub-25/anat'),
+          'last page stops at the prefix (no "other")');
+      finally
+        R.Free;
+      end;
+
+      R := Call(C, 'GET', FbDocPath('fb-test/one', 'sub-03/anat'));
+      Check(R.Ok and (R.JsonObject <> nil) and (R.JsonObject.Integers['n'] = 3) and (R.ETag <> ''),
+        'a document with a slash in its id, and its ETag');
+      R.Free;
+
+      R := Call(C, 'GET', FbDbPath('no-such-db'));
+      Check((R.Status = 404) and (R.Error <> ''), 'missing database: ' + R.Error);
+      R.Free;
+
+      { the queue: answers come back through Pump, logged first }
+      C.OnLog := @Cat.Log;
+      for i := 1 to 6 do C.Ask('GET', '/_up', Cat, @Cat.Done);
+      Check(C.Settle(10000), 'queued requests settle');
+      Check(Cat.Got = 6, 'every queued request answered: ' + IntToStr(Cat.Got));
+      Check(Cat.Logged = 6, 'every answer logged');
+      Check(Cat.LastStatus = 200, '_up is 200');
+
+      { a forgotten owner hears nothing }
+      for i := 1 to 4 do C.Ask('GET', '/_all_dbs', Gone, @Gone.Done);
+      C.Forget(Gone);
+      C.Settle(10000);
+      Check(Gone.Got = 0, 'forgotten requests are not delivered: ' + IntToStr(Gone.Got));
+
+      { the wrong password }
+      C.Password := 'nope';
+      R := Call(C, 'GET', '/_all_dbs');
+      Check(R.Status = 401, 'wrong password is 401: ' + IntToStr(R.Status));
+      R.Free;
+      C.Password := 'pass';
+
+      R := TFbRequest.Create;
+      try
+        R.Method := 'PUT';
+        R.Path := '/db/x';
+        R.Body := '{"a":"it''s"}';
+        Same(FbCurlCommand(C, R), 'curl -X PUT -u ''adm'' -H ''Content-Type: application/json'' ' +
+          '-d ''{"a":"it''\''''s"}'' ''' + S.URL + '/db/x''', 'curl command');
+        Check(Pos('pass', FbCurlCommand(C, R)) = 0, 'curl command has no password');
+      finally
+        R.Free;
+      end;
+
+      R := Call(C, 'DELETE', FbDbPath('fb-test/one'));
+      Check(R.Ok, 'delete database: ' + R.Error);
+      R.Free;
+
+      S.Stop;
+      Check(not S.Running, 'server stopped');
+      Check(S.Log.Count > 0, 'its output was kept');
+      R := Call(C, 'GET', '/_up');
+      Check((R.Status = 0) and (R.Error <> ''), 'no server: no answer, and why: ' + R.Error);
+      R.Free;
+
+      { a server that cannot start says why }
+      S.DataDir := TempDir('server');
+      S.Bind := 'not-an-address';
+      Check(not S.Start(5000) and (S.Error <> ''), 'a bad --bind fails with a reason: ' + S.Error);
+    finally
+      C.Free;
+      S.Free;
+      Cat.Free;
+      Gone.Free;
+      RemoveTree(TempDir('server'));
+    end;
+  end;
+
+begin
+  TestApi;
+  TestProfiles;
+  TestServer;
+  WriteLn(Format('fbcoretest: %d checks, %d failures', [Checks, Failures]));
+  Halt(Failures);
+end.

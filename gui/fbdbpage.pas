@@ -1,0 +1,240 @@
+{ FairBird - a database's page: its documents, a page at a time.
+
+  The list is _all_docs, 100 rows at a time, asked for one more than shown so the page knows
+  whether there is a next one.  Each page starts after the last id of the one before, so going
+  forward through a million documents costs the same at the end as at the start; the starting
+  ids of the pages seen are kept for going back.
+
+  The filter is an id prefix: "sub-01/" lists one subject's documents, which in a database
+  with FairDB's folders is a folder.  A double click opens a document.
+
+  Copyright (C) 2026 Qianqian Fang <q.fang at neu.edu>
+  Licensed under the Apache License, Version 2.0; see LICENSE in the repository root. }
+unit fbdbpage;
+
+{$mode objfpc}{$H+}
+
+interface
+
+uses
+  Classes, SysUtils, Controls, ComCtrls, ExtCtrls, StdCtrls, Forms, LCLType, Graphics,
+  fbpage, fbclient, fbapi;
+
+type
+  TFbDatabasePage = class(TFbPage)
+  private
+    FDb: string;
+    FInfo: TFbDbInfo;
+    FPrefix: TEdit;
+    FList: TListView;
+    FWhere: TLabel;
+    FPrevBtn, FNextBtn: TButton;
+    FStarts: TStringArray;    // the first key of each page seen ('' for the first)
+    FPage: Integer;
+    FLastId: string;
+    FHasMore: Boolean;
+    FTotal: Int64;
+    procedure GotInfo(R: TFbRequest);
+    procedure GotRows(R: TFbRequest);
+    procedure AskPage;
+    procedure PrevClick(Sender: TObject);
+    procedure NextClick(Sender: TObject);
+    procedure ReloadClick(Sender: TObject);
+    procedure OpenClick(Sender: TObject);
+    procedure PrefixKey(Sender: TObject; var AKey: Word; Shift: TShiftState);
+    procedure ListKeyDown(Sender: TObject; var AKey: Word; Shift: TShiftState);
+    procedure UpdateWhere;
+  public
+    constructor CreateFor(AOwner: TPageControl; AHost: IFbHost; const ADb: string);
+    procedure Reload; override;
+    procedure Shown; override;
+    { The rows shown (the self-test reads them). }
+    property List: TListView read FList;
+    property Db: string read FDb;
+  end;
+
+const
+  FbDocsPerPage = 100;
+
+implementation
+
+constructor TFbDatabasePage.CreateFor(AOwner: TPageControl; AHost: IFbHost; const ADb: string);
+var
+  Col: TListColumn;
+begin
+  inherited CreatePage(AOwner, AHost, 'db:' + ADb, ADb);
+  FDb := ADb;
+  AddButton('Open', 'Open the selected document (Enter)', @OpenClick);
+  FPrevBtn := AddButton('< Previous', 'The page before', @PrevClick);
+  FNextBtn := AddButton('Next >', 'The next page', @NextClick);
+  AddButton('Refresh', 'Read this page again (F5)', @ReloadClick);
+
+  FPrefix := TEdit.Create(Self);
+  AddToBar(FPrefix);
+  FPrefix.BorderSpacing.Left := 18;
+  FPrefix.Width := 220;
+  FPrefix.TextHint := 'Ids starting with... (Enter)';
+  FPrefix.OnKeyDown := @PrefixKey;
+
+  FWhere := TLabel.Create(Self);
+  AddToBar(FWhere);
+  FWhere.Layout := tlCenter;
+  FWhere.BorderSpacing.Left := 12;
+
+  FList := TListView.Create(Self);
+  FList.Parent := Self;
+  FList.Align := alClient;
+  FList.ViewStyle := vsReport;
+  FList.ReadOnly := True;
+  FList.RowSelect := True;
+  FList.OnDblClick := @OpenClick;
+  FList.OnKeyDown := @ListKeyDown;
+  Col := FList.Columns.Add;
+  Col.Caption := 'Document';
+  Col.Width := 420;
+  Col := FList.Columns.Add;
+  Col.Caption := 'Revision';
+  Col.Width := 320;
+
+  SetLength(FStarts, 1);
+  FStarts[0] := '';
+end;
+
+procedure TFbDatabasePage.Reload;
+begin
+  Ask('GET', FbDbPath(FDb), @GotInfo);
+  AskPage;
+end;
+
+procedure TFbDatabasePage.Shown;
+var
+  F: TStringList;
+begin
+  if not FInfo.Valid then Exit;
+  F := TStringList.Create;
+  try
+    F.Values['Documents'] := FbFormatCount(FInfo.DocCount);
+    F.Values['Deleted'] := FbFormatCount(FInfo.DelCount);
+    F.Values['On disk'] := FbFormatBytes(FInfo.FileSize);
+    F.Values['Live data'] := FbFormatBytes(FInfo.ActiveSize);
+    F.Values['Update seq'] := Copy(FInfo.UpdateSeq, 1, 24);
+    FHost.Inspect(FDb, F);
+  finally
+    F.Free;
+  end;
+end;
+
+procedure TFbDatabasePage.GotInfo(R: TFbRequest);
+begin
+  if not R.Ok then
+  begin
+    FHost.Say(Format('Could not read "%s": %s', [FDb, R.Error]));
+    Exit;
+  end;
+  FInfo := FbParseDbInfo(R.Json);
+  if PageControl.ActivePage = Self then Shown;
+end;
+
+procedure TFbDatabasePage.AskPage;
+begin
+  { one more than shown, to know whether there is a next page; a page after the first
+    starts at the last id of the one before, which it skips }
+  Ask('GET', FbAllDocsPath(FDb, FStarts[FPage], FbDocsPerPage + 1, Ord(FPage > 0),
+    Trim(FPrefix.Text)), @GotRows);
+end;
+
+procedure TFbDatabasePage.GotRows(R: TFbRequest);
+var
+  Rows: TFbDocRows;
+  i, n: Integer;
+  It: TListItem;
+begin
+  if not R.Ok then
+  begin
+    FHost.Say(Format('Could not list the documents of "%s": %s', [FDb, R.Error]));
+    Exit;
+  end;
+  Rows := FbParseAllDocs(R.Json, FTotal);
+  FHasMore := Length(Rows) > FbDocsPerPage;
+  n := Length(Rows);
+  if n > FbDocsPerPage then n := FbDocsPerPage;
+  FList.Items.BeginUpdate;
+  try
+    FList.Items.Clear;
+    for i := 0 to n - 1 do
+    begin
+      It := FList.Items.Add;
+      It.Caption := Rows[i].Id;
+      It.SubItems.Add(Rows[i].Rev);
+    end;
+  finally
+    FList.Items.EndUpdate;
+  end;
+  if n > 0 then FLastId := Rows[n - 1].Id else FLastId := '';
+  UpdateWhere;
+end;
+
+procedure TFbDatabasePage.UpdateWhere;
+var
+  First: Integer;
+begin
+  First := FPage * FbDocsPerPage + 1;
+  if FList.Items.Count = 0 then
+    FWhere.Caption := 'No documents'
+  else if Trim(FPrefix.Text) <> '' then
+    FWhere.Caption := Format('%s to %s', [FbFormatCount(First),
+      FbFormatCount(First + FList.Items.Count - 1)])
+  else
+    FWhere.Caption := Format('%s to %s of %s', [FbFormatCount(First),
+      FbFormatCount(First + FList.Items.Count - 1), FbFormatCount(FTotal)]);
+  FPrevBtn.Enabled := FPage > 0;
+  FNextBtn.Enabled := FHasMore;
+end;
+
+procedure TFbDatabasePage.PrevClick(Sender: TObject);
+begin
+  if FPage = 0 then Exit;
+  Dec(FPage);
+  SetLength(FStarts, FPage + 1);
+  AskPage;
+end;
+
+procedure TFbDatabasePage.NextClick(Sender: TObject);
+begin
+  if not FHasMore or (FLastId = '') then Exit;
+  Inc(FPage);
+  SetLength(FStarts, FPage + 1);
+  FStarts[FPage] := FLastId;
+  AskPage;
+end;
+
+procedure TFbDatabasePage.ReloadClick(Sender: TObject);
+begin
+  Reload;
+end;
+
+procedure TFbDatabasePage.OpenClick(Sender: TObject);
+begin
+  if FList.Selected <> nil then FHost.OpenDocument(FDb, FList.Selected.Caption);
+end;
+
+procedure TFbDatabasePage.PrefixKey(Sender: TObject; var AKey: Word; Shift: TShiftState);
+begin
+  if AKey <> VK_RETURN then Exit;
+  AKey := 0;
+  FPage := 0;
+  SetLength(FStarts, 1);
+  FStarts[0] := '';
+  AskPage;
+end;
+
+procedure TFbDatabasePage.ListKeyDown(Sender: TObject; var AKey: Word; Shift: TShiftState);
+begin
+  if AKey = VK_RETURN then
+  begin
+    OpenClick(Sender);
+    AKey := 0;
+  end;
+end;
+
+end.

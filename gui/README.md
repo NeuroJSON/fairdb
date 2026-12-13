@@ -5,9 +5,21 @@ edit databases, documents, attachments and N-D arrays, run queries, manage acces
 and replication, and start a FairDB server on your own computer. One native program per
 platform: gtk2 on Linux, Cocoa on macOS, Win32 on Windows.
 
-It is being built in phases. This first one is the window itself: the navigator, tabs,
-inspector and activity pane, the toolbar and menus, themes (follow the desktop, light, dark,
-ocean) and HiDPI scaling. Connecting to a server comes next.
+It is being built in phases. What works now:
+
+- **Connect** to any FairDB or CouchDB server (File > Connect, Ctrl+L): saved connections,
+  with the password kept only when you ask; or give the address when starting it:
+  `fairbird http://user:password@host:5984 [--db NAME [--doc ID]]`.
+- **The navigator** lists the server's databases, with a filter box.
+- **The Databases page**: every database with its documents, deleted documents and sizes;
+  create one, or delete one (you type its name to confirm).
+- **A database's page**: its documents 100 at a time, with an id-prefix filter (`sub-01/`).
+- **A document's page**: the document, indented and coloured (editing comes next).
+- **The inspector** shows facts about what is selected; **the activity pane** lists every
+  request the window makes, and copies any of them as a curl command (right-click).
+- Themes (follow the desktop, light, dark, ocean) and HiDPI scaling.
+
+Every request runs on a worker thread, so the window never waits on the network.
 
 ## Building
 
@@ -16,7 +28,8 @@ Needs Lazarus 2.2 or newer and FPC 3.2. On Debian or Ubuntu:
     sudo apt-get install lazarus
     make            # bin/fairbird
     make test       # headless unit tests, then the window's self-test (needs a display,
-                    # or: xvfb-run -a make test)
+                    # or: xvfb-run -a make test); both start a real fairdb when they find
+                    # one (FAIRDB_BIN, or ../target/debug/fairdb from cargo build)
     make pretty     # format the Pascal sources (JEDI Code Format, tools/pretty-pascal.cfg)
 
 `make` uses a project-local Lazarus configuration (`.lazpcp`), so it neither touches nor
@@ -27,7 +40,13 @@ needs your own IDE settings. From the repository root, `make gui` does the same.
 | file | what it is |
 |---|---|
 | `fairbird.lpr`, `fairbird.lpi` | the program and its Lazarus project |
-| `fbmain.pas` | the main window |
+| `fbmain.pas` | the main window: navigator, tabs, inspector, activity pane |
+| `fbpage.pas`, `fbdbspage.pas`, `fbdbpage.pas`, `fbdocpage.pas` | the pages: databases, a database, a document |
+| `fbconnect.pas` | the Connect dialog |
+| `fbclient.pas` | requests on worker threads, handed back on the UI thread (no LCL) |
+| `fbapi.pas` | the server's API: paths, encodings, parsed answers (no LCL) |
+| `fbconn.pas` | saved connections, in `connections.ini` (no LCL) |
+| `fbserver.pas` | runs a `fairdb` on this computer (no LCL) |
 | `fbabout.pas` | the version and the About box |
 | `fbicons.pas` | the icons: PNG artwork embedded in `fairbird.res`, resampled to the screen |
 | `fbtheme.pas`, `fbdpi.pas` | colour themes; HiDPI scaling and gtk2 styling |

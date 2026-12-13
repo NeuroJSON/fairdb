@@ -2,7 +2,9 @@ name: FairBird
 
 # FairBird, the desktop client in gui/: built on Linux (gtk2), macOS (cocoa) and Windows
 # (win32), its headless unit tests run, and the window's self-test (every pane, icon and
-# theme) run on each.  Only when gui/ or this file changes: the server's own CI is ci.yml.
+# theme) run on each.  On Linux a fairdb is built too, and both run against it: a real
+# server, connected to, listed, browsed.  Only when gui/ or this file changes (the
+# server's own CI is ci.yml).
 on:
   push:
     branches: [main]
@@ -25,6 +27,11 @@ jobs:
       - uses: actions/checkout@v5
       - name: install Lazarus
         run: sudo apt-get update && sudo apt-get install -y lazarus xvfb
+      # the server the tests talk to (target/debug/fairdb, which they find by themselves)
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: build fairdb
+        run: cargo build -p fairdb --locked
       - name: build
         run: make -C gui
       - name: unit tests

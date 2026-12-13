@@ -15,21 +15,28 @@
 unit fbmain;
 
 {$mode objfpc}{$H+}
+{$modeswitch nestedprocvars}
 
 interface
 
 uses
   Classes, SysUtils, Forms, Controls, Graphics, Dialogs, Menus, ComCtrls, ExtCtrls,
-  StdCtrls, Buttons, ImgList, LCLIntf;
+  StdCtrls, Buttons, ImgList, LCLIntf, LCLType, Clipbrd,
+  fbclient, fbapi, fbconn, fbpage;
 
 type
   { What a navigator node stands for.  Kept on the node (TTreeNode.Data) so a click can say
     what was clicked without parsing captions. }
-  TFbNodeKind = (nkNone, nkServer, nkDatabase, nkDocuments, nkFolder, nkDocument,
-    nkDesignDocs, nkDesignDoc, nkIndexes, nkChanges, nkAccess, nkUsage, nkReplication,
-    nkTasks, nkUsers, nkConfig);
+  TFbNodeKind = (nkNone, nkServer, nkDatabases, nkDatabase);
 
-  TFbMain = class(TForm)
+  TFbNode = class
+    Kind: TFbNodeKind;
+    Db: string;
+  end;
+
+  TFbCondition = function: Boolean is nested;
+
+  TFbMain = class(TForm, IFbHost)
   private
     FMenu: TMainMenu;
     FTools: TToolBar;
@@ -44,9 +51,21 @@ type
     FPages: TPageControl;
     FWelcome: TTabSheet;
     FActivity: TListView;
+    FActivityMenu: TPopupMenu;
+    FActivityCurl: TStringList;
     FActivitySplit: TSplitter;
     FStatus: TStatusBar;
     FThemeItems: array of TMenuItem;
+    FClient: TFbClient;
+    FTimer: TTimer;
+    FProfiles: TFbProfiles;
+    FProfile: TFbProfile;
+    FInfo: TFbServerInfo;
+    FRootJson: string;
+    FConnected: Boolean;
+    FDbNames: TStringArray;
+    FServerNode, FDbsNode: TTreeNode;
+    FStartDb, FStartDoc: string;
     procedure BuildMenu;
     procedure BuildToolBar;
     procedure BuildPanes;
@@ -54,24 +73,68 @@ type
     function AddTool(const AIcon, AHint: string; AClick: TNotifyEvent): TToolButton;
     procedure AddSeparator;
     procedure ApplyTheme;
+    procedure RecolourPages;
     procedure ApplyNativeChrome;
     procedure ThemeClick(Sender: TObject);
     procedure AboutClick(Sender: TObject);
     procedure HelpClick(Sender: TObject);
     procedure QuitClick(Sender: TObject);
     procedure ConnectClick(Sender: TObject);
+    procedure RefreshClick(Sender: TObject);
+    procedure NewDbClick(Sender: TObject);
+    procedure DeleteClick(Sender: TObject);
     procedure NotYet(Sender: TObject);
     procedure WindowShown(Sender: TObject);
+    procedure TimerTick(Sender: TObject);
+    procedure ClientLog(ARequest: TFbRequest);
+    procedure GotRoot(R: TFbRequest);
+    procedure GotSession(R: TFbRequest);
+    procedure GotDbNames(R: TFbRequest);
+    procedure GotDbInfo(R: TFbRequest);
+    procedure FillDbNodes;
+    procedure FilterChange(Sender: TObject);
+    procedure TreeDeletion(Sender: TObject; Node: TTreeNode);
+    procedure TreeChange(Sender: TObject; Node: TTreeNode);
+    procedure TreeDblClick(Sender: TObject);
+    procedure TreeKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure PageChange(Sender: TObject);
+    procedure CloseTabClick(Sender: TObject);
+    procedure CloseCurrentClick(Sender: TObject);
+    procedure CopyCurlClick(Sender: TObject);
+    procedure ClearActivityClick(Sender: TObject);
+    function NodeOf(ANode: TTreeNode): TFbNode;
+    function AddNode(AParent: TTreeNode; const ACaption: string; AKind: TFbNodeKind;
+      const ADb: string; AIcon: Integer): TTreeNode;
+    function FindPage(const AKey: string): TFbPage;
+    function DatabasesPage: TFbPage;
+    procedure OpenDatabases;
+    procedure UpdateStatus;
   public
     constructor Create(AOwner: TComponent); override;
+    destructor Destroy; override;
     { Builds the icon lists at the size the display wants.  Called once the forms have been
       scaled (fairbird.lpr), because before that the size is not known. }
     procedure BuildIcons;
+    { Connects to the server AProfile describes: asks who it is and what it holds. }
+    procedure ConnectTo(const AProfile: TFbProfile);
+    { What to open once the next connection is made (--db, --doc). }
+    procedure OpenOnConnect(const ADb, ADoc: string);
     { Adds one line to the activity pane: what was asked, how it ended, how long it took. }
-    procedure LogRequest(const AMethod, APath: string; AStatus: Integer; AMillis: Int64);
+    procedure LogRequest(const AMethod, APath: string; AStatus: Integer; AMillis: Int64;
+      const ACurl: string = '');
     { The window's own check (--self-test): every pane is there, every icon resolves, every
-      theme applies.  Returns the number of failures, each one also written to stdout. }
+      theme applies; and, when a fairdb program can be found, a real server is started and
+      the window driven through it.  Returns the number of failures, each also on stdout. }
     function RunSelfTest: Integer;
+    procedure LiveTest(var AFailures: Integer);
+    { IFbHost }
+    function Client: TFbClient;
+    function ServerInfo: TFbServerInfo;
+    procedure OpenDatabase(const ADb: string);
+    procedure OpenDocument(const ADb, AId: string);
+    procedure DatabasesChanged;
+    procedure Say(const AText: string);
+    procedure Inspect(const ATitle: string; AFacts: TStrings);
   end;
 
 var
@@ -80,7 +143,7 @@ var
 implementation
 
 uses
-  fbicons, fbtheme, fbdpi, fbabout;
+  fbicons, fbtheme, fbdpi, fbabout, fbconnect, fbdbspage, fbdbpage, fbdocpage, fbserver;
 
 type
   TColourAccess = class(TControl);
@@ -113,11 +176,31 @@ begin
   Height := 760;
   OnShow := @WindowShown;
   FbLoadTheme;
+  FClient := TFbClient.Create;
+  FClient.OnLog := @ClientLog;
+  FProfiles := TFbProfiles.Create;
+  FProfiles.Load;
+  FActivityCurl := TStringList.Create;
   BuildMenu;
   BuildToolBar;
   BuildPanes;
   BuildWelcome;
   ApplyTheme;
+  { The answers come back on this timer: nothing in the window waits on the network. }
+  FTimer := TTimer.Create(Self);
+  FTimer.Interval := 40;
+  FTimer.OnTimer := @TimerTick;
+end;
+
+destructor TFbMain.Destroy;
+begin
+  if FTimer <> nil then FTimer.Enabled := False;
+  { the pages forget their requests as they go; the client goes after them }
+  while (FPages <> nil) and (FPages.PageCount > 0) do FPages.Pages[0].Free;
+  inherited Destroy;
+  FClient.Free;
+  FProfiles.Free;
+  FActivityCurl.Free;
 end;
 
 procedure TFbMain.BuildMenu;
@@ -141,11 +224,12 @@ begin
 
   Head := Item(FMenu.Items, '&File', nil);
   Item(Head, '&Connect to a server...', @ConnectClick, ShortCut(Ord('L'), [ssCtrl]));
+  Item(Head, 'Close &tab', @CloseCurrentClick, ShortCut(Ord('W'), [ssCtrl]));
   Item(Head, '-', nil);
   Item(Head, '&Quit', @QuitClick, ShortCut(Ord('Q'), [ssCtrl]));
 
   Head := Item(FMenu.Items, '&View', nil);
-  Item(Head, '&Refresh', @NotYet, ShortCut($74 { F5 }, []));
+  Item(Head, '&Refresh', @RefreshClick, ShortCut($74 { F5 }, []));
   Sub := Item(Head, '&Theme', nil);
   SetLength(FThemeItems, Ord(High(TFbTheme)) + 1);
   for T := Low(TFbTheme) to High(TFbTheme) do
@@ -171,7 +255,7 @@ begin
   Result.OnClick := AClick;
   { Placed after the last one: a tool button goes where its Left says, and a new one at 0
     would land in front of the others. }
-  Result.Left := FTools.ButtonCount * 1000;
+  Result.Left := FTools.ButtonCount * 100;
 end;
 
 procedure TFbMain.AddSeparator;
@@ -181,7 +265,7 @@ begin
   B := TToolButton.Create(FTools);
   B.Parent := FTools;
   B.Style := tbsSeparator;
-  B.Left := FTools.ButtonCount * 1000;
+  B.Left := FTools.ButtonCount * 100;
 end;
 
 procedure TFbMain.BuildToolBar;
@@ -197,12 +281,12 @@ begin
   FTools.AutoSize := True;
 
   AddTool('host', 'Connect to a server (Ctrl+L)', @ConnectClick);
-  AddTool('reload', 'Refresh (F5)', @NotYet);
+  AddTool('reload', 'Refresh (F5)', @RefreshClick);
   AddSeparator;
-  AddTool('database', 'New database', @NotYet);
+  AddTool('database', 'New database', @NewDbClick);
   AddTool('newfile', 'New document', @NotYet);
   AddTool('save', 'Save the document', @NotYet);
-  AddTool('delete', 'Delete the selection', @NotYet);
+  AddTool('delete', 'Delete the selected database', @DeleteClick);
   AddSeparator;
   AddTool('find', 'Query: Mango, a view, search or aggregation', @NotYet);
   AddTool('share', 'Replicate', @NotYet);
@@ -217,6 +301,7 @@ procedure TFbMain.BuildPanes;
 var
   Col: TListColumn;
   Root: TTreeNode;
+  Item: TMenuItem;
 begin
   FStatus := TStatusBar.Create(Self);
   FStatus.Parent := Self;
@@ -251,15 +336,27 @@ begin
   Col := FActivity.Columns.Add;
   Col.Caption := 'Time';
   Col.Width := 80;
+  FActivityMenu := TPopupMenu.Create(Self);
+  Item := TMenuItem.Create(FActivityMenu);
+  Item.Caption := 'Copy as curl';
+  Item.OnClick := @CopyCurlClick;
+  FActivityMenu.Items.Add(Item);
+  Item := TMenuItem.Create(FActivityMenu);
+  Item.Caption := 'Clear';
+  Item.OnClick := @ClearActivityClick;
+  FActivityMenu.Items.Add(Item);
+  FActivity.PopupMenu := FActivityMenu;
+  FActivity.Hint := 'Every request the window makes; right-click to copy one as a curl command';
+  FActivity.ShowHint := True;
 
   FActivitySplit := TSplitter.Create(Self);
   FActivitySplit.Parent := Self;
   FActivitySplit.Align := alBottom;
   { Controls aligned to the same edge stack by their Top, not by the order they were made:
     the status bar lowest, the activity pane over it, its splitter over that. }
-  FStatus.Top := 30000;
-  FActivity.Top := 20000;
-  FActivitySplit.Top := 10000;
+  FStatus.Top := 3000;
+  FActivity.Top := 2000;
+  FActivitySplit.Top := 1000;
 
   { The navigator: a filter box over the tree. }
   FNavPanel := TPanel.Create(Self);
@@ -283,9 +380,14 @@ begin
   FTree.RowSelect := True;
   FTree.ShowLines := False;
   FTree.BorderStyle := bsNone;
+  FTree.OnDeletion := @TreeDeletion;
+  FTree.OnChange := @TreeChange;
+  FTree.OnDblClick := @TreeDblClick;
+  FTree.OnKeyDown := @TreeKeyDown;
   Root := FTree.Items.Add(nil, 'No server: connect to one, or start a local server');
   Root.ImageIndex := 0;
   Root.SelectedIndex := 0;
+  FFilter.OnChange := @FilterChange;
 
   FNavSplit := TSplitter.Create(Self);
   FNavSplit.Parent := Self;
@@ -301,9 +403,10 @@ begin
   FInspector.ReadOnly := True;
   FInspector.ShowColumnHeaders := False;
   Col := FInspector.Columns.Add;
-  Col.Width := 110;
+  Col.Width := 96;
+  { wide enough for a revision or an update sequence; the pane scrolls for the rest }
   Col := FInspector.Columns.Add;
-  Col.Width := 140;
+  Col.Width := 360;
 
   FInspectSplit := TSplitter.Create(Self);
   FInspectSplit.Parent := Self;
@@ -313,6 +416,9 @@ begin
   FPages := TPageControl.Create(Self);
   FPages.Parent := Self;
   FPages.Align := alClient;
+  FPages.OnChange := @PageChange;
+  FPages.Options := FPages.Options + [nboShowCloseButtons];
+  FPages.OnCloseTabClicked := @CloseTabClick;
 end;
 
 procedure TFbMain.BuildWelcome;
@@ -395,6 +501,15 @@ begin
   FTools.ButtonHeight := Tool + FbScale96(10);
 end;
 
+procedure TFbMain.RecolourPages;
+var
+  i: Integer;
+begin
+  if FPages = nil then Exit;
+  for i := 0 to FPages.PageCount - 1 do
+    if FPages.Pages[i] is TFbDocumentPage then TFbDocumentPage(FPages.Pages[i]).ApplyTheme;
+end;
+
 procedure TFbMain.ApplyTheme;
 
   { A field carries its own background, so it gets both halves: the paper colour and the
@@ -425,6 +540,7 @@ begin
     Font.Color := clDefault;
     for T := Low(TFbTheme) to High(TFbTheme) do
       FThemeItems[Ord(T)].Checked := T = ftSystem;
+    RecolourPages;
     Exit;
   end;
   Color := FbBase;
@@ -436,6 +552,7 @@ begin
   Field(FActivity);
   for T := Low(TFbTheme) to High(TFbTheme) do
     FThemeItems[Ord(T)].Checked := T = FbCurrentTheme;
+  RecolourPages;
 end;
 
 { What the visual styles draw whatever Color says (Windows' scroll bars and title bar).
@@ -486,27 +603,477 @@ begin
 end;
 
 procedure TFbMain.ConnectClick(Sender: TObject);
+var
+  P: TFbProfile;
 begin
-  NotYet(Sender);
+  if FbAskConnection(Self, FProfiles, P) then ConnectTo(P);
 end;
 
 procedure TFbMain.NotYet(Sender: TObject);
 begin
-  FStatus.Panels[0].Text := 'Not available yet in this build';
+  Say('Not available yet in this build');
+end;
+
+{ ------------------------------------------------------------ connecting -- }
+
+procedure TFbMain.ConnectTo(const AProfile: TFbProfile);
+var
+  i: Integer;
+begin
+  { whatever was open belonged to the server before }
+  for i := FPages.PageCount - 1 downto 0 do
+    if FPages.Pages[i] <> FWelcome then FPages.Pages[i].Free;
+  FInspector.Items.Clear;
+  FProfile := AProfile;
+  FInfo := Default(TFbServerInfo);
+  FRootJson := '';
+  FConnected := False;
+  SetLength(FDbNames, 0);
+  FClient.BaseURL := AProfile.URL;
+  FClient.User := AProfile.User;
+  FClient.Password := AProfile.Password;
+
+  FTree.Items.BeginUpdate;
+  try
+    FTree.Items.Clear;
+    FServerNode := AddNode(nil, AProfile.Name, nkServer, '', 0);
+    FDbsNode := nil;
+  finally
+    FTree.Items.EndUpdate;
+  end;
+  Say('Connecting to ' + AProfile.URL + '...');
+  UpdateStatus;
+  FClient.Ask('GET', '/', Self, @GotRoot);
+  FClient.Ask('GET', '/_session', Self, @GotSession);
+end;
+
+procedure TFbMain.GotRoot(R: TFbRequest);
+var
+  Session: TFbServerInfo;
+begin
+  if not R.Ok then
+  begin
+    Say('Could not reach ' + FProfile.URL + ': ' + R.Error);
+    FServerNode.Text := FProfile.Name + ' (not reachable)';
+    Exit;
+  end;
+  { the session's half may have arrived first }
+  Session := FInfo;
+  FInfo := FbParseServerInfo(R.Json, nil);
+  FInfo.UserName := Session.UserName;
+  FInfo.Roles := Session.Roles;
+  FInfo.IsAdmin := Session.IsAdmin;
+  FConnected := True;
+  FServerNode.Text := FProfile.Name;
+  Say(Format('Connected to %s %s', [FInfo.Vendor, FInfo.Version]));
+  UpdateStatus;
+  FDbsNode := AddNode(FServerNode, 'Databases', nkDatabases, '', 1);
+  FServerNode.Expand(False);
+  FClient.Ask('GET', '/_all_dbs', Self, @GotDbNames);
+  OpenDatabases;
+  if FStartDb <> '' then OpenDatabase(FStartDb);
+  if (FStartDb <> '') and (FStartDoc <> '') then OpenDocument(FStartDb, FStartDoc);
+  FStartDb := '';
+  FStartDoc := '';
+end;
+
+procedure TFbMain.OpenOnConnect(const ADb, ADoc: string);
+begin
+  FStartDb := ADb;
+  FStartDoc := ADoc;
+end;
+
+procedure TFbMain.GotSession(R: TFbRequest);
+var
+  S: TFbServerInfo;
+begin
+  if not R.Ok then
+  begin
+    if R.Status = 401 then Say('The server did not accept the user name and password');
+    Exit;
+  end;
+  S := FbParseServerInfo(nil, R.Json);
+  FInfo.UserName := S.UserName;
+  FInfo.Roles := S.Roles;
+  FInfo.IsAdmin := S.IsAdmin;
+  UpdateStatus;
+end;
+
+procedure TFbMain.UpdateStatus;
+var
+  Who: string;
+begin
+  if FClient.BaseURL = '' then
+  begin
+    FStatus.Panels[1].Text := '';
+    FStatus.Panels[2].Text := '';
+    Exit;
+  end;
+  Who := FInfo.UserName;
+  if Who = '' then Who := 'not signed in'
+  else if FInfo.IsAdmin then Who := Who + ' (admin)';
+  FStatus.Panels[1].Text := Who;
+  if FInfo.Vendor <> '' then
+    FStatus.Panels[2].Text := Format('%s %s at %s', [FInfo.Vendor, FInfo.Version, FClient.BaseURL])
+  else
+    FStatus.Panels[2].Text := FClient.BaseURL;
+  Caption := 'FairBird - ' + FProfile.Name;
+end;
+
+procedure TFbMain.GotDbNames(R: TFbRequest);
+begin
+  if not R.Ok then
+  begin
+    Say('Could not list the databases: ' + R.Error);
+    Exit;
+  end;
+  FDbNames := FbParseNames(R.Json);
+  FillDbNodes;
+end;
+
+procedure TFbMain.FillDbNodes;
+var
+  i: Integer;
+  Want, Sel: string;
+begin
+  if FDbsNode = nil then Exit;
+  Want := LowerCase(Trim(FFilter.Text));
+  Sel := '';
+  if (FTree.Selected <> nil) and (NodeOf(FTree.Selected) <> nil) and
+    (NodeOf(FTree.Selected).Kind = nkDatabase) then Sel := NodeOf(FTree.Selected).Db;
+  FTree.Items.BeginUpdate;
+  try
+    FDbsNode.DeleteChildren;
+    for i := 0 to High(FDbNames) do
+      if (Want = '') or (Pos(Want, LowerCase(FDbNames[i])) > 0) then
+        if FDbNames[i] = Sel then
+          FTree.Selected := AddNode(FDbsNode, FDbNames[i], nkDatabase, FDbNames[i], 1)
+        else
+          AddNode(FDbsNode, FDbNames[i], nkDatabase, FDbNames[i], 1);
+    if Want = '' then FDbsNode.Text := Format('Databases (%d)', [Length(FDbNames)])
+    else FDbsNode.Text := Format('Databases (%d of %d)', [FDbsNode.Count, Length(FDbNames)]);
+    FDbsNode.Expand(False);
+  finally
+    FTree.Items.EndUpdate;
+  end;
+end;
+
+procedure TFbMain.FilterChange(Sender: TObject);
+begin
+  FillDbNodes;
+end;
+
+{ ------------------------------------------------------------- navigator -- }
+
+function TFbMain.AddNode(AParent: TTreeNode; const ACaption: string; AKind: TFbNodeKind;
+  const ADb: string; AIcon: Integer): TTreeNode;
+var
+  D: TFbNode;
+begin
+  D := TFbNode.Create;
+  D.Kind := AKind;
+  D.Db := ADb;
+  Result := FTree.Items.AddChildObject(AParent, ACaption, D);
+  Result.ImageIndex := AIcon;
+  Result.SelectedIndex := AIcon;
+end;
+
+function TFbMain.NodeOf(ANode: TTreeNode): TFbNode;
+begin
+  if (ANode = nil) or (ANode.Data = nil) then Result := nil
+  else Result := TFbNode(ANode.Data);
+end;
+
+procedure TFbMain.TreeDeletion(Sender: TObject; Node: TTreeNode);
+begin
+  TObject(Node.Data).Free;
+  Node.Data := nil;
+end;
+
+procedure TFbMain.TreeChange(Sender: TObject; Node: TTreeNode);
+var
+  D: TFbNode;
+begin
+  D := NodeOf(Node);
+  if D = nil then Exit;
+  case D.Kind of
+    nkDatabase: FClient.Ask('GET', FbDbPath(D.Db), Self, @GotDbInfo);
+    nkServer, nkDatabases: PageChange(nil);
+  end;
+end;
+
+procedure TFbMain.GotDbInfo(R: TFbRequest);
+var
+  I: TFbDbInfo;
+  F: TStringList;
+begin
+  if not R.Ok then Exit;
+  I := FbParseDbInfo(R.Json);
+  F := TStringList.Create;
+  try
+    F.Values['Documents'] := FbFormatCount(I.DocCount);
+    F.Values['Deleted'] := FbFormatCount(I.DelCount);
+    F.Values['On disk'] := FbFormatBytes(I.FileSize);
+    F.Values['Live data'] := FbFormatBytes(I.ActiveSize);
+    Inspect(I.Name, F);
+  finally
+    F.Free;
+  end;
+end;
+
+procedure TFbMain.TreeDblClick(Sender: TObject);
+var
+  D: TFbNode;
+begin
+  D := NodeOf(FTree.Selected);
+  if D = nil then
+  begin
+    if not FConnected then ConnectClick(Sender);
+    Exit;
+  end;
+  case D.Kind of
+    nkServer, nkDatabases: OpenDatabases;
+    nkDatabase: OpenDatabase(D.Db);
+  end;
+end;
+
+procedure TFbMain.TreeKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if Key = VK_RETURN then
+  begin
+    TreeDblClick(Sender);
+    Key := 0;
+  end
+  else if Key = VK_DELETE then
+  begin
+    DeleteClick(Sender);
+    Key := 0;
+  end;
+end;
+
+{ ----------------------------------------------------------------- pages -- }
+
+function TFbMain.FindPage(const AKey: string): TFbPage;
+var
+  i: Integer;
+begin
+  for i := 0 to FPages.PageCount - 1 do
+    if (FPages.Pages[i] is TFbPage) and (TFbPage(FPages.Pages[i]).Key = AKey) then
+      Exit(TFbPage(FPages.Pages[i]));
+  Result := nil;
+end;
+
+function TFbMain.DatabasesPage: TFbPage;
+begin
+  Result := FindPage('dbs');
+  if Result = nil then
+  begin
+    Result := TFbDatabasesPage.CreatePage(FPages, Self, 'dbs', 'Databases');
+    Result.ImageIndex := -1;
+    Result.Reload;
+  end;
+end;
+
+procedure TFbMain.OpenDatabases;
+begin
+  FPages.ActivePage := DatabasesPage;
+  PageChange(nil);
+end;
+
+procedure TFbMain.OpenDatabase(const ADb: string);
+var
+  P: TFbPage;
+begin
+  P := FindPage('db:' + ADb);
+  if P = nil then
+  begin
+    P := TFbDatabasePage.CreateFor(FPages, Self, ADb);
+    P.Reload;
+  end;
+  FPages.ActivePage := P;
+  PageChange(nil);
+end;
+
+procedure TFbMain.OpenDocument(const ADb, AId: string);
+var
+  P: TFbPage;
+begin
+  P := FindPage('doc:' + ADb + #0 + AId);
+  if P = nil then
+  begin
+    P := TFbDocumentPage.CreateFor(FPages, Self, ADb, AId);
+    P.Reload;
+  end;
+  FPages.ActivePage := P;
+  PageChange(nil);
+end;
+
+procedure TFbMain.PageChange(Sender: TObject);
+begin
+  if FPages.ActivePage is TFbPage then TFbPage(FPages.ActivePage).Shown
+  else FInspector.Items.Clear;
+end;
+
+procedure TFbMain.CloseTabClick(Sender: TObject);
+begin
+  if Sender is TTabSheet then
+  begin
+    if Sender = FWelcome then FWelcome := nil;
+    TTabSheet(Sender).Free;
+    PageChange(nil);
+  end;
+end;
+
+procedure TFbMain.CloseCurrentClick(Sender: TObject);
+begin
+  if FPages.ActivePage <> nil then CloseTabClick(FPages.ActivePage);
+end;
+
+procedure TFbMain.RefreshClick(Sender: TObject);
+begin
+  if FClient.BaseURL = '' then Exit;
+  if FConnected then FClient.Ask('GET', '/_all_dbs', Self, @GotDbNames)
+  else
+  begin
+    ConnectTo(FProfile);
+    Exit;
+  end;
+  if FPages.ActivePage is TFbPage then TFbPage(FPages.ActivePage).Reload;
+end;
+
+procedure TFbMain.NewDbClick(Sender: TObject);
+begin
+  if not FConnected then
+  begin
+    Say('Connect to a server first');
+    Exit;
+  end;
+  OpenDatabases;
+  (DatabasesPage as TFbDatabasesPage).NewDatabase;
+end;
+
+procedure TFbMain.DeleteClick(Sender: TObject);
+var
+  D: TFbNode;
+begin
+  if not FConnected then Exit;
+  D := NodeOf(FTree.Selected);
+  if (FPages.ActivePage is TFbDatabasePage) and ((D = nil) or (D.Kind <> nkDatabase)) then
+    (DatabasesPage as TFbDatabasesPage).DeleteDatabase(TFbDatabasePage(FPages.ActivePage).Db)
+  else if (D <> nil) and (D.Kind = nkDatabase) then
+    (DatabasesPage as TFbDatabasesPage).DeleteDatabase(D.Db)
+  else
+    Say('Select the database to delete in the navigator first');
+end;
+
+{ ---------------------------------------------------------------- IFbHost -- }
+
+function TFbMain.Client: TFbClient;
+begin
+  Result := FClient;
+end;
+
+function TFbMain.ServerInfo: TFbServerInfo;
+begin
+  Result := FInfo;
+end;
+
+procedure TFbMain.DatabasesChanged;
+var
+  P: TFbPage;
+  i: Integer;
+begin
+  FClient.Ask('GET', '/_all_dbs', Self, @GotDbNames);
+  { a page of a database that is gone has nothing left to show }
+  for i := FPages.PageCount - 1 downto 0 do
+  begin
+    if not (FPages.Pages[i] is TFbDatabasePage) then Continue;
+    P := TFbPage(FPages.Pages[i]);
+    P.Reload;
+  end;
+end;
+
+procedure TFbMain.Say(const AText: string);
+begin
+  FStatus.Panels[0].Text := AText;
+end;
+
+procedure TFbMain.Inspect(const ATitle: string; AFacts: TStrings);
+var
+  i: Integer;
+  It: TListItem;
+begin
+  FInspector.Items.BeginUpdate;
+  try
+    FInspector.Items.Clear;
+    It := FInspector.Items.Add;
+    It.Caption := ATitle;
+    It.SubItems.Add('');
+    for i := 0 to AFacts.Count - 1 do
+    begin
+      It := FInspector.Items.Add;
+      It.Caption := AFacts.Names[i];
+      It.SubItems.Add(AFacts.ValueFromIndex[i]);
+    end;
+  finally
+    FInspector.Items.EndUpdate;
+  end;
+end;
+
+{ ------------------------------------------------------------- activity -- }
+
+procedure TFbMain.TimerTick(Sender: TObject);
+begin
+  FClient.Pump;
+end;
+
+procedure TFbMain.ClientLog(ARequest: TFbRequest);
+begin
+  LogRequest(ARequest.Method, ARequest.Path, ARequest.Status, ARequest.Millis,
+    FbCurlCommand(FClient, ARequest));
 end;
 
 procedure TFbMain.LogRequest(const AMethod, APath: string; AStatus: Integer;
-  AMillis: Int64);
+  AMillis: Int64; const ACurl: string);
+const
+  MaxLines = 2000;
 var
   It: TListItem;
 begin
-  It := FActivity.Items.Add;
-  It.Caption := AMethod;
-  It.SubItems.Add(APath);
-  if AStatus > 0 then It.SubItems.Add(IntToStr(AStatus))
-  else It.SubItems.Add('failed');
-  It.SubItems.Add(IntToStr(AMillis) + ' ms');
+  FActivity.Items.BeginUpdate;
+  try
+    while FActivity.Items.Count >= MaxLines do
+    begin
+      FActivity.Items.Delete(0);
+      FActivityCurl.Delete(0);
+    end;
+    It := FActivity.Items.Add;
+    It.Caption := AMethod;
+    It.SubItems.Add(APath);
+    if AStatus > 0 then It.SubItems.Add(IntToStr(AStatus))
+    else It.SubItems.Add('failed');
+    It.SubItems.Add(IntToStr(AMillis) + ' ms');
+    FActivityCurl.Add(ACurl);
+  finally
+    FActivity.Items.EndUpdate;
+  end;
   It.MakeVisible(False);
+end;
+
+procedure TFbMain.CopyCurlClick(Sender: TObject);
+begin
+  if FActivity.Selected = nil then Exit;
+  if FActivity.Selected.Index < FActivityCurl.Count then
+  begin
+    Clipboard.AsText := FActivityCurl[FActivity.Selected.Index];
+    Say('Copied the request as a curl command');
+  end;
+end;
+
+procedure TFbMain.ClearActivityClick(Sender: TObject);
+begin
+  FActivity.Items.Clear;
+  FActivityCurl.Clear;
 end;
 
 function TFbMain.RunSelfTest: Integer;
@@ -566,7 +1133,164 @@ begin
   end;
   FbSetTheme(Was);
   ApplyTheme;
+  LiveTest(Failures);
   Result := Failures;
+end;
+
+{ The live half of the self-test: a real server, started on a free port with a temporary
+  data folder, and the window driven through it the way a user would: connect, see the
+  databases, open one, open a document, filter, delete. }
+procedure TFbMain.LiveTest(var AFailures: Integer);
+
+  procedure Check(AOk: Boolean; const AWhat: string);
+  begin
+    if AOk then Exit;
+    Inc(AFailures);
+    WriteLn('FAIL: ', AWhat);
+  end;
+
+  { Lets the window run (timer, answers, painting) until ACond holds or ten seconds pass. }
+  function WaitFor(ACond: TFbCondition): Boolean;
+  var
+    Stop: QWord;
+  begin
+    Stop := GetTickCount64 + 10000;
+    repeat
+      Application.ProcessMessages;
+      FClient.Pump;
+      if ACond() then Exit(True);
+      Sleep(10);
+    until GetTickCount64 > Stop;
+    Result := False;
+  end;
+
+  function Connected: Boolean;
+  begin
+    Result := FConnected and (FDbsNode <> nil) and (FindPage('dbs') <> nil);
+  end;
+
+  function Listed: Boolean;
+  var
+    i: Integer;
+  begin
+    Result := False;
+    if FDbsNode = nil then Exit;
+    for i := 0 to FDbsNode.Count - 1 do
+      if FDbsNode.Items[i].Text = 'fb-selftest' then Exit(True);
+  end;
+
+  function NotListed: Boolean;
+  begin
+    Result := not Listed;
+  end;
+
+  function DbRows: Boolean;
+  var
+    P: TFbPage;
+  begin
+    P := FindPage('db:fb-selftest');
+    Result := (P <> nil) and (TFbDatabasePage(P).List.Items.Count = 3);
+  end;
+
+  function DocShown: Boolean;
+  var
+    P: TFbPage;
+  begin
+    P := FindPage('doc:fb-selftest'#0'sub-01/anat');
+    Result := (P <> nil) and (Pos('"subject"', TFbDocumentPage(P).Text.Text) > 0);
+  end;
+
+  function DbsFilled: Boolean;
+  var
+    P: TFbPage;
+    It: TListItem;
+  begin
+    P := FindPage('dbs');
+    Result := False;
+    if P = nil then Exit;
+    It := TFbDatabasesPage(P).List.FindCaption(0, 'fb-selftest', False, True, False);
+    Result := (It <> nil) and (It.SubItems[0] = '3');
+  end;
+
+var
+  Server: TFbLocalServer;
+  P: TFbProfile;
+  R: TFbRequest;
+  Dir: string;
+begin
+  Server := TFbLocalServer.Create;
+  try
+    Server.Binary := GetEnvironmentVariable('FAIRDB_BIN');
+    if Server.Binary = '' then Server.Binary := FbFindServerBinary;
+    if Server.Binary = '' then
+      Server.Binary := ExpandFileName(ExtractFilePath(ParamStr(0)) +
+        '../../target/debug/fairdb' {$IFDEF WINDOWS} + '.exe'{$ENDIF});
+    if not FileExists(Server.Binary) then
+    begin
+      WriteLn('  (no fairdb program: set FAIRDB_BIN; the live self-test is skipped)');
+      Exit;
+    end;
+    Dir := IncludeTrailingPathDelimiter(GetTempDir(False)) +
+      Format('fairbird-selftest-%d', [GetProcessID]);
+    Server.DataDir := Dir;
+    Server.Bind := '127.0.0.1:0';
+    Server.Admin := 'adm:pass';
+    Check(Server.Start, 'a server starts: ' + Server.Error);
+    if Server.URL = '' then Exit;
+
+    P := Default(TFbProfile);
+    P.Name := 'self-test';
+    P.URL := Server.URL;
+    P.User := 'adm';
+    P.Password := 'pass';
+    ConnectTo(P);
+    Check(WaitFor(@Connected), 'connects and opens the Databases page');
+    Check(FInfo.IsFairDB and FInfo.IsAdmin, 'knows it is FairDB, and signed in as an admin');
+
+    R := TFbRequest.Create;
+    R.Method := 'PUT';
+    R.Path := FbDbPath('fb-selftest');
+    FClient.Perform(R);
+    R.Free;
+    R := TFbRequest.Create;
+    R.Method := 'POST';
+    R.Path := FbDbPath('fb-selftest') + '/_bulk_docs';
+    R.Body := '{"docs":[{"_id":"sub-01/anat","subject":"sub-01"},{"_id":"sub-02/anat"},' +
+      '{"_id":"z"}]}';
+    FClient.Perform(R);
+    R.Free;
+    DatabasesChanged;
+    TFbPage(DatabasesPage).Reload;
+    Check(WaitFor(@Listed), 'a new database appears in the navigator');
+    Check(WaitFor(@DbsFilled), 'the Databases page counts its documents');
+
+    OpenDatabase('fb-selftest');
+    Check(WaitFor(@DbRows), 'its page lists its three documents');
+    OpenDocument('fb-selftest', 'sub-01/anat');
+    Check(WaitFor(@DocShown), 'a document with a slash in its id opens');
+    Check(FActivity.Items.Count > 5, 'the activity pane lists the requests');
+    Check((FActivityCurl.Count = FActivity.Items.Count) and
+      (Pos('curl', FActivityCurl[FActivityCurl.Count - 1]) = 1) and
+      (Pos('pass', FActivityCurl.Text) = 0), 'each has a curl command, without the password');
+
+    FFilter.Text := 'selftest';
+    Check((FDbsNode.Count = 1) and (FDbsNode.Items[0].Text = 'fb-selftest'),
+      'the filter narrows the navigator');
+    FFilter.Text := '';
+
+    R := TFbRequest.Create;
+    R.Method := 'DELETE';
+    R.Path := FbDbPath('fb-selftest');
+    FClient.Perform(R);
+    Check(R.Ok, 'delete the database');
+    R.Free;
+    DatabasesChanged;
+    Check(WaitFor(@NotListed), 'a deleted database leaves the navigator');
+
+    Server.Stop;
+  finally
+    Server.Free;
+  end;
 end;
 
 end.

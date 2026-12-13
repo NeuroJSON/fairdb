@@ -13,7 +13,7 @@ uses
   cthreads,
  {$ENDIF}
   Interfaces, Forms, SysUtils, Graphics,
-  fbdpi, fbicons, fbabout, fbmain;
+  fbdpi, fbicons, fbabout, fbconn, fbmain;
 
 {$R *.res}
 
@@ -41,10 +41,14 @@ type
 
   procedure Usage;
   begin
-    WriteLn('usage: fairbird [options]');
+    WriteLn('usage: fairbird [options] [server address]');
+    WriteLn('  a server address, such as http://127.0.0.1:5984 or');
+    WriteLn('  http://user:password@host:5984, is connected to at startup');
     WriteLn('  --version            print the version and exit');
     WriteLn('  --self-test          build the window, check every pane, icon and theme, and');
     WriteLn('                       exit with the number of failures');
+    WriteLn('  --db NAME            with a server address: open this database once connected');
+    WriteLn('  --doc ID             with --db: and this document in it');
     WriteLn('  --dump-icons [f.png] write a contact sheet of every icon, and exit');
   end;
 
@@ -71,9 +75,33 @@ begin
 end;
 {$ENDIF}
 
+  { A profile for an address given on the command line; user and password may be in it. }
+  function ProfileFor(const AAddress: string): TFbProfile;
+  var
+    U: string;
+    i, j: Integer;
+  begin
+    Result := Default(TFbProfile);
+    U := FbNormalizeURL(AAddress);
+    i := Pos('://', U);
+    j := Pos('@', U);
+    if (i > 0) and (j > i) then
+    begin
+      Result.User := Copy(U, i + 3, j - i - 3);
+      Delete(U, i + 3, j - i - 2);
+      if Pos(':', Result.User) > 0 then
+      begin
+        Result.Password := Copy(Result.User, Pos(':', Result.User) + 1, MaxInt);
+        SetLength(Result.User, Pos(':', Result.User) - 1);
+      end;
+    end;
+    Result.URL := U;
+    Result.Name := FbProfileNameFor(U);
+  end;
+
 var
   Failures: Integer;
-  Sheet: string;
+  Sheet, Address, StartDb, StartDoc: string;
   i: Integer;
   SelfTest: Boolean;
 
@@ -84,6 +112,9 @@ begin
 
   SelfTest := False;
   Sheet := '';
+  Address := '';
+  StartDb := '';
+  StartDoc := '';
   i := 1;
   while i <= ParamCount do
   begin
@@ -107,6 +138,17 @@ begin
         Sheet := ParamStr(i);
       end;
     end
+    else if (ParamStr(i) = '--db') and (i < ParamCount) then
+    begin
+      Inc(i);
+      StartDb := ParamStr(i);
+    end
+    else if (ParamStr(i) = '--doc') and (i < ParamCount) then
+    begin
+      Inc(i);
+      StartDoc := ParamStr(i);
+    end
+    else if Copy(ParamStr(i), 1, 1) <> '-' then Address := ParamStr(i)
     else
     begin
       WriteLn(StdErr, 'fairbird: unknown option ', ParamStr(i), ' (see --help)');
@@ -166,6 +208,12 @@ begin
     WriteLn(Format('%d failure(s)', [Failures]));
     if Failures > 0 then Halt(1);
     Halt(0);
+  end;
+
+  if Address <> '' then
+  begin
+    fmMain.OpenOnConnect(StartDb, StartDoc);
+    fmMain.ConnectTo(ProfileFor(Address));
   end;
 
   Application.Run;
