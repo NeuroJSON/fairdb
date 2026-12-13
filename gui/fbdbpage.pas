@@ -46,6 +46,7 @@ type
     procedure ListKeyDown(Sender: TObject; var AKey: Word; Shift: TShiftState);
     procedure UpdateWhere;
     procedure NewClick(Sender: TObject);
+    procedure QueryClick(Sender: TObject);
     procedure DeleteDocsClick(Sender: TObject);
     procedure MoveFolderClick(Sender: TObject);
     procedure DeleteFolderClick(Sender: TObject);
@@ -84,6 +85,7 @@ begin
   AddButton('Open', 'Open the selected document (Enter)', @OpenClick);
   AddButton('New document', 'Write a new document in this database', @NewClick);
   AddButton('Delete...', 'Delete the selected documents (Delete)', @DeleteDocsClick);
+  AddButton('Query...', 'Find documents: Mango, a view, search, aggregation', @QueryClick);
   if (FFolder <> '') and AHost.ServerInfo.IsFairDB then
   begin
     AddButton('Move folder...', 'Move every document under this folder to another', @MoveFolderClick);
@@ -270,6 +272,11 @@ end;
 function TFbDatabasePage.Prefix: string;
 begin
   Result := FFolder + Trim(FPrefix.Text);
+end;
+
+procedure TFbDatabasePage.QueryClick(Sender: TObject);
+begin
+  FHost.OpenQuery(FDb, '', '');
 end;
 
 procedure TFbDatabasePage.NewClick(Sender: TObject);

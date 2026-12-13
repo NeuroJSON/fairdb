@@ -68,6 +68,7 @@ type
     FDbNames: TStringArray;
     FServerNode, FDbsNode: TTreeNode;
     FStartDb, FStartDoc: string;
+    FStartQuery: Boolean;
     FLocal: TFbLocalServer;
     procedure BuildMenu;
     procedure BuildToolBar;
@@ -102,6 +103,7 @@ type
     procedure TreeExpanding(Sender: TObject; Node: TTreeNode; var AllowExpansion: Boolean);
     procedure AddPlaceholder(ANode: TTreeNode);
     procedure SaveClick(Sender: TObject);
+    procedure QueryClick(Sender: TObject);
     procedure NewDocClick(Sender: TObject);
     procedure FilesDropped(Sender: TObject; const FileNames: array of string);
     function CurrentDb: string;
@@ -132,7 +134,7 @@ type
     { Connects to the server AProfile describes: asks who it is and what it holds. }
     procedure ConnectTo(const AProfile: TFbProfile);
     { What to open once the next connection is made (--db, --doc). }
-    procedure OpenOnConnect(const ADb, ADoc: string);
+    procedure OpenOnConnect(const ADb, ADoc: string; AQuery: Boolean = False);
     { Adds one line to the activity pane: what was asked, how it ended, how long it took. }
     procedure LogRequest(const AMethod, APath: string; AStatus: Integer; AMillis: Int64;
       const ACurl: string = '');
@@ -142,6 +144,7 @@ type
     function RunSelfTest: Integer;
     procedure LiveTest(var AFailures: Integer);
     procedure DocumentTest(var AFailures: Integer);
+    procedure QueryTest(var AFailures: Integer);
     { IFbHost }
     function Client: TFbClient;
     function ServerInfo: TFbServerInfo;
@@ -149,6 +152,8 @@ type
     procedure OpenDocument(const ADb, AId: string);
     procedure DatabasesChanged;
     procedure OpenFolder(const ADb, AFolder: string);
+    procedure OpenQuery(const ADb, ADdoc, AView: string);
+    procedure OpenDesign(const ADb, ADdoc: string);
     procedure NewDocument(const ADb: string);
     procedure DocumentsChanged(const ADb: string);
     procedure ClosePage(APage: TTabSheet);
@@ -165,7 +170,8 @@ var
 implementation
 
 uses
-  fbicons, fbtheme, fbdpi, fbabout, fbconnect, fbdbspage, fbdbpage, fbdocpage, fbserverpage;
+  fbicons, fbtheme, fbdpi, fbabout, fbconnect, fbdbspage, fbdbpage, fbdocpage, fbserverpage,
+  fbquerypage, fbdesignpage;
 
 type
   TColourAccess = class(TControl);
@@ -261,6 +267,7 @@ begin
 
   Head := Item(FMenu.Items, '&View', nil);
   Item(Head, '&Refresh', @RefreshClick, ShortCut($74 { F5 }, []));
+  Item(Head, '&Query...', @QueryClick, ShortCut(Ord('F'), [ssCtrl]));
   Sub := Item(Head, '&Theme', nil);
   SetLength(FThemeItems, Ord(High(TFbTheme)) + 1);
   for T := Low(TFbTheme) to High(TFbTheme) do
@@ -319,7 +326,7 @@ begin
   AddTool('save', 'Save the document (Ctrl+S)', @SaveClick);
   AddTool('delete', 'Delete the selection', @DeleteClick);
   AddSeparator;
-  AddTool('find', 'Query: Mango, a view, search or aggregation', @NotYet);
+  AddTool('find', 'Query: Mango, a view, search or aggregation (Ctrl+F)', @QueryClick);
   AddTool('share', 'Replicate', @NotYet);
   AddSeparator;
   AddTool('run', 'Start the local server', @StartLocalClick);
@@ -539,7 +546,9 @@ var
 begin
   if FPages = nil then Exit;
   for i := 0 to FPages.PageCount - 1 do
-    if FPages.Pages[i] is TFbDocumentPage then TFbDocumentPage(FPages.Pages[i]).ApplyTheme;
+    if FPages.Pages[i] is TFbDocumentPage then TFbDocumentPage(FPages.Pages[i]).ApplyTheme
+    else if FPages.Pages[i] is TFbQueryPage then TFbQueryPage(FPages.Pages[i]).ApplyTheme
+    else if FPages.Pages[i] is TFbDesignPage then TFbDesignPage(FPages.Pages[i]).ApplyTheme;
 end;
 
 procedure TFbMain.ApplyTheme;
@@ -705,14 +714,16 @@ begin
   OpenDatabases;
   if FStartDb <> '' then OpenDatabase(FStartDb);
   if (FStartDb <> '') and (FStartDoc <> '') then OpenDocument(FStartDb, FStartDoc);
+  if (FStartDb <> '') and FStartQuery then OpenQuery(FStartDb, '', '');
   FStartDb := '';
   FStartDoc := '';
 end;
 
-procedure TFbMain.OpenOnConnect(const ADb, ADoc: string);
+procedure TFbMain.OpenOnConnect(const ADb, ADoc: string; AQuery: Boolean);
 begin
   FStartDb := ADb;
   FStartDoc := ADoc;
+  FStartQuery := AQuery;
 end;
 
 procedure TFbMain.GotSession(R: TFbRequest);
@@ -1118,6 +1129,41 @@ begin
   if P = nil then
   begin
     P := TFbDatabasePage.CreateFor(FPages, Self, ADb, AFolder);
+    P.Reload;
+  end;
+  FPages.ActivePage := P;
+  PageChange(nil);
+end;
+
+procedure TFbMain.QueryClick(Sender: TObject);
+begin
+  if CurrentDb = '' then Say('Open or select a database first, to query it')
+  else OpenQuery(CurrentDb, '', '');
+end;
+
+procedure TFbMain.OpenQuery(const ADb, ADdoc, AView: string);
+var
+  P: TFbPage;
+begin
+  P := FindPage('query:' + ADb);
+  if P = nil then
+  begin
+    P := TFbQueryPage.CreateFor(FPages, Self, ADb);
+    if ADdoc = '' then P.Reload;
+  end;
+  if ADdoc <> '' then TFbQueryPage(P).UseView(ADdoc, AView);
+  FPages.ActivePage := P;
+  PageChange(nil);
+end;
+
+procedure TFbMain.OpenDesign(const ADb, ADdoc: string);
+var
+  P: TFbPage;
+begin
+  if ADdoc = '' then P := nil else P := FindPage('design:' + ADb + #0 + ADdoc);
+  if P = nil then
+  begin
+    P := TFbDesignPage.CreateFor(FPages, Self, ADb, ADdoc);
     P.Reload;
   end;
   FPages.ActivePage := P;
@@ -1594,6 +1640,115 @@ begin
   Check(WaitFor(@DocClosed), 'its page closes');
 end;
 
+{ Phase 5's part: a Mango query, a design document written through its page and its view
+  run, and an aggregation, all through the Query and Design pages. }
+procedure TFbMain.QueryTest(var AFailures: Integer);
+var
+  Q: TFbQueryPage;
+  D: TFbDesignPage;
+
+  procedure Check(AOk: Boolean; const AWhat: string);
+  begin
+    if AOk then Exit;
+    Inc(AFailures);
+    WriteLn('FAIL: ', AWhat);
+  end;
+
+  function WaitFor(ACond: TFbCondition): Boolean;
+  var
+    Stop: QWord;
+  begin
+    Stop := GetTickCount64 + 10000;
+    repeat
+      Application.ProcessMessages;
+      FClient.Pump;
+      if ACond() then Exit(True);
+      Sleep(10);
+    until GetTickCount64 > Stop;
+    Result := False;
+  end;
+
+  function ThreeRows: Boolean;
+  begin
+    Result := (Length(Q.LastTable.Rows) = 3) and (Pos('rows', Q.ResultInfo.Caption) > 0);
+  end;
+
+  function DesignSaved: Boolean;
+  begin
+    Result := D.Id = '_design/stats';
+  end;
+
+  function ViewChosen: Boolean;
+  begin
+    Result := Q.Params.Visible and (FindPage('query:fb-selftest') <> nil) and
+      (Pos('stats', TFbQueryPage(FindPage('query:fb-selftest')).ResultInfo.Caption + 'stats') > 0);
+  end;
+
+  function FiveRows: Boolean;
+  begin
+    Result := (Length(Q.LastTable.Rows) = 5) and (Q.LastTable.Columns[0] = 'key');
+  end;
+
+  function Summed: Boolean;
+  begin
+    Result := (Length(Q.LastTable.Rows) = 1) and (Pos('15', string.Join(',', Q.LastTable.Rows[0])) > 0);
+  end;
+
+var
+  R: TFbRequest;
+  Body: string;
+  i: Integer;
+begin
+  Body := '{"docs":[';
+  for i := 1 to 5 do
+  begin
+    if i > 1 then Body := Body + ',';
+    Body := Body + Format('{"_id":"q%d","n":%d}', [i, i]);
+  end;
+  R := TFbRequest.Create;
+  R.Method := 'POST';
+  R.Path := FbDbPath('fb-selftest') + '/_bulk_docs';
+  R.Body := Body + ']}';
+  FClient.Perform(R);
+  Check(R.Ok, 'five documents to query');
+  R.Free;
+
+  OpenQuery('fb-selftest', '', '');
+  Q := FPages.ActivePage as TFbQueryPage;
+  Q.QueryText.Text := '{"selector": {"n": {"$gte": 3}}, "fields": ["_id", "n"]}';
+  Q.Run;
+  Check(WaitFor(@ThreeRows), 'a Mango query finds three');
+  Check((Length(Q.LastTable.Columns) = 2) and (Q.LastTable.Columns[1] = 'n'),
+    'its columns are the fields asked for');
+
+  OpenDesign('fb-selftest', '');
+  D := FPages.ActivePage as TFbDesignPage;
+  D.AddView('byn', 'function (doc) { if (doc.n) emit(doc.n, 1); }', '_count');
+  D.SaveAs('stats');
+  Check(WaitFor(@DesignSaved), 'a design document is saved from its page');
+
+  OpenQuery('fb-selftest', '_design/stats', 'byn');
+  Q := FPages.ActivePage as TFbQueryPage;
+  Q.Params.Text := 'reduce=false';
+  WaitFor(@ViewChosen);
+  { the design documents arrive on their own request; give them a moment }
+  for i := 1 to 50 do
+  begin
+    Application.ProcessMessages;
+    FClient.Pump;
+    Sleep(10);
+  end;
+  Q.Run;
+  Check(WaitFor(@FiveRows), 'its view lists five rows');
+
+  Q.ModeBox.ItemIndex := 3;
+  Q.ModeBox.OnChange(Q.ModeBox);
+  Q.QueryText.Text := '{"pipeline": [{"$match": {"n": {"$gt": 0}}}, ' +
+    '{"$group": {"_id": null, "total": {"$sum": "$n"}}}]}';
+  Q.Run;
+  Check(WaitFor(@Summed), 'an aggregation sums them to 15');
+end;
+
 { The live half of the self-test: a real server, started on a free port with a temporary
   data folder, and the window driven through it the way a user would: connect, see the
   databases, open one, open a document, filter, delete. }
@@ -1742,6 +1897,7 @@ begin
     FFilter.Text := '';
 
     DocumentTest(AFailures);
+    QueryTest(AFailures);
 
     R := TFbRequest.Create;
     R.Method := 'DELETE';

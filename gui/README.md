@@ -9,7 +9,7 @@ It is being built in phases. What works now:
 
 - **Connect** to any FairDB or CouchDB server (File > Connect, Ctrl+L): saved connections,
   with the password kept only when you ask; or give the address when starting it:
-  `fairbird http://user:password@host:5984 [--db NAME [--doc ID]]`.
+  `fairbird http://user:password@host:5984 [--db NAME [--doc ID | --query]]`.
 - **A local server** (File > Local server, the toolbar's start and stop buttons, or
   `fairbird --local`): runs the `fairdb` found next to FairBird or on PATH, on a data folder
   of your choosing, on this computer only. The first start of a new data folder makes its
@@ -27,6 +27,14 @@ It is being built in phases. What works now:
   the editor, restore it); **conflicts** (pick the revision to keep, the others go);
   **attachments** (upload, or drop files on the window; download; preview images and text;
   delete). New document: Ctrl+N.
+- **Queries** (Ctrl+F, or a database's Query button): Mango `_find` with Explain (which
+  index answers, and a warning when none does) and an Indexes dialog to make and delete
+  them; a view, with its query parameters; FairDB's full-text `_search` of a view; FairDB's
+  `_aggregate` pipelines. Results as a table (the documents' keys as columns) and as JSON;
+  Next page follows Mango's bookmark; Export saves CSV or JSON; a double click opens the
+  row's document.
+- **Design documents**: views listed and edited (map, and a reduce: none, a built-in one,
+  or a function), the validation function, Save, and Run to open a view in the Query page.
 - **Folders** (FairDB): a database opened in the navigator lists its folders with their
   document counts; a folder opens as a page of its documents, and can be moved or deleted.
   Documents can be selected and deleted together.
@@ -57,6 +65,7 @@ needs your own IDE settings. From the repository root, `make gui` does the same.
 | `fairbird.lpr`, `fairbird.lpi` | the program and its Lazarus project |
 | `fbmain.pas` | the main window: navigator, tabs, inspector, activity pane |
 | `fbpage.pas`, `fbdbspage.pas`, `fbdbpage.pas`, `fbdocpage.pas` | the pages: databases, a database, a document |
+| `fbquerypage.pas`, `fbdesignpage.pas` | the Query page (and its Indexes dialog); a design document's page |
 | `fbconnect.pas` | the Connect dialog |
 | `fbserverpage.pas` | the Local server page |
 | `fbcli.pas` | the version, and the options answered before any window (`--version`, `--help`) |

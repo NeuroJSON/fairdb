@@ -55,6 +55,7 @@ begin
   WriteLn('  http://user:password@host:5984, is connected to at startup');
   WriteLn('  --db NAME            with a server address: open this database once connected');
   WriteLn('  --doc ID             with --db: and this document in it');
+  WriteLn('  --query              with --db: and its Query page');
   WriteLn('  --local              open the Local server page (a FairDB on this computer)');
   WriteLn('  --version            print the version and exit');
   WriteLn('  --self-test          build the window, check every pane, icon and theme (and,');

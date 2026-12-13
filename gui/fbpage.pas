@@ -30,6 +30,10 @@ type
     procedure OpenDocument(const ADb, AId: string);
     { A database's page showing only the documents under AFolder ('sub-01/'). }
     procedure OpenFolder(const ADb, AFolder: string);
+    { The Query page of ADb; with ADdoc and AView, showing that view. }
+    procedure OpenQuery(const ADb, ADdoc, AView: string);
+    { A design document's page ('_design/x'), or a new one's when ADdoc is ''. }
+    procedure OpenDesign(const ADb, ADdoc: string);
     { A new document's page, for ADb. }
     procedure NewDocument(const ADb: string);
     { Documents of ADb were written or deleted: its pages read their lists again. }

@@ -78,6 +78,21 @@ type
   end;
   TFbDiff = array of TFbDiffLine;
 
+  { A design document and the views in it. }
+  TFbDesignDoc = record
+    Id: string;              // '_design/stats'
+    Views: TStringArray;     // their names
+    Language: string;
+  end;
+  TFbDesignDocs = array of TFbDesignDoc;
+
+  { What a query answered, made into rows and columns for a grid. }
+  TFbTable = record
+    Columns: TStringArray;
+    Rows: array of TStringArray;
+    Ids: TStringArray;       // each row's document id, '' when it has none
+  end;
+
 { Percent-encodes S for one path segment: everything but A-Z a-z 0-9 - _ . ~ is escaped,
   '/' included, so a database named "a/b" is one segment. }
 function FbEncode(const S: string): string;
@@ -113,6 +128,24 @@ function FbParseAttachments(ADoc: TJSONData): TFbAttachments;
 { The lines that differ between AOld and ANew (a longest-common-subsequence diff).  Texts
   over AMaxLines lines each are compared as wholes: one '-' block and one '+' block. }
 function FbDiffLines(AOld, ANew: TStrings; AMaxLines: Integer = 4000): TFbDiff;
+
+{ The design documents of an _all_docs answer asked with include_docs (startkey "_design/",
+  endkey "_design0"). }
+function FbParseDesignDocs(AJson: TJSONData): TFbDesignDocs;
+
+{ '/<db>/_all_docs?...' for the design documents, with their bodies. }
+function FbDesignDocsPath(const ADb: string): string;
+
+{ A query's answer as a table: _find's and _aggregate's "docs", a view's "rows" (id, key,
+  value), _search's "rows".  The columns of documents are their keys, in the order first
+  met over the first 200, at most AMaxColumns of them (_id first). }
+function FbTable(AJson: TJSONData; AMaxColumns: Integer = 12): TFbTable;
+
+{ The table as CSV (RFC 4180: quoted when needed, doubled quotes, CRLF lines). }
+function FbTableCsv(const ATable: TFbTable): string;
+
+{ A cell's text for a JSON value: strings as they are, everything else as JSON. }
+function FbCellText(AValue: TJSONData): string;
 
 { S as a JSON string, quotes included. }
 function FbJsonString(const S: string): string;
@@ -434,6 +467,150 @@ begin
     Inc(j);
   end;
   SetLength(Result, k);
+end;
+
+function FbDesignDocsPath(const ADb: string): string;
+begin
+  Result := FbDbPath(ADb) + '/_all_docs?include_docs=true&startkey=' +
+    FbEncode('"_design/"') + '&endkey=' + FbEncode('"_design0"');
+end;
+
+function FbParseDesignDocs(AJson: TJSONData): TFbDesignDocs;
+var
+  Rows: TJSONData;
+  Doc, Views: TJSONObject;
+  i, j, n: Integer;
+begin
+  Result := nil;
+  if not (AJson is TJSONObject) then Exit;
+  Rows := TJSONObject(AJson).Find('rows');
+  if not (Rows is TJSONArray) then Exit;
+  SetLength(Result, TJSONArray(Rows).Count);
+  n := 0;
+  for i := 0 to TJSONArray(Rows).Count - 1 do
+  begin
+    Doc := Obj(TJSONArray(Rows)[i], 'doc');
+    if Doc = nil then Continue;
+    Result[n].Id := Str(Doc, '_id');
+    Result[n].Language := Str(Doc, 'language');
+    Views := Obj(Doc, 'views');
+    if Views <> nil then
+    begin
+      SetLength(Result[n].Views, Views.Count);
+      for j := 0 to Views.Count - 1 do Result[n].Views[j] := Views.Names[j];
+    end;
+    Inc(n);
+  end;
+  SetLength(Result, n);
+end;
+
+function FbCellText(AValue: TJSONData): string;
+begin
+  if AValue = nil then Result := ''
+  else if AValue.JSONType = jtString then Result := AValue.AsString
+  else if AValue.JSONType = jtNull then Result := 'null'
+  else Result := AValue.AsJSON;
+end;
+
+function FbTable(AJson: TJSONData; AMaxColumns: Integer): TFbTable;
+var
+  Docs: TJSONArray;
+  Cols: TStringList;
+  O, D: TJSONObject;
+  i, j: Integer;
+  IsView: Boolean;
+begin
+  Result := Default(TFbTable);
+  if not (AJson is TJSONObject) then Exit;
+  O := TJSONObject(AJson);
+  IsView := False;
+  if O.Find('docs') is TJSONArray then Docs := TJSONArray(O.Find('docs'))
+  else if O.Find('rows') is TJSONArray then
+  begin
+    Docs := TJSONArray(O.Find('rows'));
+    IsView := True;
+  end
+  else Exit;
+
+  if IsView then
+  begin
+    { a view's rows (or _search's): id, key, value; a reduced view has no id }
+    Result.Columns := ['key', 'value', 'id'];
+    SetLength(Result.Rows, Docs.Count);
+    SetLength(Result.Ids, Docs.Count);
+    for i := 0 to Docs.Count - 1 do
+    begin
+      SetLength(Result.Rows[i], 3);
+      if not (Docs[i] is TJSONObject) then Continue;
+      D := TJSONObject(Docs[i]);
+      Result.Rows[i][0] := FbCellText(D.Find('key'));
+      Result.Rows[i][1] := FbCellText(D.Find('value'));
+      Result.Rows[i][2] := FbCellText(D.Find('id'));
+      Result.Ids[i] := Result.Rows[i][2];
+    end;
+    Exit;
+  end;
+
+  Cols := TStringList.Create;
+  try
+    Cols.Add('_id');
+    for i := 0 to Docs.Count - 1 do
+    begin
+      if i >= 200 then Break;
+      if not (Docs[i] is TJSONObject) then Continue;
+      D := TJSONObject(Docs[i]);
+      for j := 0 to D.Count - 1 do
+        if (Cols.IndexOf(D.Names[j]) < 0) and (Cols.Count < AMaxColumns) and
+          (D.Names[j] <> '_rev') then Cols.Add(D.Names[j]);
+    end;
+    Result.Columns := Cols.ToStringArray;
+    SetLength(Result.Rows, Docs.Count);
+    SetLength(Result.Ids, Docs.Count);
+    for i := 0 to Docs.Count - 1 do
+    begin
+      SetLength(Result.Rows[i], Cols.Count);
+      if not (Docs[i] is TJSONObject) then Continue;
+      D := TJSONObject(Docs[i]);
+      for j := 0 to Cols.Count - 1 do Result.Rows[i][j] := FbCellText(D.Find(Cols[j]));
+      Result.Ids[i] := Str(D, '_id');
+    end;
+  finally
+    Cols.Free;
+  end;
+end;
+
+function FbTableCsv(const ATable: TFbTable): string;
+
+  function Cell(const S: string): string;
+  begin
+    if (Pos(',', S) > 0) or (Pos('"', S) > 0) or (Pos(#10, S) > 0) or (Pos(#13, S) > 0) then
+      Result := '"' + StringReplace(S, '"', '""', [rfReplaceAll]) + '"'
+    else
+      Result := S;
+  end;
+
+var
+  i, j: Integer;
+  Line: string;
+begin
+  Result := '';
+  Line := '';
+  for j := 0 to High(ATable.Columns) do
+  begin
+    if j > 0 then Line := Line + ',';
+    Line := Line + Cell(ATable.Columns[j]);
+  end;
+  Result := Line + #13#10;
+  for i := 0 to High(ATable.Rows) do
+  begin
+    Line := '';
+    for j := 0 to High(ATable.Rows[i]) do
+    begin
+      if j > 0 then Line := Line + ',';
+      Line := Line + Cell(ATable.Rows[i][j]);
+    end;
+    Result := Result + Line + #13#10;
+  end;
 end;
 
 function FbParseServerInfo(ARoot, ASession: TJSONData): TFbServerInfo;

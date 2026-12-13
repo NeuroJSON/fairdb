@@ -97,7 +97,7 @@ var
   Failures: Integer;
   Sheet, Address, StartDb, StartDoc: string;
   i: Integer;
-  SelfTest, LocalPage: Boolean;
+  SelfTest, LocalPage, QueryPage: Boolean;
 
 begin
   OnGetApplicationName := @FbAppName;
@@ -106,6 +106,7 @@ begin
 
   SelfTest := False;
   LocalPage := False;
+  QueryPage := False;
   Sheet := '';
   Address := '';
   StartDb := '';
@@ -115,6 +116,7 @@ begin
   begin
     if ParamStr(i) = '--self-test' then SelfTest := True
     else if ParamStr(i) = '--local' then LocalPage := True
+    else if ParamStr(i) = '--query' then QueryPage := True
     else if ParamStr(i) = '--dump-icons' then
     begin
       Sheet := 'icons.png';
@@ -199,7 +201,7 @@ begin
   if LocalPage then fmMain.OpenServerPage;
   if Address <> '' then
   begin
-    fmMain.OpenOnConnect(StartDb, StartDoc);
+    fmMain.OpenOnConnect(StartDb, StartDoc, QueryPage);
     fmMain.ConnectTo(ProfileFor(Address));
   end;
 

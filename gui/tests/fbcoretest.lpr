@@ -588,9 +588,48 @@ type
     end;
   end;
 
+  procedure TestQueryHelpers;
+  var
+    J: TJSONData;
+    T: TFbTable;
+    D: TFbDesignDocs;
+  begin
+    Check(Pos('startkey=%22_design%2F%22&endkey=%22_design0%22', FbDesignDocsPath('db')) > 0,
+      'design docs path');
+    J := GetJSON('{"rows":[{"id":"_design/a","doc":{"_id":"_design/a","views":{"v1":{},"v2":{}}}},' +
+      '{"id":"_design/b","doc":{"_id":"_design/b","language":"query"}}]}');
+    try
+      D := FbParseDesignDocs(J);
+      Check((Length(D) = 2) and (Length(D[0].Views) = 2) and (D[0].Views[1] = 'v2') and
+        (D[1].Language = 'query') and (Length(D[1].Views) = 0), 'design docs parsed');
+    finally
+      J.Free;
+    end;
+    J := GetJSON('{"docs":[{"_id":"a","_rev":"1-x","n":1,"s":"x,y"},{"_id":"b","m":{"k":2}}],"bookmark":"g1"}');
+    try
+      T := FbTable(J);
+      Check((Length(T.Columns) = 4) and (T.Columns[0] = '_id') and (T.Columns[1] = 'n') and
+        (T.Columns[3] = 'm'), 'find columns: ' + string.Join(',', T.Columns));
+      Check((T.Rows[1][3] = '{ "k" : 2 }') and (T.Ids[1] = 'b') and (T.Rows[1][1] = ''),
+        'find cells: ' + T.Rows[1][3]);
+      Same(FbTableCsv(T), '_id,n,s,m'#13#10'a,1,"x,y",'#13#10'b,,,"{ ""k"" : 2 }"'#13#10, 'csv');
+    finally
+      J.Free;
+    end;
+    J := GetJSON('{"total_rows":2,"rows":[{"id":"d1","key":["a",1],"value":null},{"key":null,"value":5}]}');
+    try
+      T := FbTable(J);
+      Check((Length(T.Columns) = 3) and (T.Rows[0][0] = '["a", 1]') and (T.Rows[0][1] = 'null') and
+        (T.Ids[0] = 'd1') and (T.Ids[1] = '') and (T.Rows[1][1] = '5'), 'view rows: ' + T.Rows[0][0]);
+    finally
+      J.Free;
+    end;
+  end;
+
 begin
   TestApi;
   TestDocHelpers;
+  TestQueryHelpers;
   TestProfiles;
   TestServer;
   TestFirstRun;
