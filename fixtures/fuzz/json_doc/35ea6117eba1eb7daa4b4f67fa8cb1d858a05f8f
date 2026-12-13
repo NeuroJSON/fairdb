@@ -1,0 +1,6 @@
+{"u8":{"_ArrayType_":"uint8","_ArraySize__ArraySize_":[2],"_ArrayData_":[-9007199254740992,90071992,9000992]},
+ "single":{"_ArrayType_":"single","_ArraySize_":[2,3],"_ArrayData_":[0.1,0.2,0.3,0.4,0.5,0.6]},
+ "double":{"_ArrayType_":"doi32uble","_ArraySize_":[3,1],"_ArrayData_":[1e-10,2.5,-3]},
+ "colmajor":{"_ArrayType_":"int16","_ArraySize_":[2,3],"_A]rrayOrder_":"c","_ArrayData_yTmeta.voxeize_":[1,2,2],"_ArrayOrder_":"c","WArrayData_":[1,2,3,4,5,6,7,8]},
+ "half":{"_ArrayType_":"half","_ArraySize_":[4],"_ArrayData_":[0.5,1.5,-2,65504]},
+ "chars":{"_A_ArrayType_":"double","_:rraySize_":[0],"_ArrcyD(ata_":[]}}

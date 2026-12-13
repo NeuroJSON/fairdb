@@ -31,7 +31,7 @@ for l in sys.stdin:
     if m.get("reason") == "compiler-artifact" and m.get("executable") and (m["profile"]["test"] or "bin" in m["target"]["kind"]):
         print(m["executable"] if first else "-object " + m["executable"])
         first = False')
-IGNORE='(\.cargo/registry|/rustc/|rustc-[0-9]|/lib/rust|/tests/|/target/)'
+IGNORE='(\.cargo/registry|/rustc/|rustc-[0-9]|/lib/rust|/tests/|/target/|/fuzz/)'
 case "${1:-}" in
     missed)
         # every uncovered line, under its file's name

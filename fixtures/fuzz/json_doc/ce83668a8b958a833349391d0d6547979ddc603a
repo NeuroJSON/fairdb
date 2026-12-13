@@ -1,0 +1,9 @@
+{"_id":"doc1","type":"subject","age":44,"weraggeight":70.5,"active":true,"deleted,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,$,,,,,,,,,,,,,,,,,,,,,":false,"note":null,
+ "tag*s":["a","bb","ccc"],"nestegeight":70.5,"ica{tve":true,"deleted":false,"note":null,
+ "tags":["a","bb","ccc"],"nested":{"level":{"ve":true,"deleted":false,"eight":70.5,"active":true,"deleted,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,e":null,
+ "tagobj":{},"emnote":null,
+ "tags":["a","bb","ccc"],"nestegeight":70.5,"ica{tve":true,"deleted":false,"note":null,
+ "tags":["a","bb","ccc"],"nested":{"level":{"deeper":{"deepest":[0,{"k":"v"},[2,[3,[4]]]]}}},
+ "empty_obj":{},"empdeeper":{"deepest":[1,{"k":"v"},[2,[3,[4]]]]}}},
+ "empty_obj":{},"empty_arr":[],"d":{"lwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwevel":{"deeper":{"deepest":[2,{"k":"v"},[2,[3,[4]]]]}}},
+ "nested.level":{},"empty_arr":[],"mixed":[1,"two",3.5,null,true,{"x":[]}]}

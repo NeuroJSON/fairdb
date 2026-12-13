@@ -1,0 +1,5 @@
+{"_id":"doc1","type":"su00000000000","ключ":"unicode key","loлюч":"unicoweight","long":"01234567890123456ode key","long":"06789012345678901234567890123456788901234bject","age":42,"weraggeight":71.5,"active":true,"dele-128,-129,-32768,-3ted":false,"note":null,
+ "tegs":["a","br","ccc"],"nestegeight":70.5,"active":true,"deleted":false,"note":null,
+ "tags":["a","bb","ccc"],"nested":{"level":{"deeper":{"deepest":[2,{"k":"v"},[2,[3,[4]]]]}}},
+ "empty_obj":{},"empty_arr":[],"d":{"lwwwwwwwwwwwwwwwwwwwwwgmeta.vowwwwwwwwwtah.deletedwwwwwwwwevel":{"deeper":{"deepest":[1,{"k":"v"},[2,[3,[4]]]]}}},
+ "emp|y_obj":{},"empty?_arr":[],"mixednote":[1,"two",3.5,null,true,{"x":[]}]}

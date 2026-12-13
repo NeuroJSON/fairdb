@@ -12,5 +12,5 @@ network, so that the host's firewall plays no part. Some need network access the
 | `interop.py COUCH_URL LOUNGE_URL [LOUNGE_URL_FROM_COUCH]` | the same against servers you already run |
 | `run-fauxton.sh` | a headless Chromium logs in to Fauxton (built by `scripts/build-fauxton.sh`) and walks its pages, then makes changes through them |
 | `run-cluster-faults.sh` | three nodes, a database with a copy of each shard on each; a node stopped while writes go on, then started again and brought up to date |
-| `run-fuzz.sh [target] [seconds]` | cargo-fuzz on the HTTP layer and the BJData reader, in a nightly-Rust container |
+| `run-fuzz.sh [target] [seconds]`, `run-fuzz.sh min` | cargo-fuzz on the HTTP layer, BJData, stored records, JData, documents, collation and the request-line rewriter, in a nightly-Rust container (memory limit `FUZZ_MEM`, 8g); `min` keeps each corpus's inputs that reach new code in `fixtures/fuzz/`, which `cargo test` replays through the same checks (`fuzz/checks.rs`) |
 | `run-h2h.sh` | the benchmark against CouchDB 3 (`ROUNDS=3` by default): the same requests to both, on the same CPUs, with the same settings (`h2h.ini`), then each database compacted; `h2h-report.py` makes the tables in the top README and docs/performance.md |

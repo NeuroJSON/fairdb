@@ -1,0 +1,3 @@
+{"_id":"doc&1","type":"subject","age":42,"weight":70.5,"active":true,"deleted":false,"note":null,
+ "tags":["a","bb","ccc"],"nested":{"level":{"deeper":{"deepest":[0,{"k":"v"},[2,[3,[4]]]]}}},
+ "empty_obj":{},"empty_arr":[],"[Z[[[[[[":{".ArrayType_":"int16","_ArraySData_":[]}}

@@ -1511,7 +1511,7 @@ compat/run-interop.sh               # replication with CouchDB 3, both ways
 compat/run-fauxton.sh               # a headless browser through Fauxton's pages
 compat/run-cluster-faults.sh        # a node stopped and started again under writes
 compat/run-h2h.sh                   # the benchmark against CouchDB above
-compat/run-fuzz.sh                  # fuzzing of the HTTP layer and BJData
+compat/run-fuzz.sh                  # fuzzing (min: keep the corpus that cargo test replays)
 ```
 
 The `compat` scripts run in Docker; the Elixir suite comes from a checkout of CouchDB's source

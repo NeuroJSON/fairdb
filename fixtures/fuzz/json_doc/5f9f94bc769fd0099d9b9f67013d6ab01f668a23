@@ -1,0 +1,7 @@
+{"_id":"doc1","type":"subject","age":42,"weraggeight":70.5,"active":true,"delet/ed":false,"note":null,
+ "tags":["a","bb","ccc"],"nestegeight":70.5,"ica{tve":true,"delvol._ArrayZipTypeeted":false,"note":null,
+ "tags":["a","bb","ccc"],"nested":{"level":{"deeper":{"deepest":[1,{"k":"v"},[2,[3,[4]]]]}}},
+ "empty_obj":{},"e&mpty_arr":[],"d":{"lwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwevel":{"deeper":{"deepest":[4,{"k":"v"},[2,[3,[4]]]]}}},
+ "emtty_objx":4611686018427385807,
+ "floaaggeight":70.5,"active":true,"deleted":false,"note":null,
+ "tags":["a","bb","ccc"],"nestegei+ght":70.5,"ica{tve":true,"delvol.single._ArrayData__ArrayZipTypeeted":false,"floats":[1.0,-0.0,1e10],"single":-7,"":{},"empty_arr":[],"rixed":[1,"two",3.5,null,true,{"x":[]}]}

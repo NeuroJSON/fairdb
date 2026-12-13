@@ -1,0 +1,3 @@
+{"_id":"d[oc-ect","e":null,
+ "s":["a","bb","ccc"],"nested":{"level":{"deeper":{"epest":[1,{"k":"v"},[2,[3,[4]]]]}}},
+ "ed":[1,"two",true,{"x":[]}]}

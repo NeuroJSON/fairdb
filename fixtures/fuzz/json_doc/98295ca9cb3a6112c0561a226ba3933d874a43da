@@ -1,0 +1,11 @@
+{"_id":"doc1","type":"subject","age":42,"weight":70.5,"active":true,"deleted":false,"note":null,
+ "tags":["a","bb","ccc"],"nested":{"level":{"deeper":{"deepest":[0,{"k":"v"},[2,[3,[4]]]]}}},
+ "empty_obj":{},"empty_arr":[],"[[[[[[[[":{"_ArrayType_":"int16","_ArraySize_":[2,3],"_ArrayOrder_":"c","_ArrayData_":[1,2,3,4,5,6]},
+ "colmajor3d":{"_ArrayType_":"uint8","ta_":[-9007199254740992,9007199254740992]},
+ "u64":{"_ArrayType_":"uint64","_ArraySize_":[2],"_ArrayData_":[0,9007199254740992]},
+ "single":{"_ArrayType_":"single","_ArraySize_":[2,3],"_ArrayData_":[0.1,0.2,0.3,0.4,0.5,0.6]},
+ "double":{"_ArrayType_":"double","_ArraySize_":[3,1],"_ArrayData_":[1e-10,2.5,-3]},
+ "colmajor":{"_ArrayType_":"int16","_ArraySize_":[2,3],"_ArrayOrder_":"c","_ArrayData_":[1,2,3,4,5,6,7,8]},
+ "half":{"_ArrayType_":"half","_ArraySize_":[4],"_ArrayData_":[0.5,1.5,-2,65504]},
+ "chars":{"_ArrayType_":"char","_ArraySize_":[5],"_ArrayData_":[104,101,108,108,111]},
+ "empty":{"_ArrayType_":"double","_ArraySize_":[0],"_ArrayData_":[]}}

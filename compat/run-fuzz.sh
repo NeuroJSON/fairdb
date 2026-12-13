@@ -4,6 +4,13 @@
 #   compat/run-fuzz.sh                 # every target, 60 s each
 #   compat/run-fuzz.sh http 600        # one target, 600 s
 #   SECS=300 compat/run-fuzz.sh        # every target, 300 s each
+#   compat/run-fuzz.sh min             # minimize each corpus into fixtures/fuzz/<target>
+#   FUZZ_MEM=8g compat/run-fuzz.sh     # the container's memory limit (default 8g)
+#
+# `min` keeps the fewest inputs that reach the code the whole corpus reaches (libFuzzer's merge,
+# hit counts left out),
+# in fixtures/fuzz/<target>: `cargo test` replays them (crates/http/tests/fuzz_corpus.rs)
+# through the same checks (fuzz/checks.rs).
 #
 # Targets are in fuzz/fuzz_targets. The corpus grows in target/fuzz/corpus/<target> (seeded
 # from fixtures/ on the first run); inputs that crash land in fuzz/artifacts/<target>, to be
@@ -14,8 +21,14 @@ cd "$(dirname "$0")/.."
 ROOT=$PWD
 IMAGE=${FUZZ_IMAGE:-rustlang/rust:nightly}
 ALL="bjdata_decode json_doc stored jdata lenient http collate"
+MODE=run
+if [ "${1:-}" = min ]; then
+    MODE=min
+    shift
+fi
 TARGETS=${1:-$ALL}
 SECS=${2:-${SECS:-60}}
+MEM=${FUZZ_MEM:-8g}
 W=$ROOT/target/fuzz
 mkdir -p "$W/cargo" "$W/corpus" fuzz/artifacts
 
@@ -57,11 +70,20 @@ content-type: application/json
 {"docs":[{"_id":"x","_attachments":{"t.txt":{"content_type":"text/plain","data":"aGVsbG8="}}}]}' 4
 fi
 
-docker run --rm -v "$ROOT:/src" -w /src/fuzz -e CARGO_HOME=/src/target/fuzz/cargo \
+docker run --rm --memory "$MEM" --memory-swap "$MEM" -v "$ROOT:/src" -w /src/fuzz -e CARGO_HOME=/src/target/fuzz/cargo \
     -e CARGO_TARGET_DIR=/src/target/fuzz/build -u "$(id -u):$(id -g)" "$IMAGE" sh -euc '
         [ -x "$CARGO_HOME/bin/cargo-fuzz" ] || cargo install --locked cargo-fuzz
         export PATH="$CARGO_HOME/bin:$PATH"
         for t in '"$TARGETS"'; do
+            if [ '"$MODE"' = min ]; then
+                echo "== $t: minimizing"
+                rm -rf "/src/target/fuzz/min/$t" && mkdir -p "/src/target/fuzz/min/$t" "/src/fixtures/fuzz"
+                cargo fuzz run "$t" -- -merge=1 -use_counters=0 -rss_limit_mb=2048 -timeout=20 -max_len=65536 \
+                    "/src/target/fuzz/min/$t" "/src/target/fuzz/corpus/$t" 2>&1 | grep -E "^error|MERGE-OUTER: [0-9]+ new files" || true
+                rm -rf "/src/fixtures/fuzz/$t" && cp -r "/src/target/fuzz/min/$t" "/src/fixtures/fuzz/$t"
+                echo "   $(ls "/src/fixtures/fuzz/$t" | wc -l) inputs kept"
+                continue
+            fi
             echo "== $t ('"$SECS"' s)"
             mkdir -p "artifacts/$t"
             dict=""

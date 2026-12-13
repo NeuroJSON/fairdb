@@ -1,0 +1,1 @@
+{"_id":"vol","subject":"sub-01","meta":{"units":"mm","voxel":{"_ArrayType_":"double","_ArraySize_":[6],"_ArrayData_":[1,1,1.5]}},"vol":{"_ArrayType_":"double","_ArraySize_":[35,32,32],"_ArrayShuffle_":8,"__ArrayData_e_":[1,32768],"_ArrayZipType_":"zstd","_ArrayChunks_":[16,16,16],"_ArrayZipData_":["/UvLWKQAf787UPxE3QRpVmjrPM/vV5wBDPErrw="]}}
