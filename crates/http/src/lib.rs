@@ -20,6 +20,7 @@ mod db_updates;
 mod files;
 mod find;
 mod hooks;
+mod inifile;
 pub mod lenient;
 mod levels;
 mod mango_text;
@@ -54,7 +55,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Router;
 
 pub use couch::{Config, Couch, DbHandle};
-pub use lenient::LenientListener;
+pub use lenient::{LenientIo, LenientListener};
 pub use util::ApiError;
 use util::{split_path, Req};
 

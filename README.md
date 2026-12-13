@@ -319,14 +319,15 @@ cargo build --release
 It then serves `http://127.0.0.1:5984/`. The options:
 
 ```text
-loungedb [--config FILE.ini]... [--data DIR] [--bind ADDR] [--admin NAME:PASSWORD]... [--log]
+loungedb [--config FILE.ini]... [--data DIR] [--bind ADDR] [--admin NAME:PASSWORD]... [--log] [--admin-party]
 ```
 
 | option | default | what |
 |---|---|---|
 | `--data DIR` | `./data` | where the databases are kept |
 | `--bind ADDR` | `127.0.0.1:5984` | address and port to listen on |
-| `--admin NAME:PASSWORD` | none | a server admin (repeat for more; also `LOUNGEDB_ADMINS=a:pw,b:pw`). Without any, every request is an admin's (an "admin party", as in early CouchDB) |
+| `--admin NAME:PASSWORD` | none | a server admin (repeat for more; also `LOUNGEDB_ADMINS=a:pw,b:pw`, or `[admins]` in an ini file). Without any, every request is an admin's (an "admin party", as in early CouchDB): the server allows that only on a loopback address such as the default |
+| `--admin-party` | off | run without an admin on any address (everyone who can reach the server is an admin) |
 | `--config FILE.ini` | none | CouchDB-style ini files, read in order (see [Configuration](#configuration)) |
 | `--log` | off | log every request |
 
@@ -1252,12 +1253,17 @@ Totals are kept forever. `[loungedb] usage_stats = false` turns counting off. Co
 
 LoungeDB reads CouchDB's ini files (`--config default.ini --config local.ini`, later files
 winning), and its settings can be read and changed at runtime through
-`/_node/_local/_config`, as CouchDB's. The sections it understands include:
+`/_node/_local/_config`, as CouchDB's. Changes made there are saved in `<data dir>/local.ini`
+(readable by its owner only, as it holds admins' password hashes), which is read at startup
+after the `--config` files; `X-Couch-Persist: false` keeps a change for the running server
+only. A first admin can thus be made through Fauxton's setup or
+`PUT /_node/_local/_config/admins/NAME` on a server started without one. The sections it
+understands include:
 
 | section | settings |
 |---|---|
 | `[admins]` | server admins (plain or `-pbkdf2-` hashed passwords) |
-| `[chttpd]` | `bind_address`, `port`, `max_http_request_size`, `require_valid_user`, `docroot`, `authentication_handlers` |
+| `[chttpd]` | `bind_address`, `port`, `max_http_request_size`, `require_valid_user`, `docroot`, `authentication_handlers`, `header_timeout` (seconds a client has to send a request's headers, and a connection may stay idle; 60) |
 | `[couchdb]` | `max_document_size`, `default_security`, `users_db_security_editable`, `node_name` |
 | `[chttpd_auth]` | `authentication_db`, `iterations`, `pbkdf2_prf`, `secret`, `timeout`, `public_fields`, `upgrade_hash_on_auth` |
 | `[jwt_keys]`, `[jwt_auth]` | JWT keys and required claims |

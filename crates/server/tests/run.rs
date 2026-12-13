@@ -145,3 +145,93 @@ fn deep_revision_trees() {
     let _ = child.wait();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn start(dir: &std::path::Path, extra: &[&str]) -> (std::process::Child, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_loungedb"))
+        .args(["--data", dir.to_str().unwrap(), "--bind", "127.0.0.1:0"])
+        .args(extra)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut err = BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    err.read_line(&mut line).unwrap();
+    let addr = line
+        .split("http://")
+        .nth(1)
+        .and_then(|r| r.split_whitespace().next())
+        .unwrap_or_else(|| panic!("no address in {line:?}"))
+        .to_string();
+    (child, addr)
+}
+
+/// No admin: only on this machine's addresses, unless `--admin-party` asks for it.
+#[test]
+fn admin_party_only_on_loopback() {
+    let dir = std::env::temp_dir().join(format!("lounge-party-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let out = Command::new(env!("CARGO_BIN_EXE_loungedb"))
+        .args(["--data", dir.to_str().unwrap(), "--bind", "0.0.0.0:0"])
+        .env_remove("LOUNGEDB_ADMINS")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--admin-party"));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_loungedb"))
+        .args(["--data", dir.to_str().unwrap(), "--bind", "0.0.0.0:0", "--admin-party"])
+        .env_remove("LOUNGEDB_ADMINS")
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stderr.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert!(line.contains("admin party"), "{line}");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `/_node/_local/_config` changes are saved in `<data dir>/local.ini` and read at the next
+/// start: an admin made through it (as Fauxton's setup makes one) still is one.
+#[test]
+fn config_changes_survive_a_restart() {
+    let dir = std::env::temp_dir().join(format!("lounge-conf-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (mut child, addr) = start(&dir, &["--admin", "adm:pw"]);
+    let r = send(&addr, "PUT", "/_node/_local/_config/admins/neo", "\"secret\"");
+    assert!(r.contains("200 OK"), "{r}");
+    let r = send(&addr, "PUT", "/_node/_local/_config/uuids/algorithm", "\"random\"");
+    assert!(r.contains("200 OK"), "{r}");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let ini = std::fs::read_to_string(dir.join("local.ini")).unwrap();
+    assert!(ini.contains("[admins]\nneo = -pbkdf2"), "{ini}");
+    // the new admin, without the command line's
+    let (mut child, addr) = start(&dir, &[]);
+    let mut s = TcpStream::connect(&addr).unwrap();
+    // neo:secret
+    write!(
+        s,
+        "GET /_node/_local/_config/uuids/algorithm HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
+         Authorization: Basic bmVvOnNlY3JldA==\r\n\r\n"
+    )
+    .unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).unwrap();
+    assert!(out.contains("200 OK") && out.contains("\"random\""), "{out}");
+    // anonymous requests are no admin's any more
+    assert!(get_anonymous(&addr, "/_all_dbs").contains("401"));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn get_anonymous(addr: &str, path: &str) -> String {
+    let mut s = TcpStream::connect(addr).unwrap();
+    write!(s, "GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).unwrap();
+    out
+}

@@ -239,6 +239,22 @@ pub fn node(couch: &Couch, rest: &[&str], req: &Req) -> ApiResult {
     }
 }
 
+/// Saves a change to the configuration file, unless the request says not to
+/// (`X-Couch-Persist: false`, as CouchDB's).
+fn persist(couch: &Couch, req: Option<&Req>, sec: &str, key: &str, value: Option<&str>) -> Result<(), ApiError> {
+    let Some(path) = &couch.config.config_file else {
+        return Ok(());
+    };
+    if req
+        .and_then(|r| r.header("x-couch-persist"))
+        .is_some_and(|v| v.trim() == "false")
+    {
+        return Ok(());
+    }
+    crate::inifile::save(path, sec, key, value)
+        .map_err(|e| ApiError::new(500, "config_error", format!("cannot save {}: {e}", path.display())))
+}
+
 fn config(couch: &Couch, path: &[&str], req: &Req) -> ApiResult {
     match (req.method.clone(), path) {
         (Method::POST, ["_reload"]) => Ok(json(200, &obj(vec![("ok", JValue::Bool(true))]))),
@@ -274,6 +290,7 @@ fn config(couch: &Couch, path: &[&str], req: &Req) -> ApiResult {
             } else {
                 v.trim().into()
             };
+            persist(couch, Some(req), sec, key, Some(&v))?;
             let old = with_ini(couch, |ini| {
                 ini.entry(sec.to_string())
                     .or_default()
@@ -284,6 +301,9 @@ fn config(couch: &Couch, path: &[&str], req: &Req) -> ApiResult {
         }
         (Method::DELETE, [sec, key]) => {
             let old = with_ini(couch, |ini| ini.get_mut(*sec).and_then(|m| m.remove(*key)));
+            if old.is_some() {
+                persist(couch, Some(req), sec, key, None)?;
+            }
             invalidate(couch);
             match old {
                 Some(v) => Ok(json(200, &s(v))),
@@ -337,6 +357,10 @@ pub fn cluster_setup(couch: &Couch, req: &Req) -> ApiResult {
             let set_admin = || {
                 if let (Some(u), Some(p)) = (get("username"), get("password")) {
                     let hashed = lounge_auth::password::hash_admin(p, couch.iterations());
+                    // (a failure to save leaves the admin for this run only)
+                    if let Err(e) = persist(couch, None, "admins", u, Some(&hashed)) {
+                        eprintln!("loungedb: {}", e.reason);
+                    }
                     with_ini(couch, |ini| {
                         ini.entry("admins".into()).or_default().insert(u.into(), hashed);
                     });

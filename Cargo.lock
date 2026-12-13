@@ -1422,6 +1422,7 @@ name = "loungedb"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "hyper-util",
  "lounge-http",
  "mimalloc",
  "serde_json",

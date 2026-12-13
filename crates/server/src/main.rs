@@ -2,17 +2,20 @@
 //!
 //! ```text
 //! loungedb [--config FILE.ini]... [--data DIR] [--bind ADDR] [--admin NAME:PASSWORD]... [--log]
+//!          [--admin-party]
 //! ```
 //!
 //! Defaults: `--data ./data`, `--bind 127.0.0.1:5984`. Admins also come from
 //! `LOUNGEDB_ADMINS` (`name:password,name:password`). Without any admin, the server runs as
-//! an "admin party": every request is an admin's.
+//! an "admin party" (every request is an admin's), which it does only on a loopback address
+//! unless `--admin-party` is given.
 //!
 //! Config files are CouchDB-style ini, read in order (later ones win, options after them
-//! win over them). Understood: `[admins]`, `[chttpd] bind_address port
-//! max_http_request_size require_valid_user`, `[couchdb] database_dir max_document_size
-//! node_name`,
-//! `[chttpd_auth] iterations public_fields`, `[log] level` (`info` or `debug` logs requests).
+//! win over them), then `<data dir>/local.ini`, where `/_node/_local/_config` saves its
+//! changes. Read at startup: `[admins]`, `[chttpd] bind_address port max_http_request_size
+//! require_valid_user header_timeout`, `[couchdb] database_dir max_document_size node_name
+//! default_security`, `[chttpd_auth] iterations public_fields`, `[log] level` (`info` or
+//! `debug` logs requests); every other setting is read by the server as it runs.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -25,7 +28,7 @@ use lounge_http::{router, Config, Couch};
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 const USAGE: &str =
-    "usage: loungedb [--config FILE.ini]... [--data DIR] [--bind ADDR] [--admin NAME:PASSWORD]... [--log]";
+    "usage: loungedb [--config FILE.ini]... [--data DIR] [--bind ADDR] [--admin NAME:PASSWORD]... [--log] [--admin-party]";
 
 /// `[section]` and `key = value` lines; `;` and `#` start comments.
 fn parse_ini(text: &str) -> Result<Vec<(String, String, String)>, String> {
@@ -97,17 +100,19 @@ fn parse_admin(s: &str) -> Result<(String, String), String> {
     }
 }
 
-/// The settings from the command line (and `LOUNGEDB_ADMINS`).
+/// The settings from the command line (and `LOUNGEDB_ADMINS`), then `<data dir>/local.ini`
+/// (what `/_node/_local/_config` saved); and whether `--admin-party` was given.
 fn parse_args(
     mut args: impl Iterator<Item = String>,
     env_admins: Option<String>,
-) -> Result<(Config, SocketAddr), String> {
+) -> Result<(Config, SocketAddr, bool), String> {
     let mut config = Config {
         data_dir: Some(PathBuf::from("data")),
         ..Config::default()
     };
     let mut bind: Option<SocketAddr> = None;
     let (mut host, mut port) = ("127.0.0.1".to_string(), 5984u16);
+    let mut admin_party = false;
     if let Some(list) = env_admins {
         for a in list.split(',').filter(|a| !a.is_empty()) {
             config.admins.push(parse_admin(a)?);
@@ -127,11 +132,27 @@ fn parse_args(
             "--bind" => bind = Some(value()?.parse().map_err(|e| format!("bad --bind: {e}"))?),
             "--admin" => config.admins.push(parse_admin(&value()?)?),
             "--log" => config.log_requests = true,
+            "--admin-party" => admin_party = true,
             "-h" | "--help" => return Err(USAGE.into()),
             "-V" | "--version" => return Err(format!("loungedb {}", env!("CARGO_PKG_VERSION"))),
             _ => return Err(format!("unknown argument {a}\n{USAGE}")),
         }
     }
+    // the settings saved at runtime, read last (as CouchDB's local.ini), but for where the data
+    // is, and the command line's --log
+    let local = config.data_dir.clone().unwrap_or_default().join("local.ini");
+    if let Ok(text) = std::fs::read_to_string(&local) {
+        let entries: Vec<_> = parse_ini(&text)
+            .map_err(|e| format!("{}: {e}", local.display()))?
+            .into_iter()
+            .filter(|(s, k, _)| !(s == "couchdb" && k == "database_dir"))
+            .collect();
+        let log = config.log_requests;
+        apply_ini(&mut config, &mut host, &mut port, &entries).map_err(|e| format!("{}: {e}", local.display()))?;
+        config.log_requests |= log;
+        config.ini.extend(entries);
+    }
+    config.config_file = Some(local);
     let bind = match bind {
         Some(b) => b,
         None => format!("{host}:{port}")
@@ -141,7 +162,7 @@ fn parse_args(
     };
     config.port = bind.port();
     config.bind_address = bind.ip().to_string();
-    Ok((config, bind))
+    Ok((config, bind, admin_party))
 }
 
 /// The stack of the runtime's threads (requests run on them): revision trees and nested
@@ -159,13 +180,24 @@ fn main() {
 }
 
 async fn serve() {
-    let (config, bind) = match parse_args(std::env::args().skip(1), std::env::var("LOUNGEDB_ADMINS").ok()) {
+    let (config, bind, admin_party) = match parse_args(std::env::args().skip(1), std::env::var("LOUNGEDB_ADMINS").ok())
+    {
         Ok(x) => x,
         Err(msg) => {
             eprintln!("{msg}");
             std::process::exit(2);
         }
     };
+    // without an admin every request is an admin's: only for this machine, unless asked for
+    // (CouchDB 3 does not start without one at all)
+    if config.admins.is_empty() && !bind.ip().is_loopback() && !admin_party {
+        eprintln!(
+            "loungedb: no server admin, and {bind} is reachable from other machines: give one \
+             (--admin NAME:PASSWORD, LOUNGEDB_ADMINS, or [admins] in an ini file), or \
+             --admin-party to let everyone in as an admin"
+        );
+        std::process::exit(2);
+    }
     let listener = match tokio::net::TcpListener::bind(bind).await {
         Ok(l) => l,
         Err(e) => {
@@ -174,6 +206,16 @@ async fn serve() {
         }
     };
     let party = config.admins.is_empty();
+    let header_timeout = std::time::Duration::from_secs(
+        config
+            .ini
+            .iter()
+            .rev()
+            .find(|(s, k, _)| s == "chttpd" && k == "header_timeout")
+            .and_then(|(_, _, v)| v.trim().parse::<u64>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(HEADER_TIMEOUT),
+    );
     let dir = config.data_dir.clone().unwrap_or_default();
     let couch = match Couch::new(config) {
         Ok(c) => c,
@@ -205,19 +247,65 @@ async fn serve() {
     let shutdown = async {
         let _ = tokio::signal::ctrl_c().await;
     };
-    // no Nagle delay: small request/response pairs (_revs_diff, _bulk_get) would wait ~40ms
-    let listener = axum::serve::ListenerExt::tap_io(listener, |tcp| {
+    run(listener, router(couch), header_timeout, shutdown).await;
+}
+
+/// How long a client has to send a request's headers, and how long a connection may wait idle
+/// for its next request (`[chttpd] header_timeout`, seconds): a slow or silent client does not
+/// keep a connection open for ever.
+const HEADER_TIMEOUT: u64 = 60;
+
+/// Serves the connections until `shutdown`, then lets the requests under way finish (for at
+/// most a minute).
+async fn run(
+    listener: tokio::net::TcpListener,
+    app: axum::Router,
+    header_timeout: std::time::Duration,
+    shutdown: impl std::future::Future<Output = ()>,
+) {
+    use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+    let mut builder = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
+    builder
+        .http1()
+        .timer(TokioTimer::new())
+        .header_read_timeout(header_timeout);
+    builder.http2().timer(TokioTimer::new());
+    let builder = std::sync::Arc::new(builder);
+    let graceful = hyper_util::server::graceful::GracefulShutdown::new();
+    tokio::pin!(shutdown);
+    loop {
+        let tcp = tokio::select! {
+            r = listener.accept() => match r {
+                Ok((tcp, _)) => tcp,
+                // out of file descriptors and the like: a pause, then on
+                Err(_) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    continue;
+                }
+            },
+            () = &mut shutdown => break,
+        };
+        // no Nagle delay: small request/response pairs (_revs_diff, _bulk_get) would wait ~40ms
         let _ = tcp.set_nodelay(true);
-    });
-    // raw `"` in request targets, as mochiweb takes them
-    let listener = lounge_http::LenientListener(listener);
-    if let Err(e) = axum::serve(listener, router(couch))
-        .with_graceful_shutdown(shutdown)
-        .await
-    {
-        eprintln!("loungedb: {e}");
-        std::process::exit(1);
+        let (builder, watcher, app) = (builder.clone(), graceful.watcher(), app.clone());
+        tokio::spawn(async move {
+            // a connection that sends nothing (hyper's timer starts at the first byte)
+            let mut first = [0u8; 1];
+            if !matches!(
+                tokio::time::timeout(header_timeout, tcp.peek(&mut first)).await,
+                Ok(Ok(1..))
+            ) {
+                return;
+            }
+            // raw `"` in request targets, as mochiweb takes them
+            let io = TokioIo::new(lounge_http::LenientIo::new(tcp));
+            let service = hyper_util::service::TowerToHyperService::new(app);
+            let conn = builder.serve_connection_with_upgrades(io, service);
+            let _ = watcher.watch(conn).await;
+        });
     }
+    drop(listener);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(60), graceful.shutdown()).await;
 }
 
 #[cfg(test)]
@@ -253,12 +341,12 @@ mod tests {
 
     #[test]
     fn command_line() {
-        let (c, b) = parse_args(args(&[]), None).unwrap();
+        let (c, b, _) = parse_args(args(&[]), None).unwrap();
         assert_eq!(
             (c.data_dir, b),
             (Some(PathBuf::from("data")), "127.0.0.1:5984".parse().unwrap())
         );
-        let (c, b) = parse_args(
+        let (c, b, _) = parse_args(
             args(&["--data", "/d", "--bind", "0.0.0.0:1", "--admin", "a:b", "--log"]),
             Some("x:y,,z:w".into()),
         )
@@ -273,7 +361,7 @@ mod tests {
             "[chttpd]\nbind_address = ::1\nport = 7000\nauthentication_handlers = jwt, default\n",
         )
         .unwrap();
-        let (c, b) = parse_args(args(&["--config", dir.to_str().unwrap()]), None).unwrap();
+        let (c, b, _) = parse_args(args(&["--config", dir.to_str().unwrap()]), None).unwrap();
         assert_eq!(b, "[::1]:7000".parse().unwrap());
         // every setting is kept for the runtime configuration
         assert!(c

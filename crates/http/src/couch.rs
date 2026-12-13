@@ -42,6 +42,9 @@ pub struct Config {
     /// Every `(section, key, value)` the ini files gave, in order: the runtime configuration
     /// starts from them (the fields above win where they say otherwise).
     pub ini: Vec<(String, String, String)>,
+    /// Where `/_node/_local/_config` changes are saved (`<data dir>/local.ini`); `None` keeps
+    /// them in memory only.
+    pub config_file: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -60,6 +63,7 @@ impl Default for Config {
             port: 5984,
             bind_address: "127.0.0.1".into(),
             ini: Vec::new(),
+            config_file: None,
         }
     }
 }
