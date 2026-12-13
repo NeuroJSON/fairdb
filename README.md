@@ -1646,8 +1646,8 @@ text index must agree.
 The fault tests (`crates/db/tests/faults.rs`, `crates/views/tests/faults.rs`) make the disk
 fail on purpose (`lounge_storage::faults`: writes, syncs, resizes and reads of chosen files,
 as a full disk does): the request under way gets an error, nothing panics, acknowledged writes
-stay, and once the disk works again the database and its indexes open their files again and
-go on by themselves, without a restart.
+stay, and once the disk works again the database, its indexes and the usage counts open
+their files again and go on by themselves, without a restart.
 
 The `compat` scripts run in Docker; the Elixir suite comes from a checkout of CouchDB's source
 (`COUCHDB_SRC`); see [compat/README.md](compat/README.md).

@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 use std::ops::Bound;
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard, Weak};
 use std::time::Duration;
 
 use lounge_storage::{Reader, Store, Table};
@@ -64,7 +64,7 @@ pub fn today() -> u32 {
 
 pub struct Usage {
     /// The file (in memory when the server is); opened on first use.
-    store: OnceLock<Option<Store>>,
+    store: OnceLock<Option<RwLock<Store>>>,
     dir: Option<std::path::PathBuf>,
     /// Counts not yet in the file: (day, key) -> how many.
     pending: [Mutex<HashMap<(u32, Vec<u8>), u64>>; SHARDS],
@@ -107,16 +107,36 @@ impl Usage {
         u
     }
 
-    fn store(&self) -> Option<&Store> {
-        self.store
-            .get_or_init(|| match &self.dir {
-                None => Store::in_memory().ok(),
-                Some(d) => {
-                    std::fs::create_dir_all(d).ok()?;
-                    Store::open(d.join("usage.redb")).ok()
-                }
+    /// The file, opened on first use, and again after an I/O error (a full disk) left it
+    /// refusing transactions.
+    fn store(&self) -> Option<RwLockReadGuard<'_, Store>> {
+        let lock = self
+            .store
+            .get_or_init(|| {
+                let s = match &self.dir {
+                    None => Store::in_memory().ok(),
+                    Some(d) => {
+                        std::fs::create_dir_all(d).ok()?;
+                        Store::open(d.join("usage.redb")).ok()
+                    }
+                };
+                s.map(RwLock::new)
             })
-            .as_ref()
+            .as_ref()?;
+        let g = lock.read().unwrap_or_else(|e| e.into_inner());
+        if !g.is_broken() {
+            return Some(g);
+        }
+        drop(g);
+        if let Some(d) = &self.dir {
+            let mut w = lock.write().unwrap_or_else(|e| e.into_inner());
+            if w.is_broken() {
+                if let Err(e) = w.reopen(&d.join("usage.redb")) {
+                    eprintln!("usage counts: cannot open the file again after an I/O error: {e}");
+                }
+            }
+        }
+        Some(lock.read().unwrap_or_else(|e| e.into_inner()))
     }
 
     pub fn enabled(&self) -> bool {
@@ -750,5 +770,31 @@ mod tests {
         u.forget("db");
         assert!(u.totals(b"db\0").is_empty());
         assert_eq!(u.totals(b"db2\0D"), vec![(b"doc_reads".to_vec(), 5)]);
+    }
+
+    #[test]
+    fn recovers_from_a_full_disk() {
+        use lounge_storage::faults::{self, Op};
+        let dir = std::env::temp_dir().join(format!("lounge-usage-faults-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let u = Usage::new(Some(&dir));
+        u.add("db", Scope::Db, "doc_reads", 2);
+        u.flush().unwrap();
+        u.store().unwrap().sync().unwrap();
+        let file = dir.join(".loungedb").join("usage.redb");
+        faults::fail(file.to_str().unwrap(), &[Op::Write, Op::Sync, Op::SetLen], 0, u64::MAX);
+        u.add("db", Scope::Db, "doc_reads", 1);
+        // counts are written without a sync: the error comes with the next one
+        let _ = u.flush();
+        assert!(u.store().unwrap().sync().is_err(), "a sync on a full disk");
+        assert!(u.store.get().unwrap().as_ref().unwrap().read().unwrap().is_broken());
+        faults::clear();
+        // the counts lost with the failed flush are not worth keeping; later ones are counted
+        u.add("db", Scope::Db, "doc_reads", 4);
+        u.flush().unwrap();
+        assert_eq!(u.totals(b"db\0D"), vec![(b"doc_reads".to_vec(), 6)]);
+        assert!(!u.store().unwrap().is_broken());
+        drop(u);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

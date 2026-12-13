@@ -43,7 +43,8 @@ replication protocol, and stores documents as BJData.
   `/_node/_local/_config` changes are saved in `<data dir>/local.ini`; SIGTERM stops the
   server cleanly.
 - A database whose disk fails (full, a failed sync) answers errors meanwhile and opens its
-  files again by itself once it works, without a restart.
+  files again by itself once it works, without a restart; so do its indexes and the usage
+  counts.
 - Tested beyond the suites: fuzzing (corpus replayed by `cargo test`), a crash test that
   kills the server under writes and checks every acknowledged write afterwards (at length
   every night), and fault tests that make the disk fail.
