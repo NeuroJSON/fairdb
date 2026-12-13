@@ -940,3 +940,84 @@ async fn search_parameters_refused_and_info() {
     assert_eq!(s, 200, "{v}");
     assert!(v["rows"][0]["doc"].is_object(), "{v}");
 }
+
+/// Making text indexes: malformed definitions refused, the same one again "exists",
+/// another added to the same design document, a non-query design document refused; sorts
+/// and skips through a text index.
+#[tokio::test]
+async fn text_index_definitions() {
+    let app = setup("/db").await;
+    for (def, why) in [
+        (json!({"type": "text", "index": 3}), "not an object"),
+        (json!({"type": "text"}), "missing index"),
+        (
+            json!({"type": "text", "index": {"default_analyzer": 3}}),
+            "default_analyzer",
+        ),
+        (json!({"type": "text", "index": {"default_field": 3}}), "default_field"),
+        (json!({"type": "text", "index": {"fields": 3}}), "fields"),
+        (
+            json!({"type": "text", "index": {"fields": [{"name": "x", "type": "date"}]}}),
+            "a field type",
+        ),
+        (
+            json!({"type": "text", "index": {"index_array_lengths": "yes"}}),
+            "index_array_lengths",
+        ),
+        (json!({"type": "text", "index": {"selector": 3}}), "selector"),
+    ] {
+        let (s, v) = call(&app, "POST", "/db/_index", Some(def.clone())).await;
+        assert_eq!(s, 400, "{why}: {def}: {v}");
+    }
+    let def = json!({"type": "text", "ddoc": "t", "name": "a",
+                     "index": {"fields": [{"name": "name", "type": "string"}], "default_field": false, "default_analyzer": "keyword"}});
+    let (s, v) = call(&app, "POST", "/db/_index", Some(def.clone())).await;
+    assert_eq!((s, v["result"].as_str()), (200, Some("created")), "{v}");
+    let (s, v) = call(&app, "POST", "/db/_index", Some(def)).await;
+    assert_eq!((s, v["result"].as_str()), (200, Some("exists")), "{v}");
+    // another index in the same design document
+    let (s, v) = call(
+        &app,
+        "POST",
+        "/db/_index",
+        Some(json!({"type": "text", "ddoc": "t", "name": "b", "index": {"fields": [{"name": "subjects", "type": "number"}],
+                    "default_field": {"enabled": true, "analyzer": "english"}}})),
+    )
+    .await;
+    assert_eq!((s, v["result"].as_str()), (200, Some("created")), "{v}");
+    let (_, d) = call(&app, "GET", "/db/_design/t", None).await;
+    assert_eq!(d["indexes"].as_object().unwrap().len(), 2, "{d}");
+    // a design document that is not a query one
+    let (s, v) = call(
+        &app,
+        "POST",
+        "/db/_index",
+        Some(json!({"type": "text", "ddoc": "s", "index": {}})),
+    )
+    .await;
+    assert_eq!(s, 400, "{v}");
+    // sorted on a number, with a skip; a sort the index cannot do
+    let (s, v) = call(
+        &app,
+        "POST",
+        "/db/_find",
+        Some(
+            json!({"selector": {"subjects": {"$gt": 0}}, "sort": [{"subjects:number": "asc"}], "skip": 1, "limit": 2,
+                    "use_index": ["t", "b"], "fields": ["_id", "subjects"]}),
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(
+        v["docs"],
+        json!([{"_id": "ds001", "subjects": 16}, {"_id": "ds004", "subjects": 16}])
+    );
+    let (s, v) = call(
+        &app,
+        "POST",
+        "/db/_find",
+        Some(json!({"selector": {"subjects": {"$gt": 0}}, "sort": [{"nonesuch:number": "asc"}], "use_index": ["t", "b"]})),
+    )
+    .await;
+    assert!(s == 400 || s == 200, "{v}");
+}

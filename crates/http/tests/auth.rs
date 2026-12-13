@@ -455,3 +455,84 @@ async fn access_levels() {
         .unwrap()
         .starts_with("text/html"));
 }
+
+/// A password hashed with other settings is hashed again with the current ones after a
+/// successful login (unless turned off); a user document in conflict does not authenticate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hashes_upgraded_and_conflicts_refused() {
+    let t = T::new();
+    t.call("PUT", "/_users", None, &admin()).await;
+    t.call(
+        "PUT",
+        "/_users/org.couchdb.user:ann",
+        Some(signup("ann", "apw")),
+        &Who::Anon,
+    )
+    .await;
+    let (_, d) = t.call("GET", "/_users/org.couchdb.user:ann", None, &admin()).await;
+    let before = d["iterations"].as_u64().unwrap();
+    // more iterations now: the next login hashes the password again
+    let (s, _) = t
+        .call(
+            "PUT",
+            "/_node/_local/_config/chttpd_auth/iterations",
+            Some(json!((before + 3).to_string())),
+            &admin(),
+        )
+        .await;
+    assert_eq!(s, 200);
+    assert_eq!(t.call("GET", "/_session", None, &user("ann", "apw")).await.0, 200);
+    let t0 = std::time::Instant::now();
+    loop {
+        let (_, d) = t.call("GET", "/_users/org.couchdb.user:ann", None, &admin()).await;
+        if d["iterations"].as_u64() == Some(before + 3) {
+            break;
+        }
+        assert!(t0.elapsed() < std::time::Duration::from_secs(10), "{d}");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    // the password still works, and no upgrade comes when it is turned off
+    assert_eq!(t.call("GET", "/_session", None, &user("ann", "apw")).await.0, 200);
+    t.call(
+        "PUT",
+        "/_node/_local/_config/chttpd_auth/upgrade_hash_on_auth",
+        Some(json!("false")),
+        &admin(),
+    )
+    .await;
+    t.call(
+        "PUT",
+        "/_node/_local/_config/chttpd_auth/iterations",
+        Some(json!((before + 5).to_string())),
+        &admin(),
+    )
+    .await;
+    assert_eq!(t.call("GET", "/_session", None, &user("ann", "apw")).await.0, 200);
+    tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+    let (_, d) = t.call("GET", "/_users/org.couchdb.user:ann", None, &admin()).await;
+    assert_eq!(d["iterations"].as_u64(), Some(before + 3));
+    // a conflicting revision of bob's document: bob cannot log in until it is resolved
+    t.call(
+        "PUT",
+        "/_users/org.couchdb.user:bob",
+        Some(signup("bob", "bpw")),
+        &Who::Anon,
+    )
+    .await;
+    assert_eq!(t.call("GET", "/_session", None, &user("bob", "bpw")).await.0, 200);
+    let (_, b) = t.call("GET", "/_users/org.couchdb.user:bob", None, &admin()).await;
+    let mut other = b.clone();
+    other["_rev"] = json!("1-0000000000000000000000000000000a");
+    other["nick"] = json!("other");
+    let (s, v) = t
+        .call(
+            "POST",
+            "/_users/_bulk_docs",
+            Some(json!({"docs": [other], "new_edits": false})),
+            &admin(),
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    let (s, v) = t.call("GET", "/_session", None, &user("bob", "bpw")).await;
+    assert_eq!(s, 401, "{v}");
+}
