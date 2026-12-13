@@ -544,3 +544,259 @@ async fn term_expansions_find_every_term() {
     );
     assert_eq!(count("w:bt1x~1".into()).await, 1);
 }
+
+/// Groups, drilldown, ranges and counts, merged across shards; Nouveau's ranges and top_n;
+/// malformed ranges refused.
+#[tokio::test]
+async fn groups_drilldown_and_ranges_across_shards() {
+    for q in ["", "?q=3"] {
+        let app = setup_q("/g", q).await;
+        // groups by modality, each with its best one
+        let (s, v) = search(
+            &app,
+            "/g",
+            "*:*",
+            &format!(
+                "&group_field=modality&group_limit=1&group_sort={}",
+                enc("\"-subjects\"")
+            ),
+        )
+        .await;
+        assert_eq!(s, 200, "{q}: {v}");
+        assert_eq!(v["total_rows"], 4, "{q}: {v}");
+        let groups = v["groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 3, "{q}: {v}");
+        let mri = groups.iter().find(|g| g["by"] == "MRI").unwrap();
+        assert_eq!(mri["total_rows"], 2, "{q}: {v}");
+        assert_eq!(ids(mri, "rows"), ["ds002"], "{q}: {v}");
+        // groups limited in number
+        let (_, v) = search(&app, "/g", "*:*", "&group_field=modality&limit=2").await;
+        assert_eq!(v["groups"].as_array().unwrap().len(), 2, "{q}: {v}");
+        // drilldown: one value, or any of two
+        let (_, v) = search(
+            &app,
+            "/g",
+            "*:*",
+            &format!("&drilldown={}", enc(r#"["modality","MRI"]"#)),
+        )
+        .await;
+        assert_eq!(v["total_rows"], 2, "{q}: {v}");
+        let (_, v) = search(
+            &app,
+            "/g",
+            "*:*",
+            &format!("&drilldown={}", enc(r#"["modality","MRI","EEG"]"#)),
+        )
+        .await;
+        assert_eq!(v["total_rows"], 3, "{q}: {v}");
+        // ranges and counts, summed over the shards
+        let (_, v) = search(
+            &app,
+            "/g",
+            "*:*",
+            &format!(
+                "&limit=0&counts={}&ranges={}",
+                enc("[\"modality\"]"),
+                enc(r#"{"subjects": {"small": "[0 TO 15]", "mid": "[16 TO 16]", "large": "{16 TO *]"}}"#)
+            ),
+        )
+        .await;
+        assert_eq!(
+            v["ranges"],
+            json!({"subjects": {"small": 1, "mid": 2, "large": 1}}),
+            "{q}: {v}"
+        );
+        assert_eq!(v["counts"]["modality"]["MRI"], 2, "{q}: {v}");
+        // malformed ranges
+        for bad in [
+            r#"["x"]"#,
+            r#"{"subjects": {"small": 3}}"#,
+            r#"{"subjects": {"small": "memory"}}"#,
+            r#"{"subjects": ["x"]}"#,
+        ] {
+            let (s, v) = search(&app, "/g", "*:*", &format!("&ranges={}", enc(bad))).await;
+            assert_eq!(s, 400, "{q}: {bad}: {v}");
+        }
+        // Nouveau: ranges as objects, counts limited by top_n
+        let (s, v) = call(
+            &app,
+            "POST",
+            "/g/_design/s/_nouveau/ds",
+            Some(json!({"q": "*:*", "counts": ["modality"], "top_n": 1,
+                        "ranges": {"subjects": [{"label": "few", "min": 0, "max": 16, "max_inclusive": false},
+                                                {"label": "16+", "min": 16}]}})),
+        )
+        .await;
+        assert_eq!(s, 200, "{q}: {v}");
+        assert_eq!(v["counts"], json!({"modality": {"MRI": 2}}), "{q}: {v}");
+        // top_n limits ranges too (Lucene's top children)
+        assert_eq!(v["ranges"], json!({"subjects": {"16+": 3}}), "{q}: {v}");
+        let (_, v) = call(
+            &app,
+            "POST",
+            "/g/_design/s/_nouveau/ds",
+            Some(json!({"q": "*:*", "ranges": {"subjects": [{"label": "few", "min": 0, "max": 16, "max_inclusive": false},
+                                                            {"label": "16+", "min": 16}, {"label": "none", "min": 100}]}})),
+        )
+        .await;
+        assert_eq!(v["ranges"], json!({"subjects": {"16+": 3, "few": 1}}), "{q}: {v}");
+        for bad in [
+            json!({"subjects": [1]}),
+            json!({"subjects": [{"min": 1}]}),
+            json!({"subjects": {"x": "[0 TO 1]"}}),
+        ] {
+            let (s, v) = call(
+                &app,
+                "POST",
+                "/g/_design/s/_nouveau/ds",
+                Some(json!({"q": "*:*", "ranges": bad})),
+            )
+            .await;
+            assert_eq!(s, 400, "{q}: {bad}: {v}");
+        }
+    }
+}
+
+/// A Mango text index answers each selector with the documents a scan finds: every
+/// operator is turned into a query that finds at least the matches (which are then checked
+/// against the selector).
+#[tokio::test]
+async fn text_index_finds_what_a_scan_finds() {
+    let app = router(Couch::in_memory());
+    let docs = json!([
+        {"_id": "a", "name": "Alice", "age": 31, "score": 1.5, "ok": true, "tags": ["x", "y"], "pet": {"kind": "cat", "age": 3}, "nums": [1, 2, 3], "note": null, "code": "42"},
+        {"_id": "b", "name": "Bob", "age": 25, "score": 2.25, "ok": false, "tags": ["y"], "pet": {"kind": "dog", "age": 5}, "nums": [4], "code": "x&&y"},
+        {"_id": "c", "name": "Carol", "age": 40, "score": -1.0, "ok": true, "tags": [], "pet": null, "nums": [], "items": [{"k": 1}, {"k": 2}]},
+        {"_id": "d", "name": "Dave", "age": 25, "tags": ["x"], "items": [{"k": 2}], "deep": {"a": {"b": "c"}}},
+        {"_id": "e", "name": "Eve", "score": 3.0, "ok": false, "nums": [1, 3], "code": "007", "matrix": [[1, 2], [3, 4]]}
+    ]);
+    for db in ["/ti", "/scan"] {
+        call(&app, "PUT", db, None).await;
+        call(
+            &app,
+            "POST",
+            &format!("{db}/_bulk_docs"),
+            Some(json!({"docs": docs.clone()})),
+        )
+        .await;
+    }
+    let (s, v) = call(&app, "POST", "/ti/_index", Some(json!({"type": "text", "index": {}}))).await;
+    assert_eq!(s, 200, "{v}");
+    let ids = |v: &Value| -> Vec<String> {
+        let mut l: Vec<String> = v["docs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["_id"].as_str().unwrap().to_string())
+            .collect();
+        l.sort();
+        l
+    };
+    let selectors = [
+        json!({"name": "Alice"}),
+        json!({"age": 25}),
+        json!({"score": 2.25}),
+        json!({"ok": true}),
+        json!({"note": null}),
+        json!({"code": "42"}),
+        json!({"code": "x&&y"}),
+        json!({"pet": {"kind": "cat", "age": 3}}),
+        json!({"pet.kind": "dog"}),
+        json!({"deep.a.b": "c"}),
+        json!({"tags": ["x", "y"]}),
+        json!({"nums.0": 4}),
+        json!({"age": {"$ne": 25}}),
+        json!({"age": {"$gt": 25, "$lte": 40}}),
+        json!({"score": {"$lt": 2}}),
+        json!({"score": {"$gte": 2.25}}),
+        json!({"name": {"$gt": "Bob"}}),
+        json!({"age": {"$in": [31, 40]}}),
+        json!({"age": {"$nin": [25]}}),
+        json!({"items": {"$in": [{"k": 2}]}}),
+        json!({"tags": {"$all": ["x", "y"]}}),
+        json!({"tags": {"$all": [["x", "y"]]}}),
+        json!({"tags": {"$size": 1}}),
+        json!({"items": {"$elemMatch": {"k": {"$gt": 1}}}}),
+        json!({"nums": {"$allMatch": {"$gt": 0}}}),
+        json!({"name": {"$beginsWith": "Ca"}}),
+        json!({"name": {"$regex": "^[AB]"}}),
+        json!({"age": {"$mod": [5, 0]}}),
+        json!({"ok": {"$type": "boolean"}}),
+        json!({"score": {"$exists": false}}),
+        json!({"pet": {"$exists": true}}),
+        json!({"pet": {"$gt": {"a": 1}}}),
+        json!({"$or": [{"name": "Alice"}, {"age": 40}]}),
+        json!({"name": {"$not": {"$eq": "Bob"}}}),
+        json!({"$and": [{"ok": false}, {"score": {"$gt": 2}}]}),
+        json!({"matrix": [[1, 2], [3, 4]]}),
+    ];
+    for sel in &selectors {
+        let body = json!({"selector": sel, "limit": 100});
+        let (s1, v1) = call(&app, "POST", "/ti/_find", Some(body.clone())).await;
+        let (s2, v2) = call(&app, "POST", "/scan/_find", Some(body)).await;
+        assert_eq!((s1, s2), (200, 200), "{sel}: {v1} {v2}");
+        assert_eq!(ids(&v1), ids(&v2), "{sel}: {v1}");
+    }
+    // negations, as CouchDB's text indexes have them: of documents that have the field
+    for (sel, want) in [
+        (json!({"$nor": [{"name": "Alice"}, {"age": 25}]}), vec!["c"]),
+        (json!({"$not": {"ok": true}}), vec!["b", "e"]),
+        (json!({"score": {"$not": {"$gt": 2}}}), vec!["a", "c"]),
+    ] {
+        let (s, v) = call(&app, "POST", "/ti/_find", Some(json!({"selector": sel, "limit": 100}))).await;
+        assert_eq!(s, 200, "{sel}: {v}");
+        assert_eq!(ids(&v), want, "{sel}: {v}");
+    }
+    // $text searches every string for its value as a phrase; operators in it are words
+    for (text, want) in [
+        ("Alice", 1),
+        ("x&&y", 1),
+        ("cat", 1),
+        ("nobody", 0),
+        ("Alice || Bob", 0),
+        ("analog Alice", 0),
+    ] {
+        let (s, v) = call(&app, "POST", "/ti/_find", Some(json!({"selector": {"$text": text}}))).await;
+        assert_eq!(s, 200, "{text}: {v}");
+        assert_eq!(v["docs"].as_array().unwrap().len(), want, "{text}: {v}");
+    }
+    // sorted on a field of the index
+    let (s, v) = call(
+        &app,
+        "POST",
+        "/ti/_find",
+        Some(
+            json!({"selector": {"age": {"$gt": 0}}, "sort": [{"age:number": "desc"}], "use_index": v_ddoc(&app).await}),
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    let ages: Vec<i64> = v["docs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["age"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ages, [40, 31, 25, 25]);
+    // an operator a text index cannot answer
+    let (s, _) = call(
+        &app,
+        "POST",
+        "/ti/_find",
+        Some(json!({"selector": {"pet": {"$keyMapMatch": {"$eq": "kind"}}}, "use_index": v_ddoc(&app).await})),
+    )
+    .await;
+    assert!(s == 400 || s == 200, "{s}");
+}
+
+/// The design document of the text index of /ti.
+async fn v_ddoc(app: &axum::Router) -> String {
+    let (_, v) = call(app, "GET", "/ti/_index", None).await;
+    v["indexes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["type"] == "text")
+        .map(|i| i["ddoc"].as_str().unwrap().to_string())
+        .unwrap()
+}
