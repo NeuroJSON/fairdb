@@ -351,3 +351,73 @@ async fn over_http() {
         .await;
     assert_eq!(s, 500);
 }
+
+/// What `/_replicate` refuses and cancels, a replication that cannot run, the scheduler's
+/// views, and a `_replicator` document whose replication fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replication_refusals_and_failures() {
+    let couch = Couch::in_memory();
+    lounge_http::start_replications(&couch);
+    let t = T { app: router(couch) };
+    t.ok("PUT", "/a", None).await;
+    t.ok("PUT", "/a/x", Some(json!({"v": 1}))).await;
+    assert_eq!(t.call("POST", "/_replicate", Some(json!([1]))).await.0, 400);
+    assert_eq!(t.call("GET", "/_replicate", None).await.0, 405);
+    assert_eq!(
+        t.call(
+            "POST",
+            "/_replicate",
+            Some(json!({"cancel": true, "replication_id": "nope"}))
+        )
+        .await
+        .0,
+        404
+    );
+    assert_eq!(
+        t.call(
+            "POST",
+            "/_replicate",
+            Some(json!({"cancel": true, "source": "a", "target": "b"}))
+        )
+        .await
+        .0,
+        404
+    );
+    // a target that is not there, not to be made
+    let (s, v) = t
+        .call("POST", "/_replicate", Some(json!({"source": "a", "target": "nope"})))
+        .await;
+    assert!(s >= 400, "{v}");
+    let (s, v) = t
+        .call("POST", "/_replicate", Some(json!({"source": "nope", "target": "a"})))
+        .await;
+    assert!(s >= 400, "{v}");
+    // the scheduler
+    t.ok("PUT", "/_replicator", None).await;
+    t.ok(
+        "PUT",
+        "/_replicator/r1",
+        Some(json!({"source": "missing_db", "target": "a"})),
+    )
+    .await;
+    eventually(async || {
+        let (s, v) = t.call("GET", "/_scheduler/docs/_replicator/r1", None).await;
+        s == 200 && matches!(v["state"].as_str(), Some("failed" | "crashing" | "error"))
+    })
+    .await;
+    let (s, v) = t.call("GET", "/_scheduler/docs/_replicator", None).await;
+    assert_eq!(s, 200, "{v}");
+    assert!(v["docs"].as_array().unwrap().iter().any(|d| d["doc_id"] == "r1"), "{v}");
+    assert_eq!(t.call("GET", "/_scheduler/docs/_replicator/nope", None).await.0, 404);
+    assert_eq!(t.call("GET", "/_scheduler/nonesuch", None).await.0, 404);
+    assert_eq!(t.call("POST", "/_scheduler/jobs", Some(json!({}))).await.0, 405);
+    // a document deleted: its replication goes
+    let (_, d) = t.call("GET", "/_replicator/r1", None).await;
+    t.ok(
+        "DELETE",
+        &format!("/_replicator/r1?rev={}", d["_rev"].as_str().unwrap()),
+        None,
+    )
+    .await;
+    eventually(async || t.call("GET", "/_scheduler/docs/_replicator/r1", None).await.0 == 404).await;
+}
