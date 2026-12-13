@@ -536,45 +536,56 @@ fn wildcard_pattern(raw: &str) -> String {
 
 /// Whether a term matches a wildcard pattern (`*` any run, `?` one character, `\` escapes).
 pub fn wildcard_match(pattern: &str, text: &str) -> bool {
-    #[derive(Clone, Copy, PartialEq)]
-    enum P {
-        Lit(char),
-        One,
-        Any,
-    }
-    let mut ps = Vec::new();
-    let mut it = pattern.chars();
-    while let Some(c) = it.next() {
-        ps.push(match c {
-            '\\' => P::Lit(it.next().unwrap_or('\\')),
-            '*' => P::Any,
-            '?' => P::One,
-            c => P::Lit(c),
-        });
-    }
-    let t: Vec<char> = text.chars().collect();
-    // greedy matching with backtracking to the last star
-    let (mut pi, mut ti) = (0, 0);
-    let mut star: Option<(usize, usize)> = None;
-    while ti < t.len() {
-        if pi < ps.len() && (ps[pi] == P::One || ps[pi] == P::Lit(t[ti])) {
-            pi += 1;
-            ti += 1;
-        } else if pi < ps.len() && ps[pi] == P::Any {
-            star = Some((pi, ti));
-            pi += 1;
-        } else if let Some((sp, st)) = star {
-            pi = sp + 1;
-            ti = st + 1;
-            star = Some((sp, st + 1));
-        } else {
-            return false;
+    Wildcard::new(pattern).matches(text)
+}
+
+/// A wildcard pattern made once: `*` any run of characters, `?` one, `\` quotes the next.
+pub struct Wildcard {
+    re: regex::Regex,
+    prefix: String,
+}
+
+impl Wildcard {
+    pub fn new(pattern: &str) -> Wildcard {
+        let mut re = String::from("^(?s:");
+        let mut prefix = String::new();
+        let mut literal = true;
+        let mut it = pattern.chars();
+        let mut lit = |c: char, re: &mut String, literal: bool| {
+            re.push_str(&regex::escape(c.encode_utf8(&mut [0; 4])));
+            if literal {
+                prefix.push(c);
+            }
+        };
+        while let Some(c) = it.next() {
+            match c {
+                '\\' => lit(it.next().unwrap_or('\\'), &mut re, literal),
+                '*' => {
+                    re.push_str(".*");
+                    literal = false;
+                }
+                '?' => {
+                    re.push('.');
+                    literal = false;
+                }
+                c => lit(c, &mut re, literal),
+            }
+        }
+        re.push_str(")$");
+        Wildcard {
+            re: regex::Regex::new(&re).expect("an escaped pattern"),
+            prefix,
         }
     }
-    while pi < ps.len() && ps[pi] == P::Any {
-        pi += 1;
+
+    pub fn matches(&self, text: &str) -> bool {
+        self.re.is_match(text)
     }
-    pi == ps.len()
+
+    /// The text every match starts with (before the first `*` or `?`).
+    pub fn prefix(&self) -> &str {
+        &self.prefix
+    }
 }
 
 /// Levenshtein distance by characters, stopping past `max`.
@@ -701,6 +712,12 @@ mod tests {
         assert!(wildcard_match("te?t*", "test123"));
         assert!(!wildcard_match("te?t", "tet"));
         assert!(wildcard_match("a\\*b", "a*b"));
+        assert!(!wildcard_match("a\\*b", "axb"));
+        assert!(wildcard_match("*t1w*", "sub-01_t1w.nii.gz"));
+        assert!(wildcard_match("*.nii.gz", "a.nii.gz"));
+        assert!(!wildcard_match("*.nii.gz", "a.niixgz"));
+        assert!(wildcard_match("é?*", "éte\n"));
+        assert_eq!(Wildcard::new("sub\\*0?*x").prefix(), "sub*0");
         assert!(edits_within("roam", "foam", 1));
         assert!(!edits_within("roam", "fame", 1));
     }

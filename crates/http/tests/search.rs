@@ -458,3 +458,89 @@ async fn best_kept_with_ties_across_pages() {
     .await;
     assert_eq!(ids(&v, "rows"), ["d2999", "d2998", "d2997"]);
 }
+
+/// Prefixes, wildcards, ranges, regular expressions and fuzzy terms read the terms they can
+/// match (from a prefix, or a whole field in slices on threads): every term is found,
+/// whatever it starts with, across segments, as a plain filter of all the terms finds it.
+#[tokio::test]
+async fn term_expansions_find_every_term() {
+    let app = router(Couch::in_memory());
+    call(&app, "PUT", "/t", None).await;
+    call(
+        &app,
+        "PUT",
+        "/t/_design/s",
+        Some(json!({"indexes": {"ds": {
+            "analyzer": {"name": "perfield", "default": "keyword"},
+            "index": "function(d) { index('w', d.w); }"}}})),
+    )
+    .await;
+    // words starting before digits, with digits, at every letter, past 'v', and beyond ASCII
+    let mut words: Vec<String> = Vec::new();
+    for first in [
+        "!", "-", "0", "1", "5", "9", "a", "b", "f", "k", "q", "u", "v", "w", "x", "z", "~", "é", "ж", "語",
+    ] {
+        for rest in ["", "t1w", "xt1wx", "_t1w.nii.gz", "bold"] {
+            words.push(format!("{first}{rest}"));
+        }
+    }
+    for (b, chunk) in words.chunks(30).enumerate() {
+        let docs: Vec<Value> = chunk
+            .iter()
+            .enumerate()
+            .map(|(i, w)| json!({"_id": format!("d{b}_{i}"), "w": w}))
+            .collect();
+        call(&app, "POST", "/t/_bulk_docs", Some(json!({"docs": docs}))).await;
+        // a search between batches: several segments
+        search(&app, "/t", "w:a", "&limit=1").await;
+    }
+    let count = |q: String| {
+        let app = app.clone();
+        async move {
+            let (s, v) = search(&app, "/t", &q, "&limit=0").await;
+            assert_eq!(s, 200, "{q}: {v}");
+            v["total_rows"].as_u64().unwrap() as usize
+        }
+    };
+    let wild = |p: &str, w: &str| {
+        let re = regex::Regex::new(&format!(
+            "^{}$",
+            regex::escape(p).replace("\\*", ".*").replace("\\?", ".")
+        ))
+        .unwrap();
+        re.is_match(w)
+    };
+    for p in [
+        "*t1w*", "*", "*.nii.gz", "?t1w", "z*", "é*", "*bold", "语*", "語*", "1?1w*", "*w",
+    ] {
+        let want = words.iter().filter(|w| wild(p, w)).count();
+        assert!(want > 0 || p == "语*", "{p}");
+        assert_eq!(count(format!("w:{p}")).await, want, "{p}");
+    }
+    for p in ["v", "w", "x", "ж", "0"] {
+        let want = words.iter().filter(|w| w.starts_with(p)).count();
+        assert_eq!(count(format!("w:{p}*")).await, want, "{p}*");
+    }
+    for (q, lo, hi, li, hi_inc) in [
+        ("[b TO k]", "b", "k", true, true),
+        ("{b TO k}", "b", "k", false, false),
+        ("[v TO *]", "v", "\u{10FFFF}", true, true),
+        ("{* TO c]", "", "c", true, true),
+        ("{a TO az}", "a", "az", false, false),
+    ] {
+        let want = words
+            .iter()
+            .filter(|w| {
+                let w = w.as_str();
+                (if li { w >= lo } else { w > lo }) && (if hi_inc { w <= hi } else { w < hi })
+            })
+            .count();
+        assert_eq!(count(format!("w:{q}")).await, want, "{q}");
+    }
+    let re = regex::Regex::new("^[a-c]t1w$").unwrap();
+    assert_eq!(
+        count("w:/[a-c]t1w/".into()).await,
+        words.iter().filter(|w| re.is_match(w)).count()
+    );
+    assert_eq!(count("w:bt1x~1".into()).await, 1);
+}

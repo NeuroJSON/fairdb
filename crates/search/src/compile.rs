@@ -19,7 +19,7 @@ use tantivy::{Searcher, Term};
 
 use crate::analyzer::Flavor;
 use crate::engine::{enc, Engine, Kind, Meta};
-use crate::query::{edits_within, wildcard_match, Node, Occur};
+use crate::query::{edits_within, Node, Occur, Wildcard};
 use crate::Error;
 
 /// The field a query term without one goes to.
@@ -131,15 +131,15 @@ impl Ctx<'_> {
                     return Ok(Some(self.exists(f)));
                 }
                 let p = self.fold(f, text);
-                Some(self.expand(f, &|t| t.starts_with(p.as_str())))
+                Some(self.expand_where(f, &p, &p, &|_| false, &|_| true))
             }
             Node::Wildcard { field, pattern } => {
                 let f = name(field);
                 if pattern == "*" {
                     return Ok(Some(self.exists(f)));
                 }
-                let p = self.fold(f, pattern);
-                Some(self.expand(f, &|t| wildcard_match(&p, t)))
+                let w = Wildcard::new(&self.fold(f, pattern));
+                Some(self.expand_where(f, w.prefix(), w.prefix(), &|_| false, &|t| w.matches(t)))
             }
             Node::Regex { field, pattern } => {
                 let f = name(field);
@@ -262,34 +262,100 @@ impl Ctx<'_> {
     }
 
     /// The terms of a field that pass a test, any of them.
-    fn expand(&self, field: &str, keep: &dyn Fn(&str) -> bool) -> Box<dyn Query> {
+    fn expand(&self, field: &str, keep: &(dyn Fn(&str) -> bool + Sync)) -> Box<dyn Query> {
+        self.expand_where(field, "", "", &|_| false, keep)
+    }
+
+    /// The terms of a field from `from` on that start with `within`, up to the first one
+    /// `past` stops at, that pass `keep`: any of them. The term dictionary is read from
+    /// where they start; a scan of the whole field is split over threads.
+    fn expand_where(
+        &self,
+        field: &str,
+        from: &str,
+        within: &str,
+        past: &(dyn Fn(&str) -> bool + Sync),
+        keep: &(dyn Fn(&str) -> bool + Sync),
+    ) -> Box<dyn Query> {
         let f = match self.kind(field) {
             None | Some(Kind::Num) => return boxed(EmptyQuery),
             Some(Kind::Str) => self.e.f.s,
             Some(Kind::Text) => self.e.text_field(field),
         };
-        let prefix = str_term(f, field, "");
-        let prefix = prefix.serialized_value_bytes().to_vec();
-        let mut terms: Vec<Term> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for seg in self.searcher.segment_readers() {
-            let Ok(ii) = seg.inverted_index(f) else { continue };
-            let Ok(mut s) = ii.terms().range().ge(&prefix).into_stream() else {
-                continue;
+        let base = str_term(f, field, "").serialized_value_bytes().to_vec();
+        let key = |t: &str| [base.as_slice(), t.as_bytes()].concat();
+        let need = key(within);
+        // slices of the dictionary: [start, end) (no end: to the end of what is needed)
+        let slices: Vec<(Vec<u8>, Option<Vec<u8>>)> = if from.is_empty() && within.is_empty() {
+            let cuts: Vec<Vec<u8>> = std::iter::once(base.clone())
+                .chain(SLICE_CUTS.iter().map(|c| key(c)))
+                .collect();
+            cuts.iter()
+                .enumerate()
+                .map(|(i, c)| (c.clone(), cuts.get(i + 1).cloned()))
+                .collect()
+        } else {
+            vec![(key(if from > within { from } else { within }), None)]
+        };
+        let scan = |ii: &tantivy::InvertedIndexReader, (a, b): &(Vec<u8>, Option<Vec<u8>>)| -> Vec<String> {
+            let mut r = ii.terms().range().ge(a);
+            if let Some(b) = b {
+                r = r.lt(b);
+            }
+            let Ok(mut s) = r.into_stream() else {
+                return Vec::new();
             };
+            let mut out = Vec::new();
             while s.advance() {
                 let k = s.key();
-                if !k.starts_with(&prefix) {
+                if !k.starts_with(&need) {
                     break;
                 }
-                let Ok(text) = std::str::from_utf8(&k[prefix.len()..]) else {
+                let Ok(text) = std::str::from_utf8(&k[base.len()..]) else {
                     continue;
                 };
-                if keep(text) && seen.insert(text.to_string()) {
-                    terms.push(str_term(f, field, text));
+                if past(text) {
+                    break;
+                }
+                if keep(text) {
+                    out.push(text.to_string());
                 }
             }
+            out
+        };
+        let mut found: Vec<String> = Vec::new();
+        for seg in self.searcher.segment_readers() {
+            let Ok(ii) = seg.inverted_index(f) else { continue };
+            if slices.len() == 1 {
+                found.extend(scan(&ii, &slices[0]));
+                continue;
+            }
+            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8);
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let parts: Vec<Vec<String>> = std::thread::scope(|sc| {
+                let hs: Vec<_> = (0..threads.min(slices.len()))
+                    .map(|_| {
+                        sc.spawn(|| {
+                            let mut mine = Vec::new();
+                            loop {
+                                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                let Some(sl) = slices.get(i) else { break };
+                                mine.extend(scan(&ii, sl));
+                            }
+                            mine
+                        })
+                    })
+                    .collect();
+                hs.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+            });
+            found.extend(parts.into_iter().flatten());
         }
+        let mut seen = std::collections::HashSet::new();
+        let terms: Vec<Term> = found
+            .into_iter()
+            .filter(|t| seen.insert(t.clone()))
+            .map(|t| str_term(f, field, &t))
+            .collect();
         if terms.is_empty() {
             return boxed(EmptyQuery);
         }
@@ -324,25 +390,29 @@ impl Ctx<'_> {
         // a range of terms
         let lo = lo.map(|s| self.fold(field, s));
         let hi = hi.map(|s| self.fold(field, s));
-        Ok(self.expand(field, &|t| {
-            let above = match &lo {
-                None => true,
-                Some(l) if li => t >= l.as_str(),
-                Some(l) => t > l.as_str(),
-            };
-            let below = match &hi {
-                None => true,
-                Some(h) if hi_inc => t <= h.as_str(),
-                Some(h) => t < h.as_str(),
-            };
-            above && below
-        }))
+        // from the low end, until past the high one
+        let past = |t: &str| match &hi {
+            None => false,
+            Some(h) if hi_inc => t > h.as_str(),
+            Some(h) => t >= h.as_str(),
+        };
+        let keep = |t: &str| match &lo {
+            Some(l) if !li => t > l.as_str(),
+            _ => true,
+        };
+        Ok(self.expand_where(field, lo.as_deref().unwrap_or(""), "", &past, &keep))
     }
 }
 
 fn name(f: &Option<String>) -> &str {
     f.as_deref().unwrap_or(DEFAULT_FIELD)
 }
+
+/// Where a scan of a whole field's terms is cut, for threads to read the pieces: text terms
+/// are mostly lowercase letters and digits.
+const SLICE_CUTS: [&str; 19] = [
+    "0", "2", "4", "6", "8", "a", "b", "c", "d", "e", "g", "i", "l", "m", "o", "r", "s", "t", "v",
+];
 
 #[cfg(test)]
 mod tests {

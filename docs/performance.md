@@ -526,6 +526,7 @@ changes below:
 | `$search` of the view then `$limit 1` | 37 ms | 7 ms |
 | `$search` of the view then `$group` over all 399,559 rows | 2,050 ms | 980 ms; 510 ms reading only `key` |
 | `$search` of the view then `$count` | 690 ms | 1.4 ms |
+| view `_search` `T1w*` (prefix) / `*T1w*` (leading wildcard) | 103 / 178 ms | 0.8 / 53 ms |
 | `_jpath` of a member, 16 clients | | 16,000-18,500 /s |
 | `_search`, 25 hits, 16 clients | | 12,000-15,600 /s |
 | view `_find` of one dataset's `.nii.gz` links (whole-key range + `key.1`) | 104-120 ms | 0.7-0.9 ms |
@@ -550,6 +551,13 @@ changes below:
   the fields they read (as they do for documents), so only those members are parsed; the
   others are passed over unparsed. `$search` followed by `$count` (and no documents hidden
   by readers) is answered from the search's count, without reading any hit.
+- **Term expansion**: prefixes, wildcards, ranges, regular expressions and fuzzy terms
+  read every term of the field and tested each (a wildcard parsing its pattern and copying
+  the term for every test). The dictionary is now read from where matches can start: the
+  prefix, a wildcard's text before its first `*` or `?`, a range's low end (and stops past
+  its high end). A wildcard is compiled once (to a regular expression). A scan that must
+  read the whole field (a leading `*`, a regular expression, a fuzzy term) is cut into 20
+  slices read on up to 8 threads.
 - **View `_find` ranges**: a range on the whole key (`[ds]` up to `[ds, {}]`) and equality on
   an item (`key.1`) were planned apart, and the whole-key range won: every link of the
   dataset was read. Keys between two arrays start with the items both begin with, so those
