@@ -525,7 +525,10 @@ Without `key_names` (in the view, or in the request), select on `key.0`, `key.1`
 selector on `doc.*` reads each row's document, as `include_docs` would.
 
 - Equality on the leading key items and a range on the next one become the key range that
-  is scanned. Every other condition, including `$or`, `$regex`, `$elemMatch` and conditions on
+  is scanned. A range on the whole key (`"key": {"$gte": ["ds1"], "$lt": ["ds1", {}]}`) fixes
+  the items both its ends begin with, so equality on the next ones (`"key.1": ".nii.gz"`)
+  narrows it to `["ds1", ".nii.gz"]` up to `["ds1", ".nii.gz", {}]`.
+  Every other condition, including `$or`, `$regex`, `$elemMatch` and conditions on
   the value or the document, is checked row by row as the view is read. The answer gives the
   `range` used, and a `warning` when it had to read the whole view.
 - `limit` (default 25) and `skip` count matching rows. A full page carries a `bookmark`;

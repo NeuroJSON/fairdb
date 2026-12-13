@@ -140,8 +140,12 @@ for name, method, path, body, accept in single:
     print(f"  {name:<44} {med * 1000:9.1f} ms  {size / 1e3:10.1f} kB{flag}")
     emit(kind="single", name=name, ms=med * 1000, bytes=size, status=st)
 
+# the digests that have a dataset description (design documents and a few others do not)
+st, b = req(c, "POST", f"{D}/_find", {"selector": {"dataset_description\\.json": {"$exists": True}}, "fields": ["_id"], "limit": 100000})
+described = [d["_id"] for d in json.loads(b)["docs"]] if st == 200 else [i for _, i in sizes]
+
 concurrent = [
-    ("_jpath dataset_description", "GET", lambda i: f"{D}/{sizes[i % len(sizes)][1]}/_jpath/{DESC}", None),
+    ("_jpath dataset_description", "GET", lambda i: f"{D}/{q(described[i % len(described)])}/_jpath/{DESC}", None),
     ("GET middling-size digests", "GET", lambda i: f"{D}/{sizes[len(sizes) // 2 + i % 50][1]}", None),
     ("_find license, index, 25", "POST", lambda i: f"{D}/_find", {"selector": {"dataset_description\\.json.License": "CC0"}, "fields": ["_id"], "limit": 25}),
     ("_search, 25", "GET", lambda i: f"{D}/_design/njb/_search/ds?q={['memory', 'reward', 'visual', 'motor'][i % 4]}&limit=25", None),

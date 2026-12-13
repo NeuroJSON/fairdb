@@ -527,6 +527,7 @@ changes below:
 | `$search` of the view then `$group` over all 399,559 rows | 2,050 ms | 980 ms |
 | `_jpath` of a member, 16 clients | | 16,000-18,500 /s |
 | `_search`, 25 hits, 16 clients | | 12,000-15,600 /s |
+| view `_find` of one dataset's `.nii.gz` links (whole-key range + `key.1`) | 104-120 ms | 0.7-0.9 ms |
 
 - **Covering json indexes**: whether an index holds every field asked for was decided on
   field names with their dots joined (`dataset_description.json.License`), while the index
@@ -543,6 +544,11 @@ changes below:
   in one snapshot each; matches are counted in id order, so pages, bookmarks and early
   stopping are as before. A large body is read from the value log by the thread that
   matches it (`Deferred` values), not by the scanning thread.
+- **View `_find` ranges**: a range on the whole key (`[ds]` up to `[ds, {}]`) and equality on
+  an item (`key.1`) were planned apart, and the whole-key range won: every link of the
+  dataset was read. Keys between two arrays start with the items both begin with, so those
+  items are known, and equality on the items after them gives the per-item range
+  (`[ds, ".nii.gz"]` up to `[ds, ".nii.gz", {}]`), used when it fixes more items.
 - **Search counts**: a search that keeps no hits (`limit=0`, `$searchMeta`) counted and
   faceted each match, then also built its id and sort key; it now stops at the counts. Ids
   of kept hits are collected as their ordinals in the segment and named once, in one pass

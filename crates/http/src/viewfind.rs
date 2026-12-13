@@ -84,9 +84,33 @@ pub fn plan(sel: &Selector, names: &[String]) -> Plan {
         }
     }
     if let Some(w) = whole {
+        // keys between two arrays start with the items both begin with (arrays compare item
+        // by item, in either collation): with equality on the items after those, the
+        // per-item range is narrower, and holds every match
+        let common = match (&w.start, &w.end) {
+            (Some(JValue::Array(a)), Some(JValue::Array(b))) => a
+                .iter()
+                .zip(b)
+                .take_while(|(x, y)| x == y)
+                .map(|(x, _)| x.clone())
+                .collect(),
+            _ => Vec::new(),
+        };
+        let n = common.len();
+        if n > 0 {
+            let items = items_plan(&conj, names, common);
+            if items.fixed > n {
+                return items;
+            }
+        }
         return w;
     }
-    let mut prefix: Vec<JValue> = Vec::new();
+    items_plan(&conj, names, Vec::new())
+}
+
+/// The range of the key's items: equality on the items after `prefix` (known equal), then a
+/// range on the next one.
+fn items_plan(conj: &[(&[String], &Cond)], names: &[String], mut prefix: Vec<JValue>) -> Plan {
     loop {
         let i = prefix.len();
         let eq = conj.iter().find_map(|(p, c)| match c {
@@ -100,7 +124,7 @@ pub fn plan(sel: &Selector, names: &[String]) -> Plan {
     }
     let i = prefix.len();
     let (mut lo, mut hi) = (None, None);
-    for (p, c) in &conj {
+    for (p, c) in conj {
         if column(p, names) != Some(i) {
             continue;
         }
@@ -480,6 +504,31 @@ mod tests {
         }
         let p = plan(&sel(r#"{"key": {"$gte": "m"}}"#), &[]);
         assert_eq!((p.start, p.end), (Some(j(r#""m""#)), None));
+        // a whole-key range of one prefix, and equality on the item after it
+        let p = plan(
+            &sel(r#"{"key": {"$gte": ["ds1"], "$lt": ["ds1", {}]}, "key.1": ".nii.gz"}"#),
+            &[],
+        );
+        assert_eq!(
+            (p.start, p.end),
+            (Some(j(r#"["ds1", ".nii.gz"]"#)), Some(j(r#"["ds1", ".nii.gz", {}]"#)))
+        );
+        let p = plan(
+            &sel(r#"{"key": {"$gte": [30, "F", 1], "$lte": [30, "F", 9]}, "visits": 4, "value": 2}"#),
+            &names,
+        );
+        assert_eq!(
+            (p.start, p.end),
+            (Some(j(r#"[30, "F", 4]"#)), Some(j(r#"[30, "F", 4, {}]"#)))
+        );
+        // no equality past the shared items: the whole-key range stays
+        let p = plan(
+            &sel(r#"{"key": {"$gte": ["a", 1], "$lt": ["a", 5]}, "key.1": {"$gt": 0}}"#),
+            &[],
+        );
+        assert_eq!((p.start, p.end), (Some(j(r#"["a", 1]"#)), Some(j(r#"["a", 5]"#))));
+        let p = plan(&sel(r#"{"key": {"$gte": ["a"], "$lt": ["b"]}, "key.1": 3}"#), &[]);
+        assert_eq!((p.start, p.end), (Some(j(r#"["a"]"#)), Some(j(r#"["b"]"#))));
         // $or is checked row by row
         assert_eq!(
             plan(&sel(r#"{"$or": [{"age": 1}, {"age": 2}]}"#), &names),
