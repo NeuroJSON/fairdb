@@ -128,6 +128,27 @@ struct Group {
     synced: std::sync::Mutex<u64>,
 }
 
+impl Group {
+    /// Makes commit `me` and every one before it durable, with one disk sync for the callers
+    /// that wait together.
+    fn sync(&self, db: &redb::Database, logs: &Logs, me: u64) -> Result<()> {
+        let mut synced = self.synced.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *synced >= me {
+            // a sync begun after this commit has been made
+            return Ok(());
+        }
+        // with the write transaction held no one appends to the log or commits: every commit
+        // numbered up to here is made, and every value they spilled is in the log
+        let sync = db.begin_write()?;
+        let upto = self.committed.load(std::sync::atomic::Ordering::SeqCst);
+        // the values spilled before the B-tree that points at them
+        logs.sync()?;
+        sync.commit()?;
+        *synced = upto;
+        Ok(())
+    }
+}
+
 /// Tables a read transaction has opened (opening one is a lookup in redb's table tree).
 type Opened = Vec<(&'static str, Option<std::sync::Arc<RoTable>>)>;
 
@@ -206,6 +227,15 @@ impl Store {
             files,
             home: Some((self.idle.clone(), generation)),
         })
+    }
+
+    /// Makes every commit made so far durable (at once when they are). A reader that hands
+    /// on what it read (an index, a changes feed) calls it first: a commit is visible before
+    /// it is durable, and a crash in between takes it back, after which its sequence numbers
+    /// are given to other writes.
+    pub fn sync(&self) -> Result<()> {
+        let upto = self.group.committed.load(std::sync::atomic::Ordering::SeqCst);
+        self.group.sync(&self.db, &self.logs, upto)
     }
 
     /// Starts the write transaction (waits while another one is open).
@@ -839,24 +869,8 @@ impl WriteTxn {
         if !self.durable {
             return Ok(());
         }
-        let mut synced = self
-            .group
-            .synced
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if *synced >= me {
-            // a sync begun after this commit has been made
-            return Ok(());
-        }
-        // with the write transaction held no one appends to the log or commits: every commit
-        // numbered up to here is made, and every value they spilled is in the log
-        let sync = self.db.begin_write()?;
-        let upto = self.group.committed.load(SeqCst);
-        // the values spilled before the B-tree that points at them
-        self.log.get_mut().logs.sync()?;
-        sync.commit()?;
-        *synced = upto;
-        Ok(())
+        let logs = self.log.get_mut().logs.clone();
+        self.group.sync(&self.db, &logs, me)
     }
 
     /// A compaction's last commit: durable, after which the set of log files is that of the

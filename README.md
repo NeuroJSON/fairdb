@@ -1512,7 +1512,13 @@ compat/run-fauxton.sh               # a headless browser through Fauxton's pages
 compat/run-cluster-faults.sh        # a node stopped and started again under writes
 compat/run-h2h.sh                   # the benchmark against CouchDB above
 compat/run-fuzz.sh                  # fuzzing (min: keep the corpus that cargo test replays)
+CRASH_ROUNDS=200 CRASH_DOCS=200 cargo test -p loungedb --test crash  # kill -9 under writes
 ```
+
+The crash test (`crates/server/tests/crash.rs`, 4 rounds in `make test`) kills the server at
+random moments while writers update documents (small and large bodies, attachments,
+deletions), compactions run and indexes build. After each restart, every acknowledged write
+must be there, and `_all_docs`, `_changes`, a view, a Mango index and a text index must agree.
 
 The `compat` scripts run in Docker; the Elixir suite comes from a checkout of CouchDB's source
 (`COUCHDB_SRC`); see [compat/README.md](compat/README.md).

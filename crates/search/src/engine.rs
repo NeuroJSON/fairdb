@@ -548,7 +548,12 @@ impl Engine {
         }
         let mut held = self.update.lock().unwrap_or_else(|e| e.into_inner());
         let mut meta = (*self.meta()).clone();
-        if meta.seq >= update_seq && meta.purge_seq >= purge_seq && self.built() {
+        // with the lock, what the index holds was read from the database before this: an
+        // index past its database (restored from a backup, or written before a sync of the
+        // database that a crash then took back) is built again
+        let (update_seq, purge_seq) = db.seqs()?;
+        let ahead = meta.seq > update_seq;
+        if !ahead && meta.seq == update_seq && meta.purge_seq >= purge_seq && self.built() {
             return Ok(self.meta());
         }
         // a large build indexes on several threads (tantivy's), each with its own memory
@@ -574,6 +579,11 @@ impl Engine {
                 r => break r.map_err(io)?,
             }
         };
+        if ahead {
+            writer.delete_all_documents().map_err(io)?;
+            meta.seq = 0;
+            meta.purge_seq = 0;
+        }
         let r = self.update_with(db, &mut writer, &mut meta, purge_seq).and_then(|_| {
             if self.built() {
                 Ok(())

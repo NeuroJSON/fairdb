@@ -467,6 +467,9 @@ impl Database {
         style: ChangesStyle,
         f: &mut dyn FnMut(Change) -> bool,
     ) -> Result<u64, Error> {
+        // only durable changes: what is read here is handed on (to indexes, replication
+        // checkpoints, feeds), and a change a crash takes back has its sequence given again
+        self.store().sync()?;
         let r = self.store().read()?;
         let last = r
             .last(BY_SEQ)?

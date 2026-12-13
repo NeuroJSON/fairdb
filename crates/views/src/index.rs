@@ -562,13 +562,17 @@ impl ViewIndex {
     }
 
     /// Removes a document's rows; returns how many each view lost.
-    fn remove_doc(&self, w: &mut dyn Write, id: &str, counts: &mut [u64]) -> Result<(), Error> {
+    /// Removes a document's rows; `counted` when the count blocks are kept (not during a fresh
+    /// build, which counts its rows at the end).
+    fn remove_doc(&self, w: &mut dyn Write, id: &str, counts: &mut [u64], counted: bool) -> Result<(), Error> {
         let mut ik = self.sig.to_vec();
         ik.extend_from_slice(id.as_bytes());
         if let Some(b) = w.get(IDS, &ik)? {
             for k in decode_keys(&b) {
                 if w.delete(ROWS, &k)? {
-                    block_remove(w, &k)?;
+                    if counted {
+                        block_remove(w, &k)?;
+                    }
                     let v = u16::from_be_bytes([k[16], k[17]]) as usize;
                     if let Some(c) = counts.get_mut(v) {
                         *c = c.saturating_sub(1);
@@ -834,8 +838,11 @@ impl ViewIndex {
         } else {
             format!("{COLLATOR_VERSION}:{raws}{LAYOUT}")
         };
-        if meta.collator != collator || meta.counts.len() != self.views.len() {
-            if meta.collator != collator && !meta.collator.is_empty() {
+        // an index past its database (one restored from a backup, or written before a sync
+        // of the database that a crash then took back) is built again
+        let ahead = meta.seq > db.seqs()?.0;
+        if meta.collator != collator || meta.counts.len() != self.views.len() || ahead {
+            if (meta.collator != collator || ahead) && !meta.collator.is_empty() {
                 self.clear(db)?;
             }
             meta = Meta {
@@ -851,7 +858,7 @@ impl ViewIndex {
             let infos = db.purged_infos(meta.purge_seq)?;
             let mut w = self.file(db)?.write()?;
             for p in &infos {
-                self.remove_doc(&mut w, &p.id, &mut meta.counts)?;
+                self.remove_doc(&mut w, &p.id, &mut meta.counts, true)?;
             }
             meta.purge_seq = purge_seq;
             w.put(META, &self.sig, &meta.encode())?;
@@ -878,6 +885,9 @@ impl ViewIndex {
         // a fresh build from nothing: no document has rows to remove yet (the changes list each
         // document once)
         let fresh = meta.seq == 0;
+        // ...in one reading of them: the build reads them in batches, and a document written
+        // after the build began comes again past this sequence, its earlier rows to remove
+        let fresh_end = if fresh { db.seqs()?.0 } else { 0 };
         // a fresh build counts its rows in blocks at the end, in one pass; until then the
         // index is marked partial, so an interrupted build starts over
         let done_tag = meta.collator.clone();
@@ -947,8 +957,10 @@ impl ViewIndex {
                     })?;
                     let Some(&(last, _, _)) = batch.last() else { break };
                     let mut work: Vec<(String, Option<Prepared>)> = Vec::with_capacity(batch.len());
+                    let mut seqs: Vec<u64> = Vec::with_capacity(batch.len());
                     let mut pending = 0usize;
-                    for (_, id, deleted) in batch {
+                    for (seq, id, deleted) in batch {
+                        seqs.push(seq);
                         let skip = deleted || (id.starts_with("_design/") && !self.include_design);
                         if skip {
                             work.push((id, None));
@@ -976,9 +988,9 @@ impl ViewIndex {
                     let txn = file.write()?;
                     // the index's tables opened once for the batch
                     let mut w = txn.writer();
-                    for (id, emitted) in &work {
-                        if !fresh {
-                            self.remove_doc(&mut w, id, &mut meta.counts)?;
+                    for ((id, emitted), seq) in work.iter().zip(&seqs) {
+                        if !fresh || *seq > fresh_end {
+                            self.remove_doc(&mut w, id, &mut meta.counts, !fresh)?;
                         }
                         if let Some(e) = emitted {
                             self.add_doc(&mut w, id, e, &mut meta.counts, fresh)?;

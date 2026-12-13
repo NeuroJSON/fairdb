@@ -480,3 +480,94 @@ fn signatures_cleanup_and_linked_docs() {
     let info = lounge_views::info(&ix, &db).unwrap();
     assert_eq!(info.get("signature").unwrap().as_str().unwrap().len(), 32);
 }
+
+/// A first build reads the changes in batches: a document indexed in one batch and written
+/// again before the build ends comes again in a later one, and must not keep its first rows
+/// (found by the crash test: a view with two rows for one document).
+#[test]
+fn writes_during_a_first_build() {
+    let db = Database::in_memory("v").unwrap();
+    let mut docs = Vec::new();
+    for i in 0..3000 {
+        docs.push(Doc::from_json(j(json!({"_id": format!("d{i:04}"), "n": 0}))).unwrap());
+    }
+    db.update_docs(docs, UpdateOptions::default()).unwrap();
+    let ix = ddoc(json!({"n": {"map": "function(doc) { emit(doc._id, doc.n); }", "reduce": "_count"}}));
+    let all = ViewQuery {
+        reduce: Some(false),
+        ..Default::default()
+    };
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            // the first documents, again and again while the index builds
+            let mut revs: Vec<Option<String>> = vec![None; 20];
+            for n in 1.. {
+                for (i, rev) in revs.iter_mut().enumerate() {
+                    let id = format!("d{i:04}");
+                    let rev = rev.get_or_insert_with(|| {
+                        let d = db.open_doc(&id, &Default::default()).unwrap();
+                        d.get("_rev").and_then(|r| r.as_str()).unwrap().to_string()
+                    });
+                    *rev = put(&db, json!({"_id": id, "_rev": rev, "n": n}));
+                }
+                if done.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+            }
+        });
+        let _ = rows(&ix, &db, "n", &all);
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    let r = rows(&ix, &db, "n", &all);
+    assert_eq!(r["total_rows"], 3000);
+    let ids = ids(&r);
+    let mut once = ids.clone();
+    once.dedup();
+    assert_eq!(ids, once, "a document with more than one row");
+    let counted = rows(&ix, &db, "n", &ViewQuery::default());
+    assert_eq!(counted["rows"][0]["value"], 3000);
+}
+
+/// An index past its database (here: the database file put back from a copy; also a crash
+/// between an index's commit and the database's sync) is built again, not taken as current.
+#[test]
+fn index_past_its_database() {
+    let dir = std::env::temp_dir().join(format!("lounge-ahead-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a.redb");
+    let ix = ddoc(json!({"all": {"map": "function(doc) { emit(doc._id, null); }"}}));
+    let all = ViewQuery {
+        reduce: Some(false),
+        ..Default::default()
+    };
+    {
+        let db = Database::open("a", &file).unwrap();
+        for i in 0..10 {
+            put(&db, json!({"_id": format!("old{i}")}));
+        }
+    }
+    std::fs::copy(&file, dir.join("copy")).unwrap();
+    {
+        let db = Database::open("a", &file).unwrap();
+        for i in 0..10 {
+            put(&db, json!({"_id": format!("lost{i}")}));
+        }
+        assert_eq!(rows(&ix, &db, "all", &all)["total_rows"], 20);
+        // closed, as the server closes a database
+        lounge_views::files::forget(db.instance(), None, false);
+    }
+    std::fs::rename(dir.join("copy"), &file).unwrap();
+    let db = Database::open("a", &file).unwrap();
+    // sequences 11 to 13 again, for other documents
+    for i in 0..3 {
+        put(&db, json!({"_id": format!("new{i}")}));
+    }
+    let r = rows(&ix, &db, "all", &all);
+    let ids = ids(&r);
+    assert_eq!(ids.len(), 13, "{ids:?}");
+    assert!(ids.iter().all(|id| !id.starts_with("lost")), "{ids:?}");
+    drop(db);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
