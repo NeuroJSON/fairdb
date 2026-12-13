@@ -687,6 +687,38 @@ fn range_specs(v: &JValue, flavor: Flavor) -> Result<Vec<(String, Vec<RangeSpec>
     Ok(out)
 }
 
+/// Reads a JSON object's members named in the list, passing over the others unparsed.
+struct Pick<'a>(&'a [String]);
+
+impl<'de> serde::de::DeserializeSeed<'de> for Pick<'_> {
+    type Value = serde_json::Map<String, serde_json::Value>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_map(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for Pick<'_> {
+    type Value = serde_json::Map<String, serde_json::Value>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("an object")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut m: A) -> Result<Self::Value, A::Error> {
+        let mut out = serde_json::Map::new();
+        while let Some(k) = m.next_key::<String>()? {
+            if self.0.contains(&k) {
+                let v: serde_json::Value = m.next_value()?;
+                out.insert(k, v);
+            } else {
+                m.next_value::<serde::de::IgnoredAny>()?;
+            }
+        }
+        Ok(out)
+    }
+}
+
 /// Searches one index (one shard's).
 pub fn run(e: &Engine, req: &Request) -> Result<Partial, Error> {
     let meta = e.meta();
@@ -755,8 +787,19 @@ pub fn run(e: &Engine, req: &Request) -> Result<Partial, Error> {
             .to_string();
         let mut fields = serde_json::Map::new();
         if let Some(b) = d.get_first(e.f.st).and_then(|v| v.as_bytes()) {
-            if let Ok(serde_json::Value::Object(o)) = serde_json::from_slice(b) {
-                fields = o;
+            match (&req.include_fields, &req.highlight_fields) {
+                // only the fields asked for are parsed; the others are passed over
+                (Some(inc), None) => {
+                    let mut de = serde_json::Deserializer::from_slice(b);
+                    if let Ok(o) = serde::de::DeserializeSeed::deserialize(Pick(inc), &mut de) {
+                        fields = o;
+                    }
+                }
+                _ => {
+                    if let Ok(serde_json::Value::Object(o)) = serde_json::from_slice(b) {
+                        fields = o;
+                    }
+                }
             }
         }
         let highlights = req

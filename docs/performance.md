@@ -524,7 +524,8 @@ changes below:
 | `_aggregate` datasets by license / top authors | 58 / 66 ms | 15 / 24 ms |
 | `$searchMeta` count of 399,559 view rows, or `_search` with `limit=0` | 870 ms | 1.4-6 ms |
 | `$search` of the view then `$limit 1` | 37 ms | 7 ms |
-| `$search` of the view then `$group` over all 399,559 rows | 2,050 ms | 980 ms |
+| `$search` of the view then `$group` over all 399,559 rows | 2,050 ms | 980 ms; 510 ms reading only `key` |
+| `$search` of the view then `$count` | 690 ms | 1.4 ms |
 | `_jpath` of a member, 16 clients | | 16,000-18,500 /s |
 | `_search`, 25 hits, 16 clients | | 12,000-15,600 /s |
 | view `_find` of one dataset's `.nii.gz` links (whole-key range + `key.1`) | 104-120 ms | 0.7-0.9 ms |
@@ -544,6 +545,11 @@ changes below:
   in one snapshot each; matches are counted in id order, so pages, bookmarks and early
   stopping are as before. A large body is read from the value log by the thread that
   matches it (`Deferred` values), not by the scanning thread.
+- **Only what later stages read**: a view's rows found by `$search` came with their whole
+  stored row (`key` and `value`, one JSON object per hit) parsed. The stages after it name
+  the fields they read (as they do for documents), so only those members are parsed; the
+  others are passed over unparsed. `$search` followed by `$count` (and no documents hidden
+  by readers) is answered from the search's count, without reading any hit.
 - **View `_find` ranges**: a range on the whole key (`[ds]` up to `[ds, {}]`) and equality on
   an item (`key.1`) were planned apart, and the whole-key range won: every link of the
   dataset was read. Keys between two arrays start with the items both begin with, so those

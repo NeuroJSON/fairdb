@@ -431,6 +431,41 @@ async fn view_search() {
     )
     .await;
     assert_eq!(d, json!([{"_id": "poldrack", "n": 2}]));
+    // only the key read from the index, or the value too: the same groups
+    let search =
+        json!({"$search": {"view": "v/titles", "text": {"query": "fmri risk rhyme memory", "path": "value.title"}}});
+    let group = json!({"$group": {"_id": {"$arrayElemAt": ["$key", 0]}, "n": {"$sum": 1}, "y": {"$max": {"$arrayElemAt": ["$key", 1]}}}});
+    let sort = json!({"$sort": {"_id": 1}});
+    let keys_only = agg(&app, json!([search, group, sort])).await;
+    let with_value = agg(
+        &app,
+        json!([search, {"$addFields": {"t": "$value.title"}}, group, sort]),
+    )
+    .await;
+    assert_eq!(keys_only, with_value);
+    assert!(!keys_only.as_array().unwrap().is_empty());
+    // a value read by a later stage is there
+    let titles = agg(&app, json!([search, {"$project": {"_id": 0, "t": "$value.title"}}])).await;
+    assert!(
+        titles.as_array().unwrap().iter().all(|d| d["t"].is_string()),
+        "{titles}"
+    );
+    // $search then $count: the search's count, as counting the hits gives
+    let counted = agg(&app, json!([search, {"$count": "n"}])).await;
+    let by_hits = agg(
+        &app,
+        json!([search, {"$group": {"_id": null, "n": {"$sum": 1}}}, {"$project": {"_id": 0}}]),
+    )
+    .await;
+    assert_eq!(counted, by_hits);
+    let none = agg(
+        &app,
+        json!([{"$search": {"view": "v/titles", "text": {"query": "zzzqqq", "path": "value.title"}}}, {"$count": "n"}]),
+    )
+    .await;
+    assert_eq!(none, json!([]));
+    let then = agg(&app, json!([search, {"$count": "n"}, {"$project": {"m": "$n"}}])).await;
+    assert_eq!(then[0]["m"], counted[0]["n"]);
     // edits follow
     let (_, s3) = call(&app, "GET", "/studies/s3", None).await;
     let mut s3 = s3;

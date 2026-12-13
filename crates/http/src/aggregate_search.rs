@@ -529,6 +529,17 @@ pub(crate) fn search_stage(
     if let Some(sv) = o.get("sort") {
         r.sort = Some(sort_of(sv, &naming)?);
     }
+    // a view's rows: only the members the later stages read are taken from the index
+    if let (Some(_), Some(paths)) = (&def.view, fields) {
+        let used = |m: &str| paths.iter().any(|p| p.first().is_some_and(|f| f == m));
+        r.include_fields = Some(
+            ["key", "value"]
+                .into_iter()
+                .filter(|m| used(m))
+                .map(String::from)
+                .collect(),
+        );
+    }
     let facets = match facet {
         Some(JValue::Object(f)) => match f.get("facets") {
             Some(fs) => facets_of(fs, &naming)?,

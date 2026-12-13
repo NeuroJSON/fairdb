@@ -18,6 +18,7 @@ lounge-views.workspace = true
 lounge-mango.workspace = true
 md-5 = "0.10"
 serde_json.workspace = true
+serde.workspace = true
 thiserror.workspace = true
 
 [lints]

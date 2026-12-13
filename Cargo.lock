@@ -1381,6 +1381,7 @@ dependencies = [
  "md-5",
  "regex",
  "rust-stemmers",
+ "serde",
  "serde_json",
  "tantivy",
  "thiserror",

@@ -1211,6 +1211,45 @@ fn input(
             });
         }
         if o.contains_key("$search") || o.contains_key("$searchMeta") {
+            // $search then $count: the search's count, no hits read (unless documents have
+            // readers, whose hidden hits must not be counted)
+            if let (Some(JValue::Object(st)), Some(JValue::Object(next))) = (o.get("$search"), stages.get(1)) {
+                let name = next
+                    .get("$count")
+                    .filter(|_| next.len() == 1)
+                    .and_then(JValue::as_str)
+                    .filter(|f| !f.is_empty() && !f.starts_with('$'));
+                if let Some(name) = name {
+                    if crate::access::doc_filter(ctx.h, ctx.req)?.is_none() && !explain {
+                        let meta = obj(vec![("$searchMeta", JValue::Object(st.clone()))]);
+                        let (docs, mut info) = crate::aggregate_search::search_stage(ctx, &meta, None, None, false)?;
+                        let total = match docs
+                            .first()
+                            .and_then(JValue::as_object)
+                            .and_then(|d| d.get("count"))
+                            .and_then(JValue::as_object)
+                            .and_then(|c| c.get("total"))
+                        {
+                            Some(JValue::UInt(n)) => *n as i64,
+                            Some(JValue::Int(n)) => *n,
+                            _ => 0,
+                        };
+                        info[0] = ("input", s("$search"));
+                        // as the $count stage counts: nothing for nothing
+                        let docs = if total == 0 {
+                            Vec::new()
+                        } else {
+                            vec![obj(vec![(name, JValue::Int(total))])]
+                        };
+                        return Ok(Input {
+                            docs,
+                            rest: stages[2..].to_vec(),
+                            stats: info,
+                            warning: None,
+                        });
+                    }
+                }
+            }
             let fields = needed_fields(&stages[1..]);
             let want = hits_wanted(&stages[1..])?;
             let (docs, info) =

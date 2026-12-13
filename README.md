@@ -767,7 +767,9 @@ curl -X POST http://adm:pass@127.0.0.1:5984/openneuro/_aggregate -H 'Content-Typ
   `regex`, `range`, `equals`, `in`, `exists`, `queryString`/`lucene` and `compound`
   (`must`, `filter`, `should`, `mustNot`); hits in score order, `{"$meta": "searchScore"}`
   for their scores. `$searchMeta` counts them and their facets (`string` values,
-  `number` buckets).
+  `number` buckets). Hits are read only as far as the stages after need: a `$limit` keeps
+  the best ones, a view's rows bring only the members read later (`key`, `value`), and a
+  `$count` right after is the search's own count.
 
 ```sh
 # the five datasets that best match "working memory" (a _search index), with their scores
