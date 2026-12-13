@@ -10,6 +10,13 @@ It is being built in phases. What works now:
 - **Connect** to any FairDB or CouchDB server (File > Connect, Ctrl+L): saved connections,
   with the password kept only when you ask; or give the address when starting it:
   `fairbird http://user:password@host:5984 [--db NAME [--doc ID]]`.
+- **A local server** (File > Local server, the toolbar's start and stop buttons, or
+  `fairbird --local`): runs the `fairdb` found next to FairBird or on PATH, on a data folder
+  of your choosing, on this computer only. The first start of a new data folder makes its
+  admin (saved, hashed, in the folder's `local.ini`); later starts sign in as that admin.
+  The window connects to it once it runs, and its output is shown as it comes. A server
+  already answering on the port is offered for connecting instead. It stops when FairBird
+  quits.
 - **The navigator** lists the server's databases, with a filter box.
 - **The Databases page**: every database with its documents, deleted documents and sizes;
   create one, or delete one (you type its name to confirm).
@@ -43,10 +50,12 @@ needs your own IDE settings. From the repository root, `make gui` does the same.
 | `fbmain.pas` | the main window: navigator, tabs, inspector, activity pane |
 | `fbpage.pas`, `fbdbspage.pas`, `fbdbpage.pas`, `fbdocpage.pas` | the pages: databases, a database, a document |
 | `fbconnect.pas` | the Connect dialog |
+| `fbserverpage.pas` | the Local server page |
+| `fbcli.pas` | the version, and the options answered before any window (`--version`, `--help`) |
 | `fbclient.pas` | requests on worker threads, handed back on the UI thread (no LCL) |
 | `fbapi.pas` | the server's API: paths, encodings, parsed answers (no LCL) |
 | `fbconn.pas` | saved connections, in `connections.ini` (no LCL) |
-| `fbserver.pas` | runs a `fairdb` on this computer (no LCL) |
+| `fbserver.pas` | runs a `fairdb` on this computer; its settings (no LCL) |
 | `fbabout.pas` | the version and the About box |
 | `fbicons.pas` | the icons: PNG artwork embedded in `fairbird.res`, resampled to the screen |
 | `fbtheme.pas`, `fbdpi.pas` | colour themes; HiDPI scaling and gtk2 styling |

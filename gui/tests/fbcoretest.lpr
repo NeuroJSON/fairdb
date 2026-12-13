@@ -428,10 +428,111 @@ type
     end;
   end;
 
+  { ------------------------------------------- the local server's first run -- }
+
+  procedure TestFirstRun;
+  var
+    S2Port: string;
+    S: TFbLocalServer;
+    C: TFbClient;
+    R: TFbRequest;
+    Dir, F: string;
+    Set1, Set2: TFbServerSettings;
+    Ini: TStringList;
+  begin
+    Same(FbConfigPath('admins', 'a b'), '/_node/_local/_config/admins/a%20b', 'config path');
+
+    F := IncludeTrailingPathDelimiter(TempDir('settings')) + 'settings.ini';
+    Set1 := FbLoadServerSettings(F);
+    Check((Set1.Port = 5984) and (Set1.AdminName = 'admin') and (Set1.DataDir = FbDefaultDataDir),
+      'default server settings');
+    Set1.Binary := '/opt/x/fairdb';
+    Set1.DataDir := '/data/dir with space';
+    Set1.Port := 6001;
+    Set1.AdminName := 'root';
+    FbSaveServerSettings(Set1, F);
+    Set2 := FbLoadServerSettings(F);
+    Check((Set2.Binary = Set1.Binary) and (Set2.DataDir = Set1.DataDir) and (Set2.Port = 6001) and
+      (Set2.AdminName = 'root'), 'server settings round trip');
+    RemoveTree(TempDir('settings'));
+
+    S := TFbLocalServer.Create;
+    C := TFbClient.Create;
+    try
+      S.Binary := ServerBinary;
+      if S.Binary = '' then Exit;
+      Dir := TempDir('firstrun');
+      RemoveTree(Dir);
+      S.DataDir := Dir;
+      S.Bind := '127.0.0.1:0';
+      Check(not FbDataHasAdmin(Dir), 'a new data folder has no admin');
+      Check(S.Start, 'first start, no admin: ' + S.Error);
+      C.BaseURL := S.URL;
+      { no admin yet: everyone is one on the loopback, so the first admin can be made }
+      R := TFbRequest.Create;
+      R.Method := 'PUT';
+      R.Path := FbConfigPath('admins', 'boss');
+      R.Body := FbJsonString('s3cret pw');
+      C.Perform(R);
+      Check(R.Ok, 'the first admin is made: ' + R.Error);
+      R.Free;
+      S.Stop;
+      Check(FbDataHasAdmin(Dir), 'the admin is in local.ini');
+      Ini := TStringList.Create;
+      try
+        Ini.LoadFromFile(IncludeTrailingPathDelimiter(Dir) + 'local.ini');
+        Check(Pos('s3cret', Ini.Text) = 0, 'and its password is hashed there');
+      finally
+        Ini.Free;
+      end;
+
+      { started again with nothing said about admins: the one saved is the admin }
+      Check(S.Start, 'second start: ' + S.Error);
+      C.BaseURL := S.URL;
+      R := TFbRequest.Create;
+      R.Method := 'GET';
+      R.Path := '/_all_dbs';
+      C.Perform(R);
+      Check(R.Status = 401, 'no longer an admin party: ' + IntToStr(R.Status));
+      R.Free;
+      C.User := 'boss';
+      C.Password := 's3cret pw';
+      R := TFbRequest.Create;
+      R.Method := 'GET';
+      R.Path := '/_all_dbs';
+      C.Perform(R);
+      Check(R.Ok, 'the saved admin signs in: ' + IntToStr(R.Status));
+      R.Free;
+      S.Stop;
+
+      { a port already taken: the server says so, and Start says why }
+      S.Bind := '127.0.0.1:0';
+      Check(S.Start, 'a server to take a port');
+      S2Port := Copy(S.URL, LastDelimiter(':', S.URL) + 1, MaxInt);
+      with TFbLocalServer.Create do
+        try
+          Binary := S.Binary;
+          DataDir := Dir + '-2';
+          Bind := '127.0.0.1:' + S2Port;
+          Check(not Start(5000) and (Error <> ''), 'a port in use fails: ' + Error);
+          Check(FbPortInUse(Error), 'and is recognised as one: ' + Error);
+        finally
+          Free;
+          RemoveTree(Dir + '-2');
+        end;
+      S.Stop;
+    finally
+      C.Free;
+      S.Free;
+      RemoveTree(TempDir('firstrun'));
+    end;
+  end;
+
 begin
   TestApi;
   TestProfiles;
   TestServer;
+  TestFirstRun;
   WriteLn(Format('fbcoretest: %d checks, %d failures', [Checks, Failures]));
   Halt(Failures);
 end.

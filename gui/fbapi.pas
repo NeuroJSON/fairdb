@@ -57,6 +57,10 @@ function FbDbPath(const ADb: string): string;
   /db/_design/name); everything else in the id is encoded. }
 function FbDocPath(const ADb, AId: string): string;
 
+{ '/_node/_local/_config/<section>/<key>': one setting, which PUT (a JSON string) sets and
+  the server saves in its local.ini; an admin made under section "admins" is saved hashed. }
+function FbConfigPath(const ASection, AKey: string): string;
+
 { S as a JSON string, quotes included. }
 function FbJsonString(const S: string): string;
 
@@ -119,6 +123,11 @@ begin
     Result := FbDbPath(ADb) + '/_local/' + FbEncode(Copy(AId, 8, MaxInt))
   else
     Result := FbDbPath(ADb) + '/' + FbEncode(AId);
+end;
+
+function FbConfigPath(const ASection, AKey: string): string;
+begin
+  Result := '/_node/_local/_config/' + FbEncode(ASection) + '/' + FbEncode(AKey);
 end;
 
 function FbJsonString(const S: string): string;

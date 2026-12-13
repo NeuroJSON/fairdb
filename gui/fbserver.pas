@@ -20,7 +20,7 @@ unit fbserver;
 interface
 
 uses
-  Classes, SysUtils, Process;
+  Classes, SysUtils, Process, IniFiles;
 
 type
   TFbLocalServer = class
@@ -54,8 +54,39 @@ type
     property Error: string read FError;
   end;
 
+  { How the local server is run, remembered between sessions (settings.ini, [local server]).
+    The admin's password is not kept here: the server keeps it, hashed, in its data folder,
+    and the "local" saved connection keeps it only when asked to remember it. }
+  TFbServerSettings = record
+    Binary: string;          // '' finds it
+    DataDir: string;
+    Port: Integer;           // 0: any free port
+    AdminName: string;
+  end;
+
 { The fairdb program: next to this one, then on PATH; '' when there is none. }
 function FbFindServerBinary: string;
+
+{ Where a local server keeps its data unless told otherwise: the per-user data folder of the
+  desktop (~/.local/share/fairdb/data, ~/Library/Application Support/FairDB/data,
+  %LOCALAPPDATA%\FairDB\data -- the last the same folder the Windows installer uses). }
+function FbDefaultDataDir: string;
+
+{ Whether the server in ADataDir has an admin already: an [admins] section with a name in
+  it in <data>/local.ini, where the server saves the admins made through its config API. }
+function FbDataHasAdmin(const ADataDir: string): Boolean;
+
+function FbLoadServerSettings(const AFile: string = ''): TFbServerSettings;
+procedure FbSaveServerSettings(const ASettings: TFbServerSettings; const AFile: string = '');
+
+{ Whether AError (a failed Start) says the port is taken: another server is there. }
+function FbPortInUse(const AError: string): Boolean;
+
+{ Deletes ADir and everything under it (the tests' and the self-test's data folders). }
+procedure FbRemoveTree(const ADir: string);
+
+{ The settings file: settings.ini next to connections.ini. }
+function FbSettingsFile: string;
 
 implementation
 
@@ -79,6 +110,137 @@ begin
   if Result = '' then
     if FileExists('/usr/local/bin/' + Name) then Result := '/usr/local/bin/' + Name;
   {$ENDIF}
+end;
+
+function FbDefaultDataDir: string;
+var
+  Base: string;
+begin
+  {$IFDEF WINDOWS}
+  Base := GetEnvironmentVariable('LOCALAPPDATA');
+  if Base = '' then Base := GetUserDir;
+  Result := IncludeTrailingPathDelimiter(Base) + 'FairDB' + PathDelim + 'data';
+  {$ELSE}
+  {$IFDEF DARWIN}
+  Result := IncludeTrailingPathDelimiter(GetUserDir) +
+    'Library/Application Support/FairDB/data';
+  {$ELSE}
+  Base := GetEnvironmentVariable('XDG_DATA_HOME');
+  if Base = '' then Base := IncludeTrailingPathDelimiter(GetUserDir) + '.local/share';
+  Result := IncludeTrailingPathDelimiter(Base) + 'fairdb' + PathDelim + 'data';
+  {$ENDIF}
+  {$ENDIF}
+end;
+
+function FbDataHasAdmin(const ADataDir: string): Boolean;
+var
+  L: TStringList;
+  i: Integer;
+  Line: string;
+  InAdmins: Boolean;
+begin
+  Result := False;
+  if not FileExists(IncludeTrailingPathDelimiter(ADataDir) + 'local.ini') then Exit;
+  L := TStringList.Create;
+  try
+    try
+      L.LoadFromFile(IncludeTrailingPathDelimiter(ADataDir) + 'local.ini');
+    except
+      Exit;
+    end;
+    InAdmins := False;
+    for i := 0 to L.Count - 1 do
+    begin
+      Line := Trim(L[i]);
+      if (Line = '') or (Line[1] in [';', '#']) then Continue;
+      if Line[1] = '[' then InAdmins := SameText(Line, '[admins]')
+      else if InAdmins and (Pos('=', Line) > 1) then Exit(True);
+    end;
+  finally
+    L.Free;
+  end;
+end;
+
+function FbPortInUse(const AError: string): Boolean;
+var
+  E: string;
+begin
+  E := LowerCase(AError);
+  Result := (Pos('address already in use', E) > 0) or (Pos('addrinuse', E) > 0) or
+    (Pos('only one usage of each socket address', E) > 0) or (Pos('os error 98', E) > 0) or
+    (Pos('os error 10048', E) > 0) or (Pos('os error 48', E) > 0);
+end;
+
+procedure FbRemoveTree(const ADir: string);
+var
+  R: TSearchRec;
+  P: string;
+begin
+  if ADir = '' then Exit;
+  P := IncludeTrailingPathDelimiter(ADir);
+  if FindFirst(P + '*', faAnyFile, R) = 0 then
+  begin
+    repeat
+      if (R.Name = '.') or (R.Name = '..') then Continue;
+      if (R.Attr and faDirectory) <> 0 then FbRemoveTree(P + R.Name)
+      else DeleteFile(P + R.Name);
+    until FindNext(R) <> 0;
+    FindClose(R);
+  end;
+  RemoveDir(ADir);
+end;
+
+function FbSettingsFile: string;
+begin
+  Result := IncludeTrailingPathDelimiter(GetAppConfigDir(False)) + 'settings.ini';
+end;
+
+function FbLoadServerSettings(const AFile: string): TFbServerSettings;
+var
+  Ini: TIniFile;
+  F: string;
+begin
+  Result := Default(TFbServerSettings);
+  Result.DataDir := FbDefaultDataDir;
+  Result.Port := 5984;
+  Result.AdminName := 'admin';
+  F := AFile;
+  if F = '' then F := FbSettingsFile;
+  if not FileExists(F) then Exit;
+  Ini := nil;
+  try
+    try
+      Ini := TIniFile.Create(F);
+      Result.Binary := Ini.ReadString('local server', 'program', '');
+      Result.DataDir := Ini.ReadString('local server', 'data', Result.DataDir);
+      Result.Port := Ini.ReadInteger('local server', 'port', Result.Port);
+      Result.AdminName := Ini.ReadString('local server', 'admin', Result.AdminName);
+    except
+      { unreadable settings are the defaults }
+    end;
+  finally
+    Ini.Free;
+  end;
+end;
+
+procedure FbSaveServerSettings(const ASettings: TFbServerSettings; const AFile: string);
+var
+  Ini: TIniFile;
+  F: string;
+begin
+  F := AFile;
+  if F = '' then F := FbSettingsFile;
+  ForceDirectories(ExtractFilePath(F));
+  Ini := TIniFile.Create(F);
+  try
+    Ini.WriteString('local server', 'program', ASettings.Binary);
+    Ini.WriteString('local server', 'data', ASettings.DataDir);
+    Ini.WriteInteger('local server', 'port', ASettings.Port);
+    Ini.WriteString('local server', 'admin', ASettings.AdminName);
+    Ini.UpdateFile;
+  finally
+    Ini.Free;
+  end;
 end;
 
 constructor TFbLocalServer.Create;

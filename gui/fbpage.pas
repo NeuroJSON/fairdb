@@ -20,7 +20,7 @@ interface
 
 uses
   Classes, SysUtils, Controls, ComCtrls, ExtCtrls, StdCtrls, Buttons, Graphics, Forms,
-  fbclient, fbapi;
+  fbclient, fbapi, fbconn, fbserver;
 
 type
   IFbHost = interface
@@ -33,6 +33,9 @@ type
     procedure Say(const AText: string);
     { Facts about what the page has selected, for the inspector: name=value lines. }
     procedure Inspect(const ATitle: string; AFacts: TStrings);
+    { The server FairBird runs on this computer (stopped until started). }
+    function LocalServer: TFbLocalServer;
+    procedure ConnectTo(const AProfile: TFbProfile);
   end;
 
   TFbPage = class(TTabSheet)

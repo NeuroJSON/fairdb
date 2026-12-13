@@ -22,7 +22,7 @@ interface
 uses
   Classes, SysUtils, Forms, Controls, Graphics, Dialogs, Menus, ComCtrls, ExtCtrls,
   StdCtrls, Buttons, ImgList, LCLIntf, LCLType, Clipbrd,
-  fbclient, fbapi, fbconn, fbpage;
+  fbclient, fbapi, fbconn, fbpage, fbserver;
 
 type
   { What a navigator node stands for.  Kept on the node (TTreeNode.Data) so a click can say
@@ -66,6 +66,7 @@ type
     FDbNames: TStringArray;
     FServerNode, FDbsNode: TTreeNode;
     FStartDb, FStartDoc: string;
+    FLocal: TFbLocalServer;
     procedure BuildMenu;
     procedure BuildToolBar;
     procedure BuildPanes;
@@ -84,6 +85,10 @@ type
     procedure NewDbClick(Sender: TObject);
     procedure DeleteClick(Sender: TObject);
     procedure NotYet(Sender: TObject);
+    procedure LocalClick(Sender: TObject);
+    procedure StartLocalClick(Sender: TObject);
+    procedure StopLocalClick(Sender: TObject);
+    procedure WindowCloseQuery(Sender: TObject; var CanClose: Boolean);
     procedure WindowShown(Sender: TObject);
     procedure TimerTick(Sender: TObject);
     procedure ClientLog(ARequest: TFbRequest);
@@ -135,6 +140,9 @@ type
     procedure DatabasesChanged;
     procedure Say(const AText: string);
     procedure Inspect(const ATitle: string; AFacts: TStrings);
+    function LocalServer: TFbLocalServer;
+    { Opens the Local server page. }
+    procedure OpenServerPage;
   end;
 
 var
@@ -143,7 +151,7 @@ var
 implementation
 
 uses
-  fbicons, fbtheme, fbdpi, fbabout, fbconnect, fbdbspage, fbdbpage, fbdocpage, fbserver;
+  fbicons, fbtheme, fbdpi, fbabout, fbconnect, fbdbspage, fbdbpage, fbdocpage, fbserverpage;
 
 type
   TColourAccess = class(TControl);
@@ -181,6 +189,8 @@ begin
   FProfiles := TFbProfiles.Create;
   FProfiles.Load;
   FActivityCurl := TStringList.Create;
+  FLocal := TFbLocalServer.Create;
+  OnCloseQuery := @WindowCloseQuery;
   BuildMenu;
   BuildToolBar;
   BuildPanes;
@@ -201,6 +211,8 @@ begin
   FClient.Free;
   FProfiles.Free;
   FActivityCurl.Free;
+  { the server is FairBird's child: it goes with it (SIGTERM, so it closes its files) }
+  FLocal.Free;
 end;
 
 procedure TFbMain.BuildMenu;
@@ -224,6 +236,7 @@ begin
 
   Head := Item(FMenu.Items, '&File', nil);
   Item(Head, '&Connect to a server...', @ConnectClick, ShortCut(Ord('L'), [ssCtrl]));
+  Item(Head, '&Local server...', @LocalClick);
   Item(Head, 'Close &tab', @CloseCurrentClick, ShortCut(Ord('W'), [ssCtrl]));
   Item(Head, '-', nil);
   Item(Head, '&Quit', @QuitClick, ShortCut(Ord('Q'), [ssCtrl]));
@@ -291,8 +304,8 @@ begin
   AddTool('find', 'Query: Mango, a view, search or aggregation', @NotYet);
   AddTool('share', 'Replicate', @NotYet);
   AddSeparator;
-  AddTool('run', 'Start the local server', @NotYet);
-  AddTool('stop', 'Stop the local server', @NotYet);
+  AddTool('run', 'Start the local server', @StartLocalClick);
+  AddTool('stop', 'Stop the local server', @StopLocalClick);
   AddSeparator;
   AddTool('help', 'FairDB documentation (F1)', @HelpClick);
 end;
@@ -482,7 +495,7 @@ begin
   Local.Parent := FWelcome;
   Local.Caption := 'Start a local server...';
   Local.SetBounds(Inset + 340, Inset + 150, 190, 32);
-  Local.OnClick := @NotYet;
+  Local.OnClick := @LocalClick;
 end;
 
 procedure TFbMain.BuildIcons;
@@ -1023,8 +1036,63 @@ end;
 { ------------------------------------------------------------- activity -- }
 
 procedure TFbMain.TimerTick(Sender: TObject);
+var
+  P: TFbPage;
 begin
   FClient.Pump;
+  if FLocal.Poll > 0 then
+  begin
+    P := FindPage('server');
+    if P <> nil then TFbServerPage(P).ShowState;
+  end;
+end;
+
+function TFbMain.LocalServer: TFbLocalServer;
+begin
+  Result := FLocal;
+end;
+
+procedure TFbMain.OpenServerPage;
+var
+  P: TFbPage;
+begin
+  P := FindPage('server');
+  if P = nil then P := TFbServerPage.CreateFor(FPages, Self);
+  FPages.ActivePage := P;
+  PageChange(nil);
+end;
+
+procedure TFbMain.LocalClick(Sender: TObject);
+begin
+  OpenServerPage;
+end;
+
+procedure TFbMain.StartLocalClick(Sender: TObject);
+begin
+  OpenServerPage;
+  if not FLocal.Running then TFbServerPage(FindPage('server')).StartServer;
+end;
+
+procedure TFbMain.StopLocalClick(Sender: TObject);
+var
+  P: TFbPage;
+begin
+  if not FLocal.Running then
+  begin
+    Say('The local server is not running');
+    Exit;
+  end;
+  FLocal.Stop;
+  P := FindPage('server');
+  if P <> nil then TFbServerPage(P).ShowState;
+  Say('The local server stopped');
+end;
+
+procedure TFbMain.WindowCloseQuery(Sender: TObject; var CanClose: Boolean);
+begin
+  if FLocal.Running then
+    CanClose := MessageDlg('Quit', 'The local server FairBird started stops when it quits. ' +
+      'Quit anyway?', mtConfirmation, [mbYes, mbNo], 0) = mrYes;
 end;
 
 procedure TFbMain.ClientLog(ARequest: TFbRequest);
@@ -1200,6 +1268,11 @@ procedure TFbMain.LiveTest(var AFailures: Integer);
     Result := (P <> nil) and (Pos('"subject"', TFbDocumentPage(P).Text.Text) > 0);
   end;
 
+  function SignedInAsBoss: Boolean;
+  begin
+    Result := (FInfo.UserName = 'boss') and FInfo.IsAdmin;
+  end;
+
   function DbsFilled: Boolean;
   var
     P: TFbPage;
@@ -1214,6 +1287,7 @@ procedure TFbMain.LiveTest(var AFailures: Integer);
 
 var
   Server: TFbLocalServer;
+  SP: TFbServerPage;
   P: TFbProfile;
   R: TFbRequest;
   Dir: string;
@@ -1288,6 +1362,27 @@ begin
     Check(WaitFor(@NotListed), 'a deleted database leaves the navigator');
 
     Server.Stop;
+
+    { the Local server page: a new data folder, its first start making the admin, the
+      window connected to it as that admin, then stopped }
+    OpenServerPage;
+    SP := TFbServerPage(FindPage('server'));
+    Check(SP <> nil, 'the Local server page opens');
+    SP.ProgramEdit.Text := Server.Binary;
+    SP.DataEdit.Text := Dir + '-local';
+    SP.PortEdit.Value := 0;
+    SP.AdminEdit.Text := 'boss';
+    SP.PasswordEdit.Text := 'pw-1234';
+    Check(SP.StartServer, 'it starts a server: ' + FLocal.Error);
+    Check(FLocal.Running and FbDataHasAdmin(Dir + '-local'), 'its first start made the admin');
+    Check(WaitFor(@Connected), 'and the window connects to it');
+    Check(WaitFor(@SignedInAsBoss), 'signed in as that admin');
+    StopLocalClick(nil);
+    Check(not FLocal.Running, 'the toolbar stops it');
+    DeleteFile(FbSettingsFile);
+    DeleteFile(FbProfilesFile);
+    FbRemoveTree(Dir);
+    FbRemoveTree(Dir + '-local');
   finally
     Server.Free;
   end;

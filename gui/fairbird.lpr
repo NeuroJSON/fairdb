@@ -37,8 +37,13 @@ type
 
   { The name GetAppConfigDir files the settings under. }
   function FbAppName: string;
+  var
+    i: Integer;
   begin
     Result := 'fairbird';
+    { a self-test keeps its settings apart, so it cannot change the user's own }
+    for i := 1 to ParamCount do
+      if ParamStr(i) = '--self-test' then Result := 'fairbird-selftest';
   end;
 
 { No ghost window at startup.  When the main form's handle is made, the gtk2 backend maps a
@@ -92,7 +97,7 @@ var
   Failures: Integer;
   Sheet, Address, StartDb, StartDoc: string;
   i: Integer;
-  SelfTest: Boolean;
+  SelfTest, LocalPage: Boolean;
 
 begin
   OnGetApplicationName := @FbAppName;
@@ -100,6 +105,7 @@ begin
   Application.Title := 'FairBird';
 
   SelfTest := False;
+  LocalPage := False;
   Sheet := '';
   Address := '';
   StartDb := '';
@@ -108,6 +114,7 @@ begin
   while i <= ParamCount do
   begin
     if ParamStr(i) = '--self-test' then SelfTest := True
+    else if ParamStr(i) = '--local' then LocalPage := True
     else if ParamStr(i) = '--dump-icons' then
     begin
       Sheet := 'icons.png';
@@ -189,6 +196,7 @@ begin
     Halt(0);
   end;
 
+  if LocalPage then fmMain.OpenServerPage;
   if Address <> '' then
   begin
     fmMain.OpenOnConnect(StartDb, StartDoc);
