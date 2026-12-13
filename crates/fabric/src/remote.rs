@@ -150,6 +150,29 @@ impl Shard {
         }
     }
 
+    /// Documents as BJData: on another node, read as values and encoded here.
+    pub fn open_docs_bjdata(&self, list: &[(String, Option<Rev>)], o: &OpenOptions) -> R<Vec<Result<Vec<u8>, Error>>> {
+        match self {
+            Shard::Local(d) => d.open_docs_bjdata(list, o),
+            Shard::Remote(_) => {
+                let o = OpenOptions {
+                    binary: true,
+                    ..o.clone()
+                };
+                Ok(self
+                    .open_docs(list, &o)?
+                    .into_iter()
+                    .map(|r| {
+                        r.and_then(|d| {
+                            lounge_bjdata::encode(&JValue::Object(d), &lounge_bjdata::WriteOptions::storage())
+                                .map_err(|e| Error::Corrupt(e.to_string()))
+                        })
+                    })
+                    .collect())
+            }
+        }
+    }
+
     /// The stored BJData of a local shard's document; None on another node (the caller reads
     /// it the usual way).
     pub fn open_doc_bjdata(&self, id: &str) -> R<Option<(Vec<u8>, Rev)>> {

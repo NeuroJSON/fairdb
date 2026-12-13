@@ -9,6 +9,7 @@
 #                                             # suite talks to the first
 #   SUITE=search compat/run-elixir.sh         # the search tests (search.elixir: _search,
 #   SUITE=nouveau compat/run-elixir.sh        # Mango text indexes) or nouveau.elixir
+#   LOUNGE_MEM=6g MIX_MEM=4g compat/run-elixir.sh  # memory limits of the containers (default)
 #
 # Needs Docker and network access the first time (elixir image, hex packages, the gun and jiffy
 # sources). The suite is copied from a CouchDB checkout into target/elixir, so the checkout is
@@ -23,6 +24,8 @@ NET=lounge-elixir
 LOUNGE=lounge-elixir-lounge
 RUNNER=lounge-elixir-mix
 W=$ROOT/target/elixir
+LOUNGE_MEM=${LOUNGE_MEM:-6g}
+MIX_MEM=${MIX_MEM:-4g}
 
 CLUSTER=${CLUSTER:-1}
 # the containers of the other nodes
@@ -102,6 +105,7 @@ while [ "$i" -le "$CLUSTER" ]; do
     if [ "$i" -gt 1 ]; then name=$LOUNGE-$i; host=lounge$i; fi
     sed "s/^node_name = .*/node_name = node$i@127.0.0.1/" "$W/lounge.ini" >"$W/lounge$i.ini"
     docker run -d --name "$name" --network "$NET" --network-alias "$host" \
+        --memory "$LOUNGE_MEM" --memory-swap "$LOUNGE_MEM" \
         -v "$ROOT/target/release/loungedb:/usr/local/bin/loungedb:ro" -v "$W/lounge$i.ini:/etc/lounge.ini:ro" \
         --entrypoint /usr/local/bin/loungedb "$HOST_IMAGE" \
         --config /etc/lounge.ini --data /tmp/lounge-data --bind 0.0.0.0:15984 --admin adm:pass ${LOUNGE_LOG:+--log} >/dev/null
@@ -109,6 +113,7 @@ while [ "$i" -le "$CLUSTER" ]; do
 done
 
 docker run --rm --name "$RUNNER" --network "$NET" -v "$W:/w" -w /w \
+    --memory "$MIX_MEM" --memory-swap "$MIX_MEM" \
     -e MIX_ENV=integration -e ELIXIR_ERL_OPTIONS=+fnu -e EX_COUCH_URL=http://lounge:15984 \
     -e EX_USERNAME=adm -e EX_PASSWORD=pass -e SUITE="${SUITE:-suite}" -e HOME=/w/.home -u "$(id -u):$(id -g)" "$IMAGE" sh -euc '
         mix local.hex --force --if-missing >/dev/null

@@ -548,6 +548,32 @@ changes below:
   of kept hits are collected as their ordinals in the segment and named once, in one pass
   over the segment's dictionary.
 
+### Listings written as they are sent
+
+`_all_docs` (with `_design_docs` and `_local_docs`) and view results, in JSON and in
+BJData, are written on a pooled thread into a buffer that goes out in 1 MiB chunks
+(`crates/http/src/chunked.rs`). The rows' documents are read 16 at a time as the rows go
+out: as JSON text written from the stored bytes, or as BJData that is the stored bytes with
+`_id` and `_rev` put in front (read and encoded only when something needs rendering:
+attachments, array data stored apart, `conflicts`, `revs`, `times`). BJData containers are
+written without counts, which the format allows, so nothing about the answer needs to be
+known before its first row. An answer that fits in one chunk is sent whole, with its
+`Content-Length`; an error before the first chunk is the request's error, and one after it
+cuts the connection.
+
+`_all_docs?include_docs=true` over the 1,224 OpenNeuro digests (8 cores, server under a
+6 GB memory limit):
+
+| | sent | time | first byte | server memory peak |
+|---|---:|---:|---:|---:|
+| JSON, before | 1.40 GB | killed at 6 GB | - | > 6 GB |
+| JSON | 1.40 GB | 5.5 s | 15 ms | 268 MB |
+| BJData, before (a document tree, then encoded) | 1.31 GB | - | - | (not measured) |
+| BJData | 1.31 GB | 3.7 s | 19 ms | 229 MB |
+
+`_changes` answers in BJData as well (normal, longpoll and continuous feeds), with documents
+read the same way; the normal feed is still collected before it is sent, as in JSON.
+
 ### Reading inside encoded files
 
 A real OpenNeuro BOLD image (`ds000001`, 64×64×33×300 int16) encoded by pyjdata three ways,

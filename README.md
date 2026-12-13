@@ -146,7 +146,7 @@ PouchDB's own test suites, against a running CouchDB 3, and through Fauxton (see
 
 - **BJData in and out**: `Content-Type: application/bjdata` on writes (documents,
   `_bulk_docs`, request bodies), `Accept: application/bjdata` on reads (documents, `_all_docs`,
-  `_bulk_get`, `_find`, view results). Typed arrays travel as binary: a 128³ volume of floats
+  `_bulk_get`, `_find`, view results, `_changes`). Listings go out as they are written. Typed arrays travel as binary: a 128³ volume of floats
   is 8 MiB, not 16 MB of decimal text or 11 MB of base64.
 - **`_region`**: a box of an N-D array (`?r=10:42,0:64,5`) read as raw bytes
   (`Accept: application/octet-stream`, the type and size in `X-JData-*` headers), as BJData or
@@ -247,7 +247,7 @@ path (`$.a.b[2]`) or a folder path (`sub-01/anat/`) as the row says.
 
 | request | what it does | see |
 |---|---|---|
-| `Content-Type: application/bjdata` on writes; `Accept: application/bjdata` on reads | documents, `_bulk_docs`, `_all_docs`, `_bulk_get`, `_find` and views in BJData, typed arrays as binary | [N-D arrays](#storing-and-reading-n-d-arrays) |
+| `Content-Type: application/bjdata` on writes; `Accept: application/bjdata` on reads | documents, `_bulk_docs`, `_all_docs`, `_bulk_get`, `_find`, views and `_changes` in BJData, typed arrays as binary | [N-D arrays](#storing-and-reading-n-d-arrays) |
 | `GET /{db}/{doc}/_region/{path}?r=0:32,:,5` | a box of an N-D array, decoding only the tiles it meets (raw bytes, BJData or JSON) | [N-D arrays](#storing-and-reading-n-d-arrays) |
 | `PUT /{db}/{doc}/_region/{path}?r=...&rev=` | writes a box: a new revision sharing every untouched tile | [N-D arrays](#storing-and-reading-n-d-arrays) |
 | `GET /{db}/{doc}/_jpath/{path}` | one member, read without decoding the rest | [N-D arrays](#storing-and-reading-n-d-arrays) |
@@ -404,6 +404,19 @@ curl -X PUT "$H/scans/sub-02/_region/\$.vol?rev=1-...&r=40:56,40:56,40:56" \
 A region write takes raw bytes of the array's type in its order (or a BJData typed array) and
 answers with the new revision, as a document write does. Old revisions read as they were
 (`?rev=`) until compaction, and replication carries the arrays to CouchDB as ordinary JData.
+
+Listings and feeds answer in BJData too, with the members and order of their JSON:
+
+```sh
+curl "$H/scans/_all_docs?include_docs=true" -H 'Accept: application/bjdata' -o all.bjd
+curl "$H/scans/_changes?include_docs=true" -H 'Accept: application/bjdata'   # {results, last_seq, pending}
+curl -N "$H/scans/_changes?feed=continuous&heartbeat=10000" -H 'Accept: application/bjdata'
+```
+
+A continuous feed sends one BJData object per change, one after another, then
+`{last_seq, pending}`. Its heartbeat is `N`, BJData's no-op marker, which readers skip
+(lounge-bjdata's `decode_all` reads such a stream). A longpoll feed is one
+object, as normal. `feed=eventsource` stays text.
 
 ## Access levels
 
@@ -1393,20 +1406,20 @@ into a `serde_json::Value`, lounge-bjdata into a `JValue`); JSON / BJData in eac
 
 | request | response | 1 client, p50 (ms) | 16 clients (req/s) | decode |
 |---|---:|---:|---:|---:|
-| GET a small document (6 fields) | 171 B / 151 B | 0.02 / 0.02 | 265k / 280k | 0.8 / 0.7 µs |
-| GET a 4 KB metadata document | 4.1 / 4.1 KiB | 0.03 / 0.04 | 202k / 150k | 19 / 18 µs |
-| GET 10,000 floats (a JSON list) | 75 / 88 KiB | 0.38 / 0.32 | 18.7k / 21.3k | 438 / 168 µs |
-| GET 10,000 small integers | 35 / 20 KiB | 0.23 / 0.30 | 29.5k / 22.5k | 257 / 179 µs |
-| GET a 64³ float32 typed array | 1.54 / 1.00 MiB | 28 / 0.89 | 264 / 4,402 | 11.8 ms / 36 µs |
-| GET a 128³ float32 JData volume (zlib tiles) | 5.04 / 3.78 MiB | 3.3 / 0.90 | 937 / 1,382 | 573 / 64 µs |
-| `_all_docs?include_docs`, 100 small documents | 25.5 / 23.1 KiB | 0.10 / 0.22 | 59.4k / 30.0k | 115 / 119 µs |
-| `_all_docs?include_docs`, 10 float lists | 755 / 881 KiB | 4.0 / 3.2 | 2.0k / 2.0k | 4.4 / 1.8 ms |
-| `_bulk_get`, 100 small documents | 19.7 / 17.5 KiB | 0.12 / 0.27 | 52.0k / 23.1k | 104 / 104 µs |
-| `_find` (indexed), 100 small documents | 16.3 / 14.5 KiB | 2.1 / 2.0 | 3.6k / 3.6k | 78 / 74 µs |
-| view, 100 rows | 4.3 / 4.0 KiB | 0.13 / 0.15 | 53.8k / 49.9k | 22 / 23 µs |
+| GET a small document (6 fields) | 171 / 151 B | 0.02 / 0.02 | 284k / 284k | 0.8 / 0.7 µs |
+| GET a 4 KB metadata document | 4.1 / 4.1 KiB | 0.03 / 0.03 | 200k / 181k | 19 / 19 µs |
+| GET 10,000 floats (a JSON list) | 75 / 88 KiB | 0.38 / 0.21 | 18.7k / 32.3k | 438 / 213 µs |
+| GET 10,000 small integers | 35 / 20 KiB | 0.24 / 0.17 | 29.5k / 38.9k | 261 / 220 µs |
+| GET a 64³ float32 typed array | 1.54 / 1.00 MiB | 28 / 0.87 | 267 / 4,040 | 12 ms / 36 µs |
+| GET a 128³ float32 JData volume (zlib tiles) | 5.04 / 3.78 MiB | 3.6 / 0.88 | 951 / 1,490 | 576 / 66 µs |
+| `_all_docs?include_docs`, 100 small documents | 25.5 / 23.1 KiB | 0.12 / 0.16 | 53.6k / 41.1k | 119 / 120 µs |
+| `_all_docs?include_docs`, 10 float lists | 755 / 881 KiB | 4.1 / 2.2 | 2.0k / 3.4k | 4.4 / 1.7 ms |
+| `_bulk_get`, 100 small documents | 19.7 / 17.5 KiB | 0.15 / 0.29 | 36.5k / 21.3k | 103 / 101 µs |
+| `_find` (indexed), 100 small documents | 16.3 / 14.5 KiB | 2.3 / 2.3 | 3.5k / 3.6k | 79 / 76 µs |
+| view, 100 rows | 4.3 / 4.0 KiB | 0.13 / 0.13 | 54.3k / 50.2k | 21 / 25 µs |
 
-Sending the same documents (PUT, one client, p50): a small or 4 KB document 0.4-0.6 ms either
-way; 10,000 floats 2.4 / 1.6 ms; the 64³ typed array 38 / 5.3 ms; the JData volume 8.3 / 3.2 ms.
+Sending the same documents (PUT, one client, p50): a small or 4 KB document 0.4-0.7 ms either
+way; 10,000 floats 3.2 / 2.2 ms; the 64³ typed array 37 / 6.2 ms; the JData volume 8.6 / 3.2 ms.
 
 - **Arrays are where BJData pays.** A typed array has no JSON form but a list of decimal
   numbers (JData `_ArrayData_`): 1.5 MiB that takes 28 ms to write and 12 ms to parse, against
@@ -1414,9 +1427,17 @@ way; 10,000 floats 2.4 / 1.6 ms; the 64³ typed array 38 / 5.3 ms; the JData vol
   JData travels as base64 text in JSON, a third larger and 4 times slower to serve.
 - **Lists of numbers** parse 1.5-2.5 times faster as BJData; floats with few decimals are
   smaller as text (7 bytes) than as float64 (8), small integers smaller as BJData.
-- **Ordinary documents gain nothing**: sizes within 10-15%, parse times equal. Listings
-  (`_all_docs`, `_bulk_get`) are slower as BJData for now: their JSON is written straight
-  from the stored bytes, their BJData through a document tree.
+- **Ordinary documents gain nothing**: sizes within 10-15%, parse times equal. `_bulk_get`
+  is still slower as BJData: its JSON is written straight from the stored bytes, its BJData
+  through a document tree.
+- **Listings and feeds are written as they are sent.** `_all_docs` (and `_design_docs`,
+  `_local_docs`) and views, in either format, go out in 1 MiB chunks as they are written,
+  the documents read 16 at a time. BJData needs no counts up front: containers are written
+  open (`{ ... }`, `[ ... ]`), as JSON's are. An answer that fits in one chunk keeps its
+  `Content-Length`. On the 1,224 OpenNeuro digests, `_all_docs?include_docs=true` (1.4 GB of
+  JSON, 1.3 GB of BJData) starts in 15-19 ms and takes 5.5 s as JSON, 3.7 s as BJData, with
+  the server's memory peaking at 270 and 230 MB. Before, the JSON answer was built whole and
+  needed more than 6 GB.
 
 More on what was measured, and on LoungeDB's own benchmarks, in
 [docs/performance.md](docs/performance.md).

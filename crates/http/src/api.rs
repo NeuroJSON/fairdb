@@ -1710,11 +1710,11 @@ fn key_param(req: &Req, body: &Object, names: &[&str]) -> Result<Option<String>,
     Ok(None)
 }
 
-fn all_docs(h: &DbHandle, req: &Req, listing: Listing) -> ApiResult {
+fn all_docs(h: &std::sync::Arc<DbHandle>, req: &Req, listing: Listing) -> ApiResult {
     let max = req.max_inline;
     // LoungeDB: each row's size
     if req.flag_or("sizes", false)? {
-        let listed = all_docs_listed(h, req, listing, false, max)?;
+        let listed = all_docs_listed(h, req, listing, Docs::Values, max)?;
         let mut v = listed.value(h)?;
         if let JValue::Object(o) = &mut v {
             if let Some(JValue::Array(rows)) = o.get_mut("rows") {
@@ -1723,15 +1723,22 @@ fn all_docs(h: &DbHandle, req: &Req, listing: Listing) -> ApiResult {
         }
         return Ok(req.reply(200, &v));
     }
-    let listed = all_docs_listed(h, req, listing, !req.wants_bjdata(), max)?;
+    // written as it is sent, the documents read a page at a time
+    let listed = all_docs_listed(h, req, listing, Docs::Later, max)?;
+    let seq = if listed.with_seq {
+        Some(h.db.seq()?.format())
+    } else {
+        None
+    };
+    let h = h.clone();
     if req.wants_bjdata() {
-        return Ok(req.reply(200, &listed.value(h)?));
+        return crate::chunked::respond("application/bjdata", move |out| {
+            listed.write_bjdata(&h, seq.as_deref(), out)
+        });
     }
-    // JSON written straight from the rows
-    let mut out = Vec::with_capacity(64 + listed.res.rows.len() * 96);
-    listed.write_json(h, &mut out)?;
-    out.push(b'\n');
-    Ok(crate::util::json_bytes(200, out))
+    crate::chunked::respond("application/json", move |out| {
+        listed.write_json(&h, seq.as_deref(), out)
+    })
 }
 
 /// `POST /{db}/_all_docs/queries` (and `_design_docs`, `_local_docs`): one result per query
@@ -1766,7 +1773,7 @@ pub(crate) fn all_docs_result(h: &DbHandle, req: &Req) -> Result<JValue, ApiErro
 }
 
 fn all_docs_value(h: &DbHandle, req: &Req, listing: Listing, max: Option<u64>) -> Result<JValue, ApiError> {
-    all_docs_listed(h, req, listing, false, max)?.value(h)
+    all_docs_listed(h, req, listing, Docs::Values, max)?.value(h)
 }
 
 /// The rows of a listing, and how they are shown.
@@ -1774,25 +1781,35 @@ struct Listed {
     res: AllDocs,
     /// The keys asked for, one per row.
     keys: Option<Vec<JValue>>,
-    /// The documents as JSON text, one per row (None for a row without one), when they
-    /// were read so.
-    texts: Option<Vec<Option<Vec<u8>>>>,
     include_docs: bool,
     listing: Listing,
     with_seq: bool,
+    /// The documents are read as the rows are written, with these options
+    /// ([`Docs::Later`]).
+    open: Option<lounge_db::OpenOptions>,
 }
 
-/// With `as_text`, the documents (of `_all_docs` and `_design_docs`) are read as JSON text,
-/// for [`Listed::write_json`].
+/// How a listing reads its rows' documents.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Docs {
+    /// As values, in the rows.
+    Values,
+    /// Not yet: [`Listed::write_json`] and [`Listed::write_bjdata`] read them a page at a
+    /// time.
+    Later,
+}
+
+/// `docs`: how the documents (of `_all_docs` and `_design_docs`) are read; those of
+/// `_local_docs` always as values.
 /// `max_inline`: the response budget per document ([`crate::util::max_inline`]).
 fn all_docs_listed(
     h: &DbHandle,
     req: &Req,
     listing: Listing,
-    as_text: bool,
+    docs: Docs,
     max_inline: Option<u64>,
 ) -> Result<Listed, ApiError> {
-    let mut l = all_docs_listed_all(h, req, listing, as_text, max_inline)?;
+    let mut l = all_docs_listed_all(h, req, listing, docs, max_inline)?;
     // documents with readers the user is not among: not there (a `keys` row says so)
     if let (Some(f), false) = (access::doc_filter(h, req)?, listing == Listing::Local) {
         let keep: Vec<bool> = l
@@ -1812,26 +1829,12 @@ fn all_docs_listed(
                     r.deleted = false;
                 }
             }
-            if let Some(texts) = &mut l.texts {
-                for (t, k) in texts.iter_mut().zip(&keep) {
-                    if !k {
-                        *t = None;
-                    }
-                }
-            }
         } else {
             let mut i = 0;
             l.res.rows.retain(|_| {
                 i += 1;
                 keep[i - 1]
             });
-            if let Some(texts) = &mut l.texts {
-                let mut j = 0;
-                texts.retain(|_| {
-                    j += 1;
-                    keep[j - 1]
-                });
-            }
         }
     }
     Ok(l)
@@ -1841,10 +1844,10 @@ fn all_docs_listed_all(
     h: &DbHandle,
     req: &Req,
     listing: Listing,
-    as_text: bool,
+    docs: Docs,
     max_inline: Option<u64>,
 ) -> Result<Listed, ApiError> {
-    let as_text = as_text && listing != Listing::Local;
+    let docs = if listing == Listing::Local { Docs::Values } else { docs };
     let body = match req.method {
         Method::GET | Method::HEAD => Object::new(),
         Method::POST => {
@@ -1917,7 +1920,7 @@ fn all_docs_listed_all(
             keys.truncate(l as usize);
         }
         let ids: Vec<String> = keys.iter().map(|k| k.as_str().unwrap_or("").to_string()).collect();
-        let mut texts = None;
+        let mut open = None;
         let res = if listing == Listing::Local {
             let mut rows = Vec::new();
             for id in &ids {
@@ -1947,9 +1950,10 @@ fn all_docs_listed_all(
                 max_inline,
                 ..Default::default()
             };
-            let mut res = h.db.all_docs_keys_with(&ids, include_docs && !as_text, &o)?;
-            if include_docs && as_text {
-                texts = Some(doc_texts(h, &res, &o)?);
+            let mut res =
+                h.db.all_docs_keys_with(&ids, include_docs && docs == Docs::Values, &o)?;
+            if include_docs && docs == Docs::Later {
+                open = Some(o);
             }
             res.offset = 0;
             res
@@ -1957,10 +1961,10 @@ fn all_docs_listed_all(
         return Ok(Listed {
             res,
             keys: Some(keys),
-            texts,
             include_docs,
             listing,
             with_seq: bool_of("update_seq", false)?,
+            open,
         });
     }
     let key = key_param(req, &body, &["key"])?;
@@ -2001,10 +2005,10 @@ fn all_docs_listed_all(
             q.end = clamp_hi(q.end);
         }
     }
-    let mut texts = None;
+    let mut open = None;
     let mut res = if listing == Listing::Local {
         h.db.local_docs(&q)?
-    } else if include_docs && as_text {
+    } else if include_docs && docs != Docs::Values {
         let res = h.db.all_docs(&AllDocsQuery {
             include_docs: false,
             ..q.clone()
@@ -2017,7 +2021,7 @@ fn all_docs_listed_all(
             max_inline: q.max_inline,
             ..Default::default()
         };
-        texts = Some(doc_texts(h, &res, &o)?);
+        open = Some(o);
         res
     } else {
         h.db.all_docs(&q)?
@@ -2038,19 +2042,24 @@ fn all_docs_listed_all(
     Ok(Listed {
         res,
         keys: None,
-        texts,
         include_docs,
         listing,
         with_seq: bool_of("update_seq", false)?,
+        open,
     })
 }
 
-/// The rows' documents (each at the row's revision) as JSON text, in one call per shard;
-/// none for a row without a revision, a deleted one, or one gone since.
-fn doc_texts(h: &DbHandle, res: &AllDocs, o: &lounge_db::OpenOptions) -> Result<Vec<Option<Vec<u8>>>, ApiError> {
+/// A page of rows' documents (each at the row's revision), as JSON text or BJData, in one
+/// call per shard; none for a row without a revision, a deleted one, or one gone since.
+fn page_docs(
+    h: &DbHandle,
+    page: &[(usize, lounge_db::DocRow)],
+    o: &lounge_db::OpenOptions,
+    bjdata: bool,
+) -> Result<Vec<Option<Vec<u8>>>, ApiError> {
     let mut list = Vec::new();
-    let mut at = Vec::with_capacity(res.rows.len());
-    for r in &res.rows {
+    let mut at = Vec::with_capacity(page.len());
+    for (_, r) in page {
         match &r.rev {
             Some(rev) if !r.deleted => {
                 at.push(Some(list.len()));
@@ -2059,8 +2068,13 @@ fn doc_texts(h: &DbHandle, res: &AllDocs, o: &lounge_db::OpenOptions) -> Result<
             _ => at.push(None),
         }
     }
+    let read = if bjdata {
+        h.db.open_docs_bjdata(&list, o)?
+    } else {
+        h.db.open_docs_text(&list, o)?
+    };
     let mut found: Vec<Option<Vec<u8>>> = Vec::with_capacity(list.len());
-    for t in h.db.open_docs_text(&list, o)? {
+    for t in read {
         match t {
             Ok(t) => found.push(Some(t)),
             Err(lounge_db::Error::NotFound(_)) => found.push(None),
@@ -2070,72 +2084,181 @@ fn doc_texts(h: &DbHandle, res: &AllDocs, o: &lounge_db::OpenOptions) -> Result<
     Ok(at.into_iter().map(|i| i.and_then(|i| found[i].take())).collect())
 }
 
+/// Rows per page of documents read together: few, as documents can be large.
+const DOC_PAGE: usize = 16;
+
 impl Listed {
-    /// The listing as [`Listed::value`] shows it, written as JSON without building it.
-    fn write_json(self, h: &DbHandle, out: &mut Vec<u8>) -> Result<(), ApiError> {
+    /// The listing as [`Listed::value`] shows it, written as JSON without building it, each
+    /// page's documents read together as the rows go out.
+    fn write_json(
+        self,
+        h: &DbHandle,
+        seq: Option<&str>,
+        out: &mut crate::chunked::Out,
+    ) -> Result<(), crate::chunked::Stop> {
         use lounge_jvalue::write_json_str;
         use std::fmt::Write as _;
         let Listed {
             res,
             keys,
-            mut texts,
             include_docs,
             listing,
-            with_seq,
+            open,
+            ..
         } = self;
         if listing == Listing::Local {
-            out.extend_from_slice(b"{\"total_rows\":null,\"offset\":null,\"rows\":[");
+            out.put(b"{\"total_rows\":null,\"offset\":null,\"rows\":[");
         } else {
             let _ = write!(
-                Utf8(out),
+                Utf8(&mut out.buf),
                 "{{\"total_rows\":{},\"offset\":{},\"rows\":[",
                 res.total_rows,
                 res.offset
             );
         }
         let mut rev_text = String::new();
-        for (i, r) in res.rows.into_iter().enumerate() {
-            if i > 0 {
-                out.push(b',');
-            }
-            let key = |out: &mut Vec<u8>| match &keys {
-                Some(k) => k[i].write_json(out),
-                None => write_json_str(&r.id, out),
+        let mut rows = res.rows.into_iter().enumerate().peekable();
+        while rows.peek().is_some() {
+            let page: Vec<(usize, lounge_db::DocRow)> = rows.by_ref().take(DOC_PAGE).collect();
+            let mut docs = match (include_docs, &open) {
+                (true, Some(o)) => page_docs(h, &page, o, false)?,
+                _ => Vec::new(),
             };
-            let Some(rev) = &r.rev else {
-                out.extend_from_slice(b"{\"key\":");
-                key(out);
-                out.extend_from_slice(b",\"error\":\"not_found\"}");
-                continue;
-            };
-            out.extend_from_slice(b"{\"id\":");
-            write_json_str(&r.id, out);
-            out.extend_from_slice(b",\"key\":");
-            key(out);
-            out.extend_from_slice(b",\"value\":{\"rev\":");
-            rev_text.clear();
-            rev.write_text(&mut rev_text);
-            write_json_str(&rev_text, out);
-            if r.deleted {
-                out.extend_from_slice(b",\"deleted\":true");
-            }
-            out.push(b'}');
-            if include_docs {
-                out.extend_from_slice(b",\"doc\":");
-                match (texts.as_mut().and_then(|t| t[i].take()), r.doc) {
-                    (Some(t), _) => out.extend_from_slice(&t),
-                    (None, Some(d)) => JValue::Object(d).write_json(out),
-                    (None, None) => out.extend_from_slice(b"null"),
+            for (j, (i, r)) in page.into_iter().enumerate() {
+                let o = &mut out.buf;
+                if i > 0 {
+                    o.push(b',');
                 }
+                let key = |o: &mut Vec<u8>| match &keys {
+                    Some(k) => k[i].write_json(o),
+                    None => write_json_str(&r.id, o),
+                };
+                let Some(rev) = &r.rev else {
+                    o.extend_from_slice(b"{\"key\":");
+                    key(o);
+                    o.extend_from_slice(b",\"error\":\"not_found\"}");
+                    continue;
+                };
+                o.extend_from_slice(b"{\"id\":");
+                write_json_str(&r.id, o);
+                o.extend_from_slice(b",\"key\":");
+                key(o);
+                o.extend_from_slice(b",\"value\":{\"rev\":");
+                rev_text.clear();
+                rev.write_text(&mut rev_text);
+                write_json_str(&rev_text, o);
+                if r.deleted {
+                    o.extend_from_slice(b",\"deleted\":true");
+                }
+                o.push(b'}');
+                if include_docs {
+                    o.extend_from_slice(b",\"doc\":");
+                    match (docs.get_mut(j).and_then(Option::take), r.doc) {
+                        (Some(t), _) => o.extend_from_slice(&t),
+                        (None, Some(d)) => JValue::Object(d).write_json(o),
+                        (None, None) => o.extend_from_slice(b"null"),
+                    }
+                }
+                o.push(b'}');
+                out.flush_if_full()?;
             }
-            out.push(b'}');
         }
-        out.push(b']');
-        if with_seq {
-            out.extend_from_slice(b",\"update_seq\":");
-            write_json_str(&h.db.seq()?.format(), out);
+        out.buf.push(b']');
+        if let Some(seq) = seq {
+            out.put(b",\"update_seq\":");
+            write_json_str(seq, &mut out.buf);
         }
-        out.push(b'}');
+        out.put(b"}\n");
+        Ok(())
+    }
+
+    /// The listing as [`Listed::value`] shows it, written as BJData without building it:
+    /// containers without counts, each page's documents read together (from their stored
+    /// bytes when nothing needs rendering) as the rows go out.
+    fn write_bjdata(
+        self,
+        h: &DbHandle,
+        seq: Option<&str>,
+        out: &mut crate::chunked::Out,
+    ) -> Result<(), crate::chunked::Stop> {
+        let Listed {
+            res,
+            keys,
+            include_docs,
+            listing,
+            open,
+            ..
+        } = self;
+        out.buf.push(b'{');
+        out.key("total_rows");
+        if listing == Listing::Local {
+            out.buf.push(b'Z');
+            out.key("offset");
+            out.buf.push(b'Z');
+        } else {
+            out.uint(res.total_rows)?;
+            out.key("offset");
+            out.uint(res.offset)?;
+        }
+        out.key("rows");
+        out.buf.push(b'[');
+        let mut rev_text = String::new();
+        let mut rows = res.rows.into_iter().enumerate().peekable();
+        while rows.peek().is_some() {
+            let page: Vec<(usize, lounge_db::DocRow)> = rows.by_ref().take(DOC_PAGE).collect();
+            let mut docs = match (include_docs, &open) {
+                (true, Some(o)) => page_docs(h, &page, o, true)?,
+                _ => Vec::new(),
+            };
+            for (j, (i, r)) in page.into_iter().enumerate() {
+                out.buf.push(b'{');
+                let Some(rev) = &r.rev else {
+                    out.key("key");
+                    match &keys {
+                        Some(k) => out.value(&k[i])?,
+                        None => out.str(&r.id),
+                    }
+                    out.key("error");
+                    out.str("not_found");
+                    out.buf.push(b'}');
+                    continue;
+                };
+                out.key("id");
+                out.str(&r.id);
+                out.key("key");
+                match &keys {
+                    Some(k) => out.value(&k[i])?,
+                    None => out.str(&r.id),
+                }
+                out.key("value");
+                out.buf.push(b'{');
+                out.key("rev");
+                rev_text.clear();
+                rev.write_text(&mut rev_text);
+                out.str(&rev_text);
+                if r.deleted {
+                    out.key("deleted");
+                    out.buf.push(b'T');
+                }
+                out.buf.push(b'}');
+                if include_docs {
+                    out.key("doc");
+                    match (docs.get_mut(j).and_then(Option::take), r.doc) {
+                        (Some(b), _) => out.buf.extend_from_slice(&b),
+                        (None, Some(d)) => out.value(&JValue::Object(d))?,
+                        (None, None) => out.buf.push(b'Z'),
+                    }
+                }
+                out.buf.push(b'}');
+                out.flush_if_full()?;
+            }
+        }
+        out.buf.push(b']');
+        if let Some(seq) = seq {
+            out.key("update_seq");
+            out.str(seq);
+        }
+        out.buf.push(b'}');
         Ok(())
     }
 

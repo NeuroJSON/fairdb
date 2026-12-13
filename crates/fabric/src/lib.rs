@@ -268,6 +268,15 @@ impl Db {
         self.by_shard(list, |i| &i.0, |r, items| r.open_docs_text(items, o))
     }
 
+    /// [`lounge_db::Database::open_docs_bjdata`]: one call per shard, in the list's order.
+    pub fn open_docs_bjdata(
+        &self,
+        list: &[(String, Option<Rev>)],
+        o: &OpenOptions,
+    ) -> Result<Vec<Result<Vec<u8>, Error>>, Error> {
+        self.by_shard(list, |i| &i.0, |r, items| r.open_docs_bjdata(items, o))
+    }
+
     /// One call per shard for the documents of a list, the answers in the list's order.
     fn by_shard<I: Clone, T>(
         &self,

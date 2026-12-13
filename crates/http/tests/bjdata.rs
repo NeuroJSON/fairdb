@@ -331,3 +331,184 @@ async fn stored_bjdata_read_matches_the_full_route() {
     let (s, _, _) = call(&app, "GET", "/db/plain", &[("accept", BJ)], vec![]).await;
     assert_eq!(s, 404);
 }
+
+/// A BJData answer of rows: the rows without their documents as JSON values (to compare
+/// with the JSON answer), and the documents by id.
+fn split_rows(v: &JValue, list: &str) -> (Value, Vec<(String, JValue)>) {
+    let mut docs = Vec::new();
+    let mut v = v.clone();
+    if let JValue::Object(o) = &mut v {
+        if let Some(JValue::Array(rows)) = o.get_mut(list) {
+            for r in rows {
+                if let JValue::Object(r) = r {
+                    if let Some(d) = r.shift_remove("doc") {
+                        let id = r.get("id").and_then(JValue::as_str).unwrap_or_default().to_string();
+                        r.insert("doc".into(), JValue::Str("<doc>".into()));
+                        docs.push((id, d));
+                    }
+                }
+            }
+        }
+    }
+    (Value::from(&v), docs)
+}
+
+fn json_rows(mut v: Value, list: &str) -> Value {
+    for r in v[list].as_array_mut().into_iter().flatten() {
+        if let Some(d) = r.get_mut("doc") {
+            *d = json!("<doc>");
+        }
+    }
+    v
+}
+
+/// Listings, views and change feeds answered in BJData are written as they are sent (with
+/// documents from their stored bytes when nothing needs rendering): the same rows as the
+/// JSON answers, and each document as the full route reads it.
+#[tokio::test]
+async fn listings_and_changes_in_bjdata_match_json() {
+    let app = setup().await;
+    let b64 = |b: &[u8]| base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b);
+    let mut docs = vec![
+        json!({"_id": "big", "text": "x".repeat(1_500_000), "n": 1}),
+        json!({"_id": "array_apart", "vol": {"_ArrayType_": "uint8", "_ArraySize_": [400],
+               "_ArrayData_": (0..400).map(|i| (i % 251) as u8).collect::<Vec<u8>>()}}),
+        json!({"_id": "with_att", "a": 1, "_attachments": {"f.txt": {"content_type": "text/plain", "data": b64(b"hello")}}}),
+        json!({"_id": "decimal", "t": 0.0000022, "big": 12345678901234567890u64, "é": "café"}),
+        json!({"_id": "_design/d", "views": {"v": {"map": "function (d) { if (d.n !== undefined) emit([d.n, d._id], {n: d.n}); }"},
+                                             "r": {"map": "function (d) { if (d.n !== undefined) emit(d.n % 3, d.n); }", "reduce": "_sum"}}}),
+    ];
+    for i in 0..40 {
+        docs.push(json!({"_id": format!("doc{i:02}"), "n": i, "tags": ["a", i]}));
+    }
+    for d in &docs {
+        let (s, _, b) = call(
+            &app,
+            "PUT",
+            &format!("/db/{}", d["_id"].as_str().unwrap()),
+            &[("content-type", "application/json")],
+            d.to_string().into_bytes(),
+        )
+        .await;
+        assert_eq!(s, 201, "{}", String::from_utf8_lossy(&b));
+    }
+    // a deleted document, and a local one
+    let (_, _, b) = call(&app, "GET", "/db/doc39", &[], vec![]).await;
+    let rev = serde_json::from_slice::<Value>(&b).unwrap()["_rev"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    call(&app, "DELETE", &format!("/db/doc39?rev={rev}"), &[], vec![]).await;
+    call(&app, "PUT", "/db/_local/l", &[], br#"{"x":1}"#.to_vec()).await;
+
+    let full = |id: String| {
+        let app = app.clone();
+        async move {
+            let (_, _, b) = call(&app, "GET", &format!("/db/{}", urlencode(&id)), &[], vec![]).await;
+            let rev = serde_json::from_slice::<Value>(&b).unwrap()["_rev"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let (_, _, b) = call(
+                &app,
+                "GET",
+                &format!("/db/{}?rev={rev}", urlencode(&id)),
+                &[("accept", BJ)],
+                vec![],
+            )
+            .await;
+            lounge_bjdata::decode(&b).unwrap()
+        }
+    };
+    let keys = r#"["doc01","nope","doc39","big","with_att"]"#;
+    let paths = [
+        ("/db/_all_docs".to_string(), "rows"),
+        ("/db/_all_docs?include_docs=true".to_string(), "rows"),
+        (
+            "/db/_all_docs?include_docs=true&descending=true&skip=3&limit=20&update_seq=true".to_string(),
+            "rows",
+        ),
+        (
+            format!("/db/_all_docs?include_docs=true&keys={}", urlencode(keys)),
+            "rows",
+        ),
+        (
+            "/db/_all_docs?include_docs=true&conflicts=true&startkey=%22d%22&endkey=%22doc10%22".to_string(),
+            "rows",
+        ),
+        ("/db/_design_docs?include_docs=true".to_string(), "rows"),
+        ("/db/_local_docs?include_docs=true".to_string(), "rows"),
+        (
+            "/db/_design/d/_view/v?include_docs=true&update_seq=true".to_string(),
+            "rows",
+        ),
+        (
+            "/db/_design/d/_view/v?startkey=%5B5%5D&endkey=%5B9,%7B%7D%5D".to_string(),
+            "rows",
+        ),
+        ("/db/_design/d/_view/r?group=true".to_string(), "rows"),
+        ("/db/_changes?include_docs=true".to_string(), "results"),
+        ("/db/_changes?style=all_docs&limit=7".to_string(), "results"),
+        (
+            "/db/_changes?feed=longpoll&include_docs=true&since=0".to_string(),
+            "results",
+        ),
+    ];
+    for (p, list) in &paths {
+        let (s, ct, j) = call(&app, "GET", p, &[], vec![]).await;
+        assert_eq!((s, ct.as_str()), (200, "application/json"), "{p}");
+        let (s, ct, b) = call(&app, "GET", p, &[("accept", BJ)], vec![]).await;
+        assert_eq!((s, ct.as_str()), (200, BJ), "{p}");
+        let v = lounge_bjdata::decode(&b).unwrap_or_else(|e| panic!("{p}: {e}"));
+        let (rows, found) = split_rows(&v, list);
+        assert_eq!(rows, json_rows(serde_json::from_slice(&j).unwrap(), list), "{p}");
+        for (id, d) in found {
+            if d == JValue::Null || id.starts_with("_local/") || *list == "results" && id == "doc39" {
+                continue;
+            }
+            assert_eq!(d, full(id.clone()).await, "{p}: {id}");
+        }
+    }
+    // a continuous feed: one value per change, then the last sequence
+    let (_, ct, b) = call(
+        &app,
+        "GET",
+        "/db/_changes?feed=continuous&since=0&limit=3&include_docs=true",
+        &[("accept", BJ)],
+        vec![],
+    )
+    .await;
+    assert_eq!(ct, BJ);
+    let vals = lounge_bjdata::decode_all(&b, &Default::default()).unwrap();
+    assert_eq!(vals.len(), 4);
+    let (_, _, j) = call(&app, "GET", "/db/_changes?since=0&limit=3", &[], vec![]).await;
+    let j: Value = serde_json::from_slice(&j).unwrap();
+    for (i, v) in vals[..3].iter().enumerate() {
+        let JValue::Object(o) = v else { panic!("not an object") };
+        assert_eq!(o["seq"].as_str(), j["results"][i]["seq"].as_str());
+        assert!(o.contains_key("doc"));
+    }
+    assert_eq!(
+        Value::from(&vals[3]),
+        json!({"last_seq": j["last_seq"], "pending": j["pending"]})
+    );
+    // eventsource stays text
+    let (_, ct, _) = call(
+        &app,
+        "GET",
+        "/db/_changes?feed=eventsource&since=0&limit=1",
+        &[("accept", BJ)],
+        vec![],
+    )
+    .await;
+    assert_eq!(ct, "text/event-stream");
+}
+
+fn urlencode(s: &str) -> String {
+    s.bytes()
+        .map(|c| match c {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (c as char).to_string(),
+            _ => format!("%{c:02X}"),
+        })
+        .collect()
+}

@@ -232,15 +232,82 @@ pub fn view(h: &DbHandle, ddoc: &str, view: &str, req: &Req) -> ApiResult {
         out.push(b'\n');
         return Ok(crate::util::json_bytes(200, out));
     }
-    let mut out = result_json(&r, with_seq);
-    if with_seq {
-        if let JValue::Object(o) = &mut out {
-            if let Some(JValue::Int(n)) = o.get("update_seq").cloned() {
-                o.insert("update_seq".into(), s(lounge_changes::format_seq(n as u64)));
+    // BJData written as it is sent
+    crate::chunked::respond("application/bjdata", move |out| write_result_bjdata(&r, with_seq, out))
+}
+
+/// A view's result as [`result_json`] shows it, written as BJData without building it.
+fn write_result_bjdata(
+    r: &lounge_views::ViewResult,
+    with_seq: bool,
+    out: &mut crate::chunked::Out,
+) -> Result<(), crate::chunked::Stop> {
+    use lounge_views::ViewResult;
+    let seq = |out: &mut crate::chunked::Out, n: u64| {
+        if with_seq {
+            out.key("update_seq");
+            out.str(&lounge_changes::format_seq(n));
+        }
+    };
+    out.buf.push(b'{');
+    match r {
+        ViewResult::Map {
+            total_rows,
+            offset,
+            rows,
+            update_seq,
+        } => {
+            out.key("total_rows");
+            out.uint(*total_rows)?;
+            out.key("offset");
+            out.uint(*offset)?;
+            seq(out, *update_seq);
+            out.key("rows");
+            out.buf.push(b'[');
+            for row in rows {
+                out.buf.push(b'{');
+                out.key("id");
+                out.str(&row.id);
+                out.key("key");
+                out.value(&row.key)?;
+                out.key("value");
+                out.value(&row.value)?;
+                if let Some(d) = &row.doc {
+                    out.key("doc");
+                    out.value(d)?;
+                }
+                out.buf.push(b'}');
+                out.flush_if_full()?;
+            }
+        }
+        ViewResult::Reduce { rows, update_seq } => {
+            seq(out, *update_seq);
+            out.key("rows");
+            out.buf.push(b'[');
+            for (k, v) in rows {
+                out.buf.push(b'{');
+                out.key("key");
+                out.value(k)?;
+                match v.as_object().and_then(|o| o.get(lounge_views::index::OVERFLOW)) {
+                    Some(reason) => {
+                        out.key("error");
+                        out.str("reduce_overflow_error");
+                        out.key("reason");
+                        out.value(reason)?;
+                    }
+                    None => {
+                        out.key("value");
+                        out.value(v)?;
+                    }
+                }
+                out.buf.push(b'}');
+                out.flush_if_full()?;
             }
         }
     }
-    Ok(req.reply(200, &out))
+    out.buf.push(b']');
+    out.buf.push(b'}');
+    Ok(())
 }
 
 /// A view's result as JSON (`total_rows`, `offset`, `rows`, ...), for a request's query

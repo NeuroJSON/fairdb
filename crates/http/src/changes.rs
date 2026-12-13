@@ -72,6 +72,8 @@ struct Args {
     timeout: Duration,
     /// Documents with readers the user is not among are left out (`doc_readers`).
     doc_filter: Option<std::sync::Arc<crate::access::DocFilter>>,
+    /// Rows in BJData (`Accept: application/bjdata`; not for eventsource).
+    bjdata: bool,
 }
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -240,13 +242,14 @@ fn parse_args(h: &DbHandle, req: &Req) -> Result<Args, ApiError> {
         },
         heartbeat_seq: req.param("heartbeat_seq") == Some("true"),
         timeout: ms("timeout")?.unwrap_or(DEFAULT_TIMEOUT),
+        bjdata: req.wants_bjdata() && feed != Feed::EventSource,
     })
 }
 
 /// One batch of change rows after `since`.
 struct Batch {
-    /// Each row with its sequence (as clients see it).
-    rows: Vec<(String, String)>,
+    /// Each row with its sequence (as clients see it), as JSON text or BJData.
+    rows: Vec<(String, Vec<u8>)>,
     /// The sequence to report or continue from.
     last_seq: SeqVec,
     pending: u64,
@@ -360,7 +363,7 @@ fn collect(h: &DbHandle, a: &Args, since: &SeqVec, limit: u64) -> Result<Batch, 
             let (db, kind) = crate::db_updates::event_of(&c.id).expect("filtered");
             let seq = seq.format();
             let row = obj(vec![("db_name", s(db)), ("type", s(kind)), ("seq", s(&seq))]);
-            rows.push((seq, to_json(&row)));
+            rows.push((seq, row_bytes(a, &row)));
         }
         return Ok(Batch {
             rows,
@@ -382,7 +385,11 @@ fn collect(h: &DbHandle, a: &Args, since: &SeqVec, limit: u64) -> Result<Batch, 
             .iter()
             .map(|(_, c)| (c.id.clone(), c.revs.first().cloned()))
             .collect();
-        h.db.open_docs_text(&list, &o)?.into_iter()
+        if a.bjdata {
+            h.db.open_docs_bjdata(&list, &o)?.into_iter()
+        } else {
+            h.db.open_docs_text(&list, &o)?.into_iter()
+        }
     } else {
         Vec::new().into_iter()
     };
@@ -399,6 +406,10 @@ fn collect(h: &DbHandle, a: &Args, since: &SeqVec, limit: u64) -> Result<Batch, 
         } else {
             None
         };
+        if a.bjdata {
+            rows.push((seq.clone(), bjdata_row(a, &seq, &c, doc, &mut rev_text)));
+            continue;
+        }
         let mut text = Vec::with_capacity(96 + seq.len() + c.id.len() + doc.as_ref().map_or(0, Vec::len));
         text.extend_from_slice(b"{\"seq\":");
         write_json_str(&seq, &mut text);
@@ -436,7 +447,7 @@ fn collect(h: &DbHandle, a: &Args, since: &SeqVec, limit: u64) -> Result<Batch, 
             }
         }
         text.push(b'}');
-        rows.push((seq, String::from_utf8(text).expect("JSON text is UTF-8")));
+        rows.push((seq, text));
     }
     let pending = if a.descending {
         0
@@ -448,6 +459,71 @@ fn collect(h: &DbHandle, a: &Args, since: &SeqVec, limit: u64) -> Result<Batch, 
         last_seq,
         pending,
     })
+}
+
+/// A change row as BJData, with the members and order of the JSON one.
+fn bjdata_row(a: &Args, seq: &str, c: &lounge_db::Change, doc: Option<Vec<u8>>, rev_text: &mut String) -> Vec<u8> {
+    use lounge_bjdata::{write_key, write_string};
+    let mut b = Vec::with_capacity(96 + seq.len() + c.id.len() + doc.as_ref().map_or(0, Vec::len));
+    b.push(b'{');
+    write_key(&mut b, "seq");
+    write_string(&mut b, seq);
+    write_key(&mut b, "id");
+    write_string(&mut b, &c.id);
+    write_key(&mut b, "changes");
+    b.push(b'[');
+    for r in &c.revs {
+        b.push(b'{');
+        write_key(&mut b, "rev");
+        rev_text.clear();
+        r.write_text(rev_text);
+        write_string(&mut b, rev_text);
+        b.push(b'}');
+    }
+    b.push(b']');
+    if c.deleted {
+        write_key(&mut b, "deleted");
+        b.push(b'T');
+    }
+    if a.times {
+        write_key(&mut b, "time");
+        if c.time == 0 {
+            b.push(b'Z');
+        } else {
+            write_string(&mut b, &lounge_db::time::iso(c.time));
+        }
+    }
+    if a.include_docs {
+        write_key(&mut b, "doc");
+        match doc {
+            Some(d) => b.extend_from_slice(&d),
+            None => b.push(b'Z'),
+        }
+    }
+    b.push(b'}');
+    b
+}
+
+/// A row value in the feed's format.
+fn row_bytes(a: &Args, v: &JValue) -> Vec<u8> {
+    if a.bjdata {
+        lounge_bjdata::encode(v, &lounge_bjdata::WriteOptions::storage()).unwrap_or_default()
+    } else {
+        to_json(v).into_bytes()
+    }
+}
+
+/// The end of a BJData feed's results: `last_seq` and `pending` (the object's other
+/// members), without the closing brace.
+fn bjdata_tail(a: &Args, last_seq: &SeqVec, pending: u64) -> Vec<u8> {
+    let mut b = Vec::with_capacity(96);
+    lounge_bjdata::write_key(&mut b, "last_seq");
+    lounge_bjdata::write_string(&mut b, &last_seq.format());
+    if !matches!(a.filter, Filter::DbEvents) {
+        lounge_bjdata::write_key(&mut b, "pending");
+        let _ = lounge_bjdata::encode_into(&JValue::UInt(pending), &lounge_bjdata::WriteOptions::storage(), &mut b);
+    }
+    b
 }
 
 fn js_error(e: lounge_js::Error) -> ApiError {
@@ -483,22 +559,48 @@ async fn stream_or_normal(h: Arc<DbHandle>, args: Args) -> Result<Response, ApiE
     if args.feed == Feed::Normal {
         let (h2, a2) = (h.clone(), args.clone());
         let b = blocking(move || collect(&h2, &a2, &a2.since, a2.limit.unwrap_or(u64::MAX))).await?;
-        let rows: Vec<&str> = b.rows.iter().map(|(_, r)| r.as_str()).collect();
-        let text = format!(
-            "{{\"results\":[\n{}\n],\n\"last_seq\":{}{}}}\n",
-            rows.join(",\n"),
-            to_json(&s(b.last_seq.format())),
-            pending_field(&args, b.pending)
+        if args.bjdata {
+            let mut out = Vec::with_capacity(64 + b.rows.iter().map(|(_, r)| r.len()).sum::<usize>());
+            out.push(b'{');
+            lounge_bjdata::write_key(&mut out, "results");
+            out.push(b'[');
+            for (_, r) in &b.rows {
+                out.extend_from_slice(r);
+            }
+            out.push(b']');
+            out.extend_from_slice(&bjdata_tail(&args, &b.last_seq, b.pending));
+            out.push(b'}');
+            return Ok(respond(Body::from(out), Format::Bjdata));
+        }
+        let mut text = Vec::with_capacity(64 + b.rows.iter().map(|(_, r)| r.len() + 2).sum::<usize>());
+        text.extend_from_slice(b"{\"results\":[\n");
+        for (i, (_, r)) in b.rows.iter().enumerate() {
+            if i > 0 {
+                text.extend_from_slice(b",\n");
+            }
+            text.extend_from_slice(r);
+        }
+        text.extend_from_slice(
+            format!(
+                "\n],\n\"last_seq\":{}{}}}\n",
+                to_json(&s(b.last_seq.format())),
+                pending_field(&args, b.pending)
+            )
+            .as_bytes(),
         );
-        return Ok(respond(Body::from(text), false));
+        return Ok(respond(Body::from(text), Format::Json));
     }
     let (tx, rx) = mpsc::channel::<Bytes>(64);
-    let eventsource = args.feed == Feed::EventSource;
+    let format = match (args.feed, args.bjdata) {
+        (Feed::EventSource, _) => Format::EventSource,
+        (_, true) => Format::Bjdata,
+        _ => Format::Json,
+    };
     tokio::spawn(feed(h, args, tx));
     let stream = futures_util::stream::unfold(rx, |mut rx| async move {
         rx.recv().await.map(|b| (Ok::<Bytes, std::convert::Infallible>(b), rx))
     });
-    Ok(respond(Body::from_stream(stream), eventsource))
+    Ok(respond(Body::from_stream(stream), format))
 }
 
 /// `,"pending":n` after `last_seq`; `/_db_updates` has none.
@@ -567,6 +669,7 @@ pub async fn db_updates(couch: Arc<Couch>, req: Req) -> Result<Response, ApiErro
             heartbeat,
             heartbeat_seq: false,
             timeout: int("timeout")?.map_or(DEFAULT_TIMEOUT, |n| Duration::from_millis(n.max(1))),
+            bjdata: false,
         };
         Ok((h, a))
     })
@@ -576,18 +679,27 @@ pub async fn db_updates(couch: Arc<Couch>, req: Req) -> Result<Response, ApiErro
             "{{\"results\":[\n\n],\n\"last_seq\":{}}}\n",
             to_json(&s(args.since.format()))
         );
-        return Ok(respond(Body::from(text), false));
+        return Ok(respond(Body::from(text), Format::Json));
     }
     stream_or_normal(h, args).await
 }
 
-fn respond(body: Body, eventsource: bool) -> Response {
+/// A feed's media type.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Format {
+    Json,
+    Bjdata,
+    EventSource,
+}
+
+fn respond(body: Body, format: Format) -> Response {
     let mut r = Response::new(body);
     let h = r.headers_mut();
-    let ct = if eventsource {
-        "text/event-stream"
-    } else {
-        "application/json"
+    let eventsource = format == Format::EventSource;
+    let ct = match format {
+        Format::Json => "application/json",
+        Format::Bjdata => "application/bjdata",
+        Format::EventSource => "text/event-stream",
     };
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(ct));
     h.insert(
@@ -601,7 +713,7 @@ fn respond(body: Body, eventsource: bool) -> Response {
 async fn feed(h: Arc<DbHandle>, a: Args, tx: mpsc::Sender<Bytes>) {
     let server = h.server();
     let _counted = server.as_ref().map(|c| c.stats.feed());
-    let send = |t: String| {
+    let send = |t: Vec<u8>| {
         let tx = tx.clone();
         async move { tx.send(Bytes::from(t)).await.is_ok() }
     };
@@ -614,7 +726,15 @@ async fn feed(h: Arc<DbHandle>, a: Args, tx: mpsc::Sender<Bytes>) {
     let mut last_seq = since.clone();
     let mut pending = 0;
     let mut beat_seq: Option<SeqVec> = None;
-    if a.feed == Feed::Longpoll && !send("{\"results\":[\n".into()).await {
+    let head: Vec<u8> = if a.bjdata {
+        let mut b = vec![b'{'];
+        lounge_bjdata::write_key(&mut b, "results");
+        b.push(b'[');
+        b
+    } else {
+        b"{\"results\":[\n".to_vec()
+    };
+    if a.feed == Feed::Longpoll && !send(head).await {
         return;
     }
     'outer: loop {
@@ -625,10 +745,14 @@ async fn feed(h: Arc<DbHandle>, a: Args, tx: mpsc::Sender<Bytes>) {
             Err(_) => break,
         };
         for (seq, row) in &batch.rows {
-            let line = match a.feed {
-                Feed::Continuous => format!("{row}\n"),
-                Feed::EventSource => format!("data: {}\nid: {}\n\n", row, to_json(&s(seq))),
-                _ => format!("{}{}", if sent > 0 { ",\n" } else { "" }, row),
+            // BJData: values one after another, in a list (longpoll) or not (continuous)
+            let line = match (a.feed, a.bjdata) {
+                (Feed::EventSource, _) => {
+                    format!("data: {}\nid: {}\n\n", String::from_utf8_lossy(row), to_json(&s(seq))).into_bytes()
+                }
+                (_, true) => row.clone(),
+                (Feed::Continuous, false) => [row.as_slice(), b"\n"].concat(),
+                _ => [if sent > 0 { b",\n".as_slice() } else { b"" }, row.as_slice()].concat(),
             };
             if !send(line).await {
                 return;
@@ -659,12 +783,24 @@ async fn feed(h: Arc<DbHandle>, a: Args, tx: mpsc::Sender<Bytes>) {
                     let with_seq = a.heartbeat_seq && beat_seq.as_ref() != Some(&last_seq);
                     let seq_json = || to_json(&s(last_seq.format()));
                     let hb = match (a.feed, with_seq) {
-                        (Feed::EventSource, true) => format!("event: heartbeat\ndata: \nid: {}\n\n", seq_json()),
-                        (Feed::EventSource, false) => "event: heartbeat\ndata: \n\n".to_string(),
-                        (Feed::Continuous, true) => {
-                            format!("{{\"seq\":{},\"id\":null,\"changes\":[]}}\n", seq_json())
+                        (Feed::EventSource, true) => format!("event: heartbeat\ndata: \nid: {}\n\n", seq_json()).into_bytes(),
+                        (Feed::EventSource, false) => b"event: heartbeat\ndata: \n\n".to_vec(),
+                        (Feed::Continuous, true) if a.bjdata => {
+                            let mut b = vec![b'{'];
+                            lounge_bjdata::write_key(&mut b, "seq");
+                            lounge_bjdata::write_string(&mut b, &last_seq.format());
+                            lounge_bjdata::write_key(&mut b, "id");
+                            b.push(b'Z');
+                            lounge_bjdata::write_key(&mut b, "changes");
+                            b.extend_from_slice(b"[]}");
+                            b
                         }
-                        _ => "\n".to_string(),
+                        (Feed::Continuous, true) => {
+                            format!("{{\"seq\":{},\"id\":null,\"changes\":[]}}\n", seq_json()).into_bytes()
+                        }
+                        // BJData's no-op marker
+                        _ if a.bjdata => b"N".to_vec(),
+                        _ => b"\n".to_vec(),
                     };
                     if with_seq {
                         beat_seq = Some(last_seq.clone());
@@ -680,18 +816,22 @@ async fn feed(h: Arc<DbHandle>, a: Args, tx: mpsc::Sender<Bytes>) {
             }
         }
     }
-    let end = match a.feed {
-        Feed::Continuous => format!(
+    let end = match (a.feed, a.bjdata) {
+        (Feed::Continuous, true) => [b"{".as_slice(), &bjdata_tail(&a, &last_seq, pending), b"}"].concat(),
+        (Feed::Longpoll, true) => [b"]".as_slice(), &bjdata_tail(&a, &last_seq, pending), b"}"].concat(),
+        (Feed::Continuous, false) => format!(
             "{{\"last_seq\":{}{}}}\n",
             to_json(&s(last_seq.format())),
             pending_field(&a, pending)
-        ),
-        Feed::Longpoll => format!(
+        )
+        .into_bytes(),
+        (Feed::Longpoll, false) => format!(
             "\n],\n\"last_seq\":{}{}}}\n",
             to_json(&s(last_seq.format())),
             pending_field(&a, pending)
-        ),
-        _ => String::new(),
+        )
+        .into_bytes(),
+        _ => Vec::new(),
     };
     if !end.is_empty() {
         send(end).await;

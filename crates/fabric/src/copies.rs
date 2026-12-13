@@ -158,6 +158,10 @@ impl Range {
         self.read(|c| c.open_doc_text(id, o))
     }
 
+    pub fn open_docs_bjdata(&self, list: &[(String, Option<Rev>)], o: &OpenOptions) -> R<Vec<Result<Vec<u8>, Error>>> {
+        self.read(|c| c.open_docs_bjdata(list, o))
+    }
+
     pub fn open_doc_bjdata(&self, id: &str) -> R<Option<(Vec<u8>, Rev)>> {
         self.read(|c| c.open_doc_bjdata(id))
     }

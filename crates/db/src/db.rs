@@ -816,33 +816,25 @@ impl Database {
         if deleted {
             return Err(Error::NotFound("deleted"));
         }
-        let Some(bytes) = r.get(BODIES, &body_key(id, &last))? else {
-            return Ok(None);
-        };
-        let Some(fields) = StoredBody::fields_without_atts(&bytes)? else {
-            return Ok(None);
-        };
-        let ro = lounge_bjdata::ReadOptions::default();
-        if lounge_bjdata::has_no_ext(&fields, &ro) != Some(true) {
-            return Ok(None);
-        }
-        let Some(members) = lounge_bjdata::object_members(&fields, &ro) else {
-            return Ok(None);
-        };
-        let mut out = Vec::with_capacity(fields.len() + id.len() + 64);
-        out.push(b'{');
-        lounge_bjdata::write_key(&mut out, "_id");
-        lounge_bjdata::write_string(&mut out, id);
-        lounge_bjdata::write_key(&mut out, "_rev");
-        let mut rev = String::with_capacity(48);
-        last.write_text(&mut rev);
-        lounge_bjdata::write_string(&mut out, &rev);
-        for (k, range) in members {
-            lounge_bjdata::write_key(&mut out, &k);
-            out.extend_from_slice(&fields[range]);
-        }
-        out.push(b'}');
-        Ok(Some((out, last)))
+        Ok(body_bjdata(&r, id, &last, false)?.map(|out| (out, last)))
+    }
+
+    /// Documents (each at its revision, else its winner) as BJData, in one snapshot: from
+    /// the stored bytes when nothing in them needs rendering, else read and encoded.
+    pub fn open_docs_bjdata(
+        &self,
+        list: &[(String, Option<Rev>)],
+        o: &OpenOptions,
+    ) -> Result<Vec<Result<Vec<u8>, Error>>, Error> {
+        let r = self.store().read()?;
+        let mut o = o.clone();
+        Ok(list
+            .iter()
+            .map(|(id, rev)| {
+                o.rev = rev.clone();
+                open_doc_bjdata_in(&r, id, &o)
+            })
+            .collect())
     }
 
     /// Documents (each at the revision given, else its winner), in one snapshot: what a feed
@@ -893,6 +885,68 @@ pub struct DocText {
 /// [`open_doc_in`] as JSON text. A body with nothing JSON shows another way (attachments,
 /// N-D arrays, array data stored apart), opened with none of the members that need its
 /// history, is written straight from its stored bytes.
+/// A document as BJData ([`Database::open_docs_bjdata`]).
+fn open_doc_bjdata_in(r: &(impl Reader + ?Sized), id: &str, o: &OpenOptions) -> Result<Vec<u8>, Error> {
+    let b = r.get(BY_ID, id.as_bytes())?.ok_or(Error::NotFound("missing"))?;
+    // one unbranched path (so no conflicts to list), nothing that needs the path
+    if !o.revs && !o.revs_info && !o.local_seq && !o.times {
+        if let Some((last, Some(deleted))) = FullDocInfo::peek_last(&b)? {
+            if o.rev.as_ref().is_none_or(|r| *r == last) {
+                if o.rev.is_none() && deleted {
+                    return Err(Error::NotFound("deleted"));
+                }
+                if let Some(out) = body_bjdata(r, id, &last, deleted)? {
+                    return Ok(out);
+                }
+            }
+        }
+    }
+    let o = OpenOptions {
+        binary: true,
+        ..o.clone()
+    };
+    let d = open_doc_in(r, id, &o)?;
+    lounge_bjdata::encode(&JValue::Object(d), &lounge_bjdata::WriteOptions::storage())
+        .map_err(|e| Error::Corrupt(e.to_string()))
+}
+
+/// A stored revision as BJData: `_id`, `_rev`, the stored members as they are and
+/// `_deleted`; None when it is not stored or something in it needs rendering (attachments,
+/// array data stored apart).
+fn body_bjdata(r: &(impl Reader + ?Sized), id: &str, rev: &Rev, deleted: bool) -> Result<Option<Vec<u8>>, Error> {
+    let Some(bytes) = r.get(BODIES, &body_key(id, rev))? else {
+        return Ok(None);
+    };
+    let Some(fields) = StoredBody::fields_without_atts(&bytes)? else {
+        return Ok(None);
+    };
+    let ro = lounge_bjdata::ReadOptions::default();
+    if lounge_bjdata::has_no_ext(&fields, &ro) != Some(true) {
+        return Ok(None);
+    }
+    let Some(members) = lounge_bjdata::object_members(&fields, &ro) else {
+        return Ok(None);
+    };
+    let mut out = Vec::with_capacity(fields.len() + id.len() + 64);
+    out.push(b'{');
+    lounge_bjdata::write_key(&mut out, "_id");
+    lounge_bjdata::write_string(&mut out, id);
+    lounge_bjdata::write_key(&mut out, "_rev");
+    let mut text = String::with_capacity(48);
+    rev.write_text(&mut text);
+    lounge_bjdata::write_string(&mut out, &text);
+    for (k, range) in members {
+        lounge_bjdata::write_key(&mut out, &k);
+        out.extend_from_slice(&fields[range]);
+    }
+    if deleted {
+        lounge_bjdata::write_key(&mut out, "_deleted");
+        out.push(b'T');
+    }
+    out.push(b'}');
+    Ok(Some(out))
+}
+
 pub(crate) fn open_doc_text_in(r: &(impl Reader + ?Sized), id: &str, o: &OpenOptions) -> Result<DocText, Error> {
     let b = r.get(BY_ID, id.as_bytes())?.ok_or(Error::NotFound("missing"))?;
     // one unbranched path, its last revision asked for (or the winner), with nothing that

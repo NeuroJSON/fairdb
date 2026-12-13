@@ -12,6 +12,7 @@ mod auth;
 mod bjfile;
 mod bundle;
 mod changes;
+mod chunked;
 mod cluster;
 pub mod couch;
 mod crossfind;
