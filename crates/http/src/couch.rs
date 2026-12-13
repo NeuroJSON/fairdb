@@ -131,7 +131,7 @@ pub struct Couch {
     pub uuid: String,
     /// Signs session cookies (`[chttpd_auth] secret`).
     pub secret: String,
-    dbs: Mutex<HashMap<String, Arc<DbHandle>>>,
+    dbs: OpenDbs,
     counter: AtomicU64,
     /// Passwords already checked: name -> (the stored hash checked against, sha256 of the
     /// password), so that pbkdf2 runs once per password (`couch_passwords_cache`).
@@ -212,6 +212,25 @@ fn db_name_of(file: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+/// The open databases of a server. Dropped with the server, they release their index files
+/// and search engines, kept in process-wide registries (a server started again in the same
+/// process opens them anew).
+#[derive(Default)]
+struct OpenDbs(Mutex<HashMap<String, Arc<DbHandle>>>);
+
+impl Drop for OpenDbs {
+    fn drop(&mut self) {
+        let dbs = std::mem::take(self.0.get_mut().unwrap_or_else(|e| e.into_inner()));
+        for h in dbs.values() {
+            h.notifier.close();
+            for d in h.db.local_shards() {
+                lounge_views::files::forget(d.instance(), None, false);
+                lounge_search::engine::forget(d.instance());
+            }
+        }
+    }
+}
+
 impl Couch {
     pub fn new(config: Config) -> std::io::Result<Arc<Couch>> {
         if let Some(dir) = &config.data_dir {
@@ -241,7 +260,7 @@ impl Couch {
             usage,
             uuid: String::new(),
             secret: String::new(),
-            dbs: Mutex::new(HashMap::new()),
+            dbs: OpenDbs::default(),
             counter: AtomicU64::new(0),
             pw_cache: Mutex::new(HashMap::new()),
             uuid_state: Default::default(),
@@ -367,7 +386,7 @@ impl Couch {
     }
 
     pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<DbHandle>>> {
-        self.dbs.lock().unwrap_or_else(|e| e.into_inner())
+        self.dbs.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// A handle of a database opened with these shards (the shard map's).
