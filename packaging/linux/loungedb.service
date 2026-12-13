@@ -1,0 +1,21 @@
+[Unit]
+Description=LoungeDB, a CouchDB-compatible document database
+Documentation=https://github.com/fangq/loungedb
+After=network.target
+
+[Service]
+Type=simple
+User=loungedb
+Group=loungedb
+ExecStart=/usr/bin/loungedb --config /etc/loungedb/loungedb.ini --data /var/lib/loungedb
+Restart=on-failure
+RestartSec=2
+LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/loungedb
+
+[Install]
+WantedBy=multi-user.target

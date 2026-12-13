@@ -1,0 +1,9 @@
+#!/bin/sh
+# before removing (deb prerm "remove", rpm %preun with 0 left): the service stopped
+set -e
+if [ "${1:-remove}" = remove ] || [ "${1:-}" = 0 ]; then
+    if [ -d /run/systemd/system ]; then
+        systemctl disable --now loungedb >/dev/null 2>&1 || true
+    fi
+fi
+exit 0

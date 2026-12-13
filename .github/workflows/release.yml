@@ -1,0 +1,214 @@
+name: Release
+
+# Packages for a tag v*: Linux (.deb, .rpm, .tar.gz; x86_64 and aarch64, glibc 2.28 or later),
+# macOS (.pkg, .tar.gz; one universal binary), Windows (Inno Setup installer, .zip). Each is
+# installed or started and asked for a page before it is kept. A tag makes a draft release
+# with them (and SHA256SUMS) to be checked and published by hand; a manual run only builds.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # the toolchain releases are built with
+  RELEASE_TOOLCHAIN: "1.91"
+
+jobs:
+  fauxton:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: build Fauxton (in a node container)
+        run: scripts/build-fauxton.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fauxton
+          path: share/www
+          if-no-files-found: error
+
+  linux:
+    needs: fauxton
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: x86_64
+          - runner: ubuntu-22.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+      # built against glibc 2.28 (Rocky Linux 8), so it runs on RHEL/Rocky 8+, Debian 10+,
+      # Ubuntu 18.04+ (a static musl build was 15-75% slower)
+      - name: build (in Rocky Linux 8)
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src -e CARGO_TERM_COLOR=always rockylinux:8 bash -c "
+            set -e
+            dnf install -y -q gcc gcc-c++ make >/dev/null
+            curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default-toolchain $RELEASE_TOOLCHAIN
+            . \$HOME/.cargo/env
+            cargo build --release --locked -p loungedb
+            chown -R $(id -u):$(id -g) target"
+      - name: packaging tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq rpm file binutils
+      - uses: actions/download-artifact@v4
+        with:
+          name: fauxton
+          path: www
+      - name: packages
+        run: packaging/linux/build.sh target/release/loungedb www dist
+      - name: smoke test (the tar file, then the .deb as a service)
+        run: |
+          set -eux
+          objdump -T target/release/loungedb | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
+          mkdir t && tar -C t -xzf dist/loungedb-*-linux-*.tar.gz
+          bin=$(echo t/loungedb-*/bin/loungedb)
+          "$bin" --data t/data --admin adm:pw 2>t/err & sleep 2
+          curl -fsS -m 10 http://127.0.0.1:5984/_up
+          curl -fsS -m 10 -o /dev/null http://127.0.0.1:5984/_utils/
+          kill -TERM %1; wait
+          sudo apt-get install -y -qq ./dist/loungedb_*.deb
+          sudo systemctl start loungedb && sleep 2
+          curl -fsS -m 10 http://127.0.0.1:5984/_up
+          curl -fsS -m 10 -o /dev/null http://127.0.0.1:5984/_utils/
+          sudo systemctl stop loungedb
+          sudo apt-get remove -y -qq loungedb
+      - name: smoke test (the .rpm on Rocky Linux 8)
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" rockylinux:8 bash -c "
+            set -e
+            dnf install -y -q /dist/loungedb-*.rpm
+            su -s /bin/sh loungedb -c 'loungedb --config /etc/loungedb/loungedb.ini --data /var/lib/loungedb' 2>/tmp/err &
+            sleep 2
+            curl -fsS -m 10 http://127.0.0.1:5984/_up
+            curl -fsS -m 10 -o /dev/null http://127.0.0.1:5984/_utils/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  macos:
+    needs: fauxton
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RELEASE_TOOLCHAIN }}
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - name: build (arm64 and x86_64, joined)
+        run: |
+          set -eux
+          cargo build --release --locked -p loungedb --target aarch64-apple-darwin
+          cargo build --release --locked -p loungedb --target x86_64-apple-darwin
+          lipo -create -output loungedb \
+            target/aarch64-apple-darwin/release/loungedb target/x86_64-apple-darwin/release/loungedb
+          lipo -info loungedb
+      - uses: actions/download-artifact@v4
+        with:
+          name: fauxton
+          path: www
+      - name: packages
+        run: packaging/macos/build.sh loungedb www dist
+      - name: smoke test (the installer, then the service)
+        run: |
+          set -eux
+          sudo installer -pkg dist/loungedb-*-macos-universal.pkg -target /
+          /usr/local/bin/loungedb --version 2>&1 | grep -q loungedb
+          sudo launchctl bootstrap system /Library/LaunchDaemons/org.neurojson.loungedb.plist
+          for _ in $(seq 10); do curl -fsS -m 5 http://127.0.0.1:5984/_up && break; sleep 1; done
+          curl -fsS -m 10 -o /dev/null http://127.0.0.1:5984/_utils/
+          sudo launchctl bootout system/org.neurojson.loungedb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*
+          if-no-files-found: error
+
+  windows:
+    needs: fauxton
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RELEASE_TOOLCHAIN }}
+      - name: build
+        run: cargo build --release --locked -p loungedb
+      - uses: actions/download-artifact@v4
+        with:
+          name: fauxton
+          path: dist/windows/share/www
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y }
+      - name: installer and zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          Copy-Item target\release\loungedb.exe dist\windows\
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" packaging\windows\loungedb.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $zip = "loungedb-$version-windows-x86_64"
+          New-Item -ItemType Directory "dist\$zip" | Out-Null
+          Copy-Item -Recurse dist\windows\* "dist\$zip\"
+          Copy-Item packaging\loungedb.ini, README.md, LICENSE, NOTICE "dist\$zip\"
+          Compress-Archive -Path "dist\$zip" -DestinationPath "dist\$zip.zip"
+          Remove-Item -Recurse "dist\$zip", dist\windows
+      - name: smoke test (installed for this user, started, asked)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $setup = Get-ChildItem dist\*-setup.exe | Select-Object -First 1
+          Start-Process -Wait -FilePath $setup.FullName -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/CURRENTUSER", "/TASKS=addtopath", "/NORUN"
+          $app = "$env:LOCALAPPDATA\Programs\LoungeDB"
+          if (-not (Test-Path "$app\loungedb.exe")) { throw "not installed in $app" }
+          if (-not (Test-Path "$app\share\www\index.html")) { throw "no Fauxton in $app" }
+          $path = [Environment]::GetEnvironmentVariable("Path", "User")
+          if ($path -notlike "*$app*") { throw "not on the PATH: $path" }
+          $p = Start-Process -PassThru -FilePath "$app\loungedb.exe" -ArgumentList "--config", "`"$app\loungedb.ini`"", "--data", "`"$env:LOCALAPPDATA\LoungeDB\data`""
+          Start-Sleep 3
+          (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:5984/_up).Content
+          (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:5984/_utils/).StatusCode
+          Stop-Process $p
+          Start-Process -Wait -FilePath "$app\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES"
+          $path = [Environment]::GetEnvironmentVariable("Path", "User")
+          if ($path -like "*$app*") { throw "still on the PATH after uninstalling: $path" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    needs: [linux, macos, windows]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: "{linux-*,macos,windows}"
+          merge-multiple: true
+      - name: draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eux
+          cd dist && sha256sum -- * > SHA256SUMS && cd ..
+          version=${GITHUB_REF_NAME#v}
+          # this version's part of the changelog
+          awk -v v="$version" '$0 ~ "^## \\[" v "\\]" {on=1; next} /^## \[/ {on=0} on' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" --draft --title "LoungeDB $version" --notes-file notes.md dist/*

@@ -1,0 +1,13 @@
+#!/bin/sh
+# After installing: the settings file (kept if there is one), the data and log directories
+# for the service (run as the system's "daemon" user). The service is not started: see the
+# README ("Installation").
+set -e
+ETC=/usr/local/etc/loungedb
+[ -f "$ETC/loungedb.ini" ] || cp "$ETC/loungedb.ini.default" "$ETC/loungedb.ini"
+mkdir -p /usr/local/var/loungedb /usr/local/var/log
+chown daemon:daemon /usr/local/var/loungedb
+chmod 750 /usr/local/var/loungedb
+touch /usr/local/var/log/loungedb.log
+chown daemon:daemon /usr/local/var/log/loungedb.log
+exit 0

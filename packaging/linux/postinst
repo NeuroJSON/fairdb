@@ -1,0 +1,21 @@
+#!/bin/sh
+# after installing (deb postinst "configure", rpm %post): the service account and the data
+# directory; the service is not started (enable it once an admin is set, or for local use)
+set -e
+if [ "${1:-configure}" = configure ] || [ "${1:-}" -ge 1 ] 2>/dev/null; then
+    getent group loungedb >/dev/null || groupadd --system loungedb
+    getent passwd loungedb >/dev/null ||
+        useradd --system --gid loungedb --home-dir /var/lib/loungedb --no-create-home \
+            --shell /usr/sbin/nologin --comment "LoungeDB" loungedb
+    mkdir -p /var/lib/loungedb
+    chown loungedb:loungedb /var/lib/loungedb
+    chmod 750 /var/lib/loungedb
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+    if [ ! -e /var/lib/loungedb/local.ini ]; then
+        echo "LoungeDB: start it with  sudo systemctl enable --now loungedb"
+        echo "LoungeDB: then open http://127.0.0.1:5984/_utils/ and make an admin (Setup)"
+    fi
+fi
+exit 0

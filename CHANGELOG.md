@@ -1,0 +1,48 @@
+# Changelog
+
+All notable changes to LoungeDB. Versions follow [Semantic Versioning](https://semver.org);
+see the README's [Upgrades](README.md#upgrades) for what a version promises about files.
+
+## [0.1.0] - 2026-12-13
+
+The first release: one server, written in Rust, that answers CouchDB 3's HTTP API and
+replication protocol, and stores documents as BJData.
+
+### CouchDB compatibility
+
+- Documents and revisions, attachments, `_changes` (normal, longpoll, continuous,
+  eventsource), views (JavaScript map/reduce, built-in reduces), Mango (`_find`, `_index`,
+  `_explain`), users, `_security`, validation, show/list/update functions, the replicator and
+  its scheduler, `_search` and `_nouveau` (tantivy in the server, no Java service), and
+  clustering (shards, copies on several nodes, shard moves and splits).
+- CouchDB's Elixir integration suite passes in full (572 of 572) on one shard, four, and a
+  node of a cluster; PouchDB's suites pass as they pass against CouchDB; CouchDB 3.5 and
+  LoungeDB replicate with each other both ways; Fauxton runs on it unchanged.
+- Not implemented: partitioned databases, rewrite functions, `_temp_view`, Erlang and
+  CoffeeScript query servers (see the README's
+  [Compatibility](README.md#compatibility-with-couchdb)).
+
+### Beyond CouchDB
+
+- BJData in and out (`application/bjdata`), N-D arrays stored in tiles and read or written
+  by region (`_region`), single members read without decoding the rest (`_jpath`).
+- MongoDB's aggregation pipeline (`_aggregate`) with Atlas-style `$search`, search over view
+  rows, `_find` on views and across databases, document times, folders (`_tree`), original
+  files and bundles, snapshots with content-hash identifiers, usage counts, change hooks,
+  access levels.
+- Automatic compaction after CouchDB's smoosh; values compressed at rest, large ones in an
+  append-only value log.
+
+### Operations
+
+- Packages: `.deb`, `.rpm` and `.tar.gz` for Linux (x86_64, aarch64; a systemd service),
+  a `.pkg` for macOS (universal; a launchd service), an installer and a `.zip` for Windows.
+  Fauxton is included in each.
+- Without a server admin the server listens on loopback addresses only (`--admin-party`
+  to override); request headers and idle connections time out (`[chttpd] header_timeout`);
+  `/_node/_local/_config` changes are saved in `<data dir>/local.ini`; SIGTERM stops the
+  server cleanly.
+- Tested beyond the suites: fuzzing (corpus replayed by `cargo test`), and a crash test that
+  kills the server under writes and checks every acknowledged write afterwards.
+
+[0.1.0]: https://github.com/fangq/loungedb/releases/tag/v0.1.0

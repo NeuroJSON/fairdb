@@ -72,3 +72,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: clippy (stable)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  # known vulnerabilities in dependencies (.cargo/audit.toml lists the ones judged not to
+  # apply): reported, not failing the build, as a new advisory can appear on any day
+  audit:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v5
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - name: cargo audit
+        run: cargo audit

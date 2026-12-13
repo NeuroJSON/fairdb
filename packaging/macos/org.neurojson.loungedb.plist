@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>org.neurojson.loungedb</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/local/bin/loungedb</string>
+        <string>--config</string>
+        <string>/usr/local/etc/loungedb/loungedb.ini</string>
+        <string>--data</string>
+        <string>/usr/local/var/loungedb</string>
+    </array>
+    <key>UserName</key>
+    <string>daemon</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>StandardErrorPath</key>
+    <string>/usr/local/var/log/loungedb.log</string>
+    <key>SoftResourceLimits</key>
+    <dict>
+        <key>NumberOfFiles</key>
+        <integer>65536</integer>
+    </dict>
+</dict>
+</plist>

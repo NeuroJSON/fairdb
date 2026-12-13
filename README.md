@@ -38,6 +38,7 @@
 - [Document sizes](#document-sizes)
 - [Usage counts](#usage-counts)
 - [Configuration](#configuration)
+- [Running a server](#running-a-server)
 - [Compatibility with CouchDB](#compatibility-with-couchdb)
 - [Performance](#performance)
 - [Design](#design)
@@ -306,6 +307,44 @@ inside LoungeDB with no separate search service.
 | `GET /{db}/_hooks`, `POST /{db}/_hooks/{ddoc}/{name}?since=now\|0` | each hook's state; moves where a hook resumes | [Change hooks](#change-hooks) |
 
 ## Installation
+
+### Packages
+
+Each [release](https://github.com/fangq/loungedb/releases) has packages with Fauxton,
+CouchDB's web interface, included:
+
+| system | file | installs |
+|---|---|---|
+| Debian, Ubuntu (x86_64, arm64) | `loungedb_VERSION_amd64.deb`, `..._arm64.deb` | `sudo apt install ./loungedb_*.deb` |
+| RHEL, Rocky, Alma, Fedora | `loungedb-VERSION-1.x86_64.rpm`, `...aarch64.rpm` | `sudo dnf install ./loungedb-*.rpm` |
+| any Linux (glibc 2.28 or later) | `loungedb-VERSION-linux-ARCH.tar.gz` | unpack; `bin/loungedb --data ./data` |
+| macOS 11 or later (Apple silicon and Intel) | `loungedb-VERSION-macos-universal.pkg`, `.tar.gz` | open the `.pkg` |
+| Windows 10 or later (x64) | `loungedb-VERSION-windows-x86_64-setup.exe`, `.zip` | run the installer |
+
+- **Linux packages** install `/usr/bin/loungedb`, the settings `/etc/loungedb/loungedb.ini`
+  (kept on upgrades), the data directory `/var/lib/loungedb` (kept on removal), a
+  `loungedb` system account and a systemd service, which is not started until you say so:
+  `sudo systemctl enable --now loungedb`. Logs: `journalctl -u loungedb`.
+- **macOS**: the `.pkg` installs `/usr/local/bin/loungedb`, the settings
+  `/usr/local/etc/loungedb/loungedb.ini`, the data directory `/usr/local/var/loungedb` and a
+  launchd service (run as the system's `daemon` user), not started:
+  `sudo launchctl bootstrap system /Library/LaunchDaemons/org.neurojson.loungedb.plist`
+  (`bootout system/org.neurojson.loungedb` stops it). Logs: `/usr/local/var/log/loungedb.log`.
+  The packages are not signed by Apple yet: open the `.pkg` with right-click, Open (or
+  allow it under System Settings, Privacy & Security); for the `.tar.gz`, run
+  `xattr -dr com.apple.quarantine loungedb-*` first.
+- **Windows**: the installer needs no administrator rights (it can also install for all
+  users). Start menu shortcuts start the server in a console window (close it to stop) and
+  open Fauxton; options add `loungedb` to the PATH and start the server at login. Data goes
+  to `%LOCALAPPDATA%\LoungeDB\data`, and is kept when LoungeDB is uninstalled. The installer
+  is not signed yet: Windows may ask you to confirm ("More info", "Run anyway").
+
+Each starts the server on `http://127.0.0.1:5984/`. Open `http://127.0.0.1:5984/_utils/` and
+make the first server admin under "Setup" (it is saved in `local.ini` in the data
+directory); to serve other machines, set `bind_address` in the settings file and see
+[Running a server](#running-a-server).
+
+### From source
 
 LoungeDB needs Rust 1.90 or newer (from [rustup](https://rustup.rs) or your system).
 
@@ -1283,6 +1322,83 @@ settings (`priority`, `min_priority`, `max_priority`, `min_size`, `max_size`, `m
 `concurrency`, `from`, `to`), `[smoosh.ignore]` leaves databases alone, and
 `[smoosh] enabled = false` turns it off. Compactions in progress are in `/_active_tasks`;
 `/_node/_local/_smoosh/status` shows the queues.
+
+## Running a server
+
+### Security defaults
+
+- Without a server admin, every request is an admin's (an "admin party"). The server then
+  listens on loopback addresses only, and refuses to start on any other unless given
+  `--admin-party`. Make an admin with `--admin NAME:PASSWORD`, `[admins]` in a settings
+  file, or Fauxton's Setup.
+- New databases are readable by server admins only until their `_security` says otherwise
+  (`[couchdb] default_security = admin_only`, as in CouchDB 3).
+- A client has `[chttpd] header_timeout` (60 seconds) to send a request's headers, and a
+  connection idle for as long is closed.
+- `local.ini` (admins' password hashes) and `.secret` (which signs session cookies) in the
+  data directory are readable by their owner only. See [SECURITY.md](SECURITY.md) for how to
+  report a vulnerability.
+
+### HTTPS behind a reverse proxy
+
+LoungeDB speaks plain HTTP. To serve other machines, put a reverse proxy that terminates
+TLS in front of it, and keep LoungeDB on `127.0.0.1`. With nginx:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name db.example.org;
+    ssl_certificate     /etc/letsencrypt/live/db.example.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/db.example.org/privkey.pem;
+    client_max_body_size 4g;              # attachments and bulk writes
+    location / {
+        proxy_pass http://127.0.0.1:5984;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;              # _changes feeds and large listings stream
+        proxy_request_buffering off;      # uploads go straight through
+        proxy_read_timeout 1h;            # long-poll and continuous feeds
+    }
+}
+```
+
+With Caddy, which gets certificates by itself:
+
+```text
+db.example.org {
+    reverse_proxy 127.0.0.1:5984 {
+        flush_interval -1
+    }
+}
+```
+
+### Backups
+
+- **Replication**, while the server runs: replicate each database to another LoungeDB or
+  CouchDB server (`POST /_replicate` with `"create_target": true`, or a continuous
+  `_replicator` document). Documents, revisions, attachments and design documents are
+  copied; `_security` and `_local` documents are not, and indexes are built again there.
+- **The data directory**, whole: with the server stopped, copy it; while it runs, take an
+  atomic file-system snapshot of it (LVM, ZFS, btrfs, APFS): the files are written so that a
+  copy taken at any instant opens as after a crash, with every acknowledged write in it (the
+  crash test in [Testing](#testing) checks this). A plain `cp -r` of a running server is not
+  a backup: its files are copied at different moments.
+- What is in it: per database, `NAME.redb` and its value log `NAME.redb.log.N` (they belong
+  together), and `.NAME_design/` (indexes, which can be built again); for the server,
+  `local.ini`, `.secret` and `.server_uuid`, and the system databases (`_users`,
+  `_replicator`, `_dbs`).
+
+### Upgrades
+
+- From 0.1.0 on, a release opens the files of every earlier release, and upgrades them in
+  place where its layout changed (in the background, as compaction does). A file a newer
+  release has upgraded may not open in an older one: back the data directory up before
+  upgrading. Indexes may be built again after an upgrade.
+- Packages upgrade in place: install the new one over the old. The settings file and the
+  data directory are kept.
+- `GET /{db}` reports the file layout as `disk_format_version`.
 
 ## Compatibility with CouchDB
 
