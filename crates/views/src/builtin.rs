@@ -193,7 +193,10 @@ mod tests {
     fn recognizes_the_source() {
         assert_eq!(Builtin::of("_datalinks"), Some(Builtin::DataLinks));
         assert_eq!(Builtin::of(VIEW_LINKS), Some(Builtin::DataLinks));
-        assert_eq!(Builtin::of(&VIEW_LINKS.replace('\n', "\r\n")), Some(Builtin::DataLinks));
+        // (a Windows checkout may have given the file CRLF line ends already)
+        let lf = VIEW_LINKS.replace("\r\n", "\n");
+        assert_eq!(Builtin::of(&lf), Some(Builtin::DataLinks));
+        assert_eq!(Builtin::of(&lf.replace('\n', "\r\n")), Some(Builtin::DataLinks));
         assert_eq!(Builtin::of(&format!("{VIEW_LINKS}// changed")), None);
         assert_eq!(Builtin::of("function(doc){ emit(1,1); }"), None);
     }

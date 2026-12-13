@@ -1089,7 +1089,7 @@ fn ranges_json(ranges: &[(String, Vec<(String, u64)>)], flavor: Flavor, top: usi
             // Lucene's top children: by count, none of zero
             Flavor::Nouveau => {
                 let mut l: Vec<&(String, u64)> = list.iter().filter(|(_, n)| *n > 0).collect();
-                l.sort_by(|a, b| b.1.cmp(&a.1));
+                l.sort_by_key(|x| std::cmp::Reverse(x.1));
                 l.truncate(top);
                 for (label, n) in l {
                     m.insert(label.as_str().into(), JValue::UInt(*n));

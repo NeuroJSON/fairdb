@@ -326,7 +326,7 @@ fn counted_containers_as_json_and_by_path() {
     assert!(lounge_bjdata::decode(&[b'{', b'#', b'U', 200]).is_err());
     let mut bad = vec![b'{'];
     bad.extend(key("a"));
-    bad.extend([b'N', b'T', b'}']);
+    bad.extend(*b"NT}");
     assert!(lounge_bjdata::decode(&bad).is_err());
     let mut out = Vec::new();
     assert!(write_json_value(&[b'[', b'#', b'U', 200], &ro, &mut out).is_none());
