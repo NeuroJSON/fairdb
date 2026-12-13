@@ -800,3 +800,143 @@ async fn v_ddoc(app: &axum::Router) -> String {
         .map(|i| i["ddoc"].as_str().unwrap().to_string())
         .unwrap()
 }
+
+/// Each malformed parameter of `_search` and `_nouveau` is refused with a reason; the
+/// index's size and info, the analyzers by GET, and the methods each endpoint takes.
+#[tokio::test]
+async fn search_parameters_refused_and_info() {
+    let app = setup("/db").await;
+    for (extra, status) in [
+        ("q=*:*&limit=201", 400),
+        ("q=*:*&limit=-1", 400),
+        ("q=*:*&limit=x", 400),
+        ("q=*:*&include_docs=maybe", 400),
+        ("q=*:*&stale=no", 400),
+        ("q=*:*&counts=3", 400),
+        ("q=*:*&counts=%5B3%5D", 400),
+        ("q=*:*&drilldown=%5B3%5D", 400),
+        ("q=*:*&group_field=modality&group_limit=0", 400),
+        ("q=*:*&group_field=modality&group_limit=201", 400),
+        ("q=*:*&sort=%7B", 400),
+        ("q=*:*&partition=p", 400),
+        ("q=*:*&include_docs=true&limit=1", 200),
+        ("q=*:*&stale=ok", 200),
+        ("limit=1", 400),
+    ] {
+        let (s, v) = call(&app, "GET", &format!("/db/_design/s/_search/ds?{extra}"), None).await;
+        assert_eq!(s, status, "{extra}: {v}");
+    }
+    let (s, v) = call(&app, "POST", "/db/_design/s/_search/ds", Some(json!({"q": 3}))).await;
+    assert_eq!(s, 400, "{v}");
+    let (s, v) = call(
+        &app,
+        "POST",
+        "/db/_design/s/_search/ds",
+        Some(json!({"query": "*:*", "include_docs": "true", "limit": 2})),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert!(v["rows"][0]["doc"].is_object());
+    assert_eq!(
+        call(&app, "PUT", "/db/_design/s/_search/ds", Some(json!({}))).await.0,
+        405
+    );
+    for (body, status) in [
+        (json!({}), 400),
+        (json!({"q": "*:*", "limit": 0}), 400),
+        (json!({"q": "*:*", "limit": "x"}), 400),
+        (json!({"q": "*:*", "top_n": 0}), 400),
+        (json!({"q": "*:*", "ranges": [1]}), 400),
+        (json!({"q": "*:*", "update": "maybe"}), 400),
+        (json!({"q": "*:*", "partition": "p"}), 400),
+        // not built yet, and asked not to build: not found; built, then answered
+        (json!({"q": "*:*", "update": false}), 404),
+        (json!({"q": "*:*"}), 200),
+        (
+            json!({"q": "*:*", "locale": "de", "update": false, "bookmark": ""}),
+            200,
+        ),
+    ] {
+        let (s, v) = call(&app, "POST", "/db/_design/s/_nouveau/ds", Some(body.clone())).await;
+        assert_eq!(s, status, "{body}: {v}");
+    }
+    // size and info
+    let (s, v) = call(&app, "GET", "/db/_design/s/_search_disk_size/ds", None).await;
+    assert_eq!(s, 200, "{v}");
+    assert!(v["search_index"]["disk_size"].is_u64(), "{v}");
+    assert_eq!(
+        call(&app, "POST", "/db/_design/s/_search_info/ds", Some(json!({})))
+            .await
+            .0,
+        405
+    );
+    assert_eq!(
+        call(&app, "GET", "/db/_design/s/_search_info/nonesuch", None).await.0,
+        404
+    );
+    call(
+        &app,
+        "PUT",
+        "/db/_design/v",
+        Some(json!({"views": {"v": {"map": "function(d) { emit(d._id, null); }"}}})),
+    )
+    .await;
+    let (s, v) = call(&app, "GET", "/db/_index_info?type=view,search,nouveau", None).await;
+    assert_eq!(s, 200, "{v}");
+    assert!(v.to_string().contains("_design/v"), "{v}");
+    assert_eq!(call(&app, "POST", "/db/_index_info", Some(json!({}))).await.0, 405);
+    assert_eq!(call(&app, "GET", "/db/_search_cleanup", None).await.0, 405);
+    // analyzers by GET; refused forms
+    let (s, v) = call(
+        &app,
+        "GET",
+        "/_search_analyze?analyzer=standard&text=Hello%20World",
+        None,
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["tokens"], json!(["hello", "world"]));
+    assert_eq!(
+        call(&app, "GET", "/_nouveau_analyze?analyzer=standard&text=x", None)
+            .await
+            .0,
+        405
+    );
+    assert_eq!(
+        call(&app, "POST", "/_search_analyze", Some(json!({"analyzer": "standard"})))
+            .await
+            .0,
+        400
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/_search_analyze",
+            Some(json!({"analyzer": "standard", "text": 3}))
+        )
+        .await
+        .0,
+        400
+    );
+    // a view's search: refused methods and parameters
+    assert_eq!(
+        call(&app, "PUT", "/db/_design/v/_view/v/_search?q=x", None).await.0,
+        405
+    );
+    assert_eq!(
+        call(&app, "GET", "/db/_design/v/_view/v/_search?q=*:*&limit=x", None)
+            .await
+            .0,
+        400
+    );
+    let (s, v) = call(
+        &app,
+        "GET",
+        "/db/_design/v/_view/v/_search?q=*:*&include_docs=true&limit=2",
+        None,
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert!(v["rows"][0]["doc"].is_object(), "{v}");
+}
