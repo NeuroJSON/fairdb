@@ -1414,7 +1414,7 @@ into a `serde_json::Value`, lounge-bjdata into a `JValue`); JSON / BJData in eac
 | GET a 128³ float32 JData volume (zlib tiles) | 5.04 / 3.78 MiB | 3.6 / 0.88 | 951 / 1,490 | 576 / 66 µs |
 | `_all_docs?include_docs`, 100 small documents | 25.5 / 23.1 KiB | 0.12 / 0.16 | 53.6k / 41.1k | 119 / 120 µs |
 | `_all_docs?include_docs`, 10 float lists | 755 / 881 KiB | 4.1 / 2.2 | 2.0k / 3.4k | 4.4 / 1.7 ms |
-| `_bulk_get`, 100 small documents | 19.7 / 17.5 KiB | 0.15 / 0.29 | 36.5k / 21.3k | 103 / 101 µs |
+| `_bulk_get`, 100 small documents | 19.7 / 17.5 KiB | 0.15 / 0.19 | 37.3k / 31.4k | 105 / 102 µs |
 | `_find` (indexed), 100 small documents | 16.3 / 14.5 KiB | 2.3 / 2.3 | 3.5k / 3.6k | 79 / 76 µs |
 | view, 100 rows | 4.3 / 4.0 KiB | 0.13 / 0.13 | 54.3k / 50.2k | 21 / 25 µs |
 
@@ -1427,12 +1427,13 @@ way; 10,000 floats 3.2 / 2.2 ms; the 64³ typed array 37 / 6.2 ms; the JData vol
   JData travels as base64 text in JSON, a third larger and 4 times slower to serve.
 - **Lists of numbers** parse 1.5-2.5 times faster as BJData; floats with few decimals are
   smaller as text (7 bytes) than as float64 (8), small integers smaller as BJData.
-- **Ordinary documents gain nothing**: sizes within 10-15%, parse times equal. `_bulk_get`
-  is still slower as BJData: its JSON is written straight from the stored bytes, its BJData
-  through a document tree.
+- **Ordinary documents gain nothing**: sizes within 10-15%, parse times equal. Documents are
+  sent from their stored bytes in both formats where nothing needs rendering (`_bulk_get`
+  without `rev`, listings, feeds); `_find` still renders its matches as values in both.
 - **Listings and feeds are written as they are sent.** `_all_docs` (and `_design_docs`,
   `_local_docs`) and views, in either format, go out in 1 MiB chunks as they are written,
-  the documents read 16 at a time. BJData needs no counts up front: containers are written
+  the documents read 16 at a time; a normal `_changes` feed goes out a page at a time (16
+  rows with documents, 4,096 without). BJData needs no counts up front: containers are written
   open (`{ ... }`, `[ ... ]`), as JSON's are. An answer that fits in one chunk keeps its
   `Content-Length`. On the 1,224 OpenNeuro digests, `_all_docs?include_docs=true` (1.4 GB of
   JSON, 1.3 GB of BJData) starts in 15-19 ms and takes 5.5 s as JSON, 3.7 s as BJData, with

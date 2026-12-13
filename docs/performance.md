@@ -572,7 +572,12 @@ cuts the connection.
 | BJData | 1.31 GB | 3.7 s | 19 ms | 229 MB |
 
 `_changes` answers in BJData as well (normal, longpoll and continuous feeds), with documents
-read the same way; the normal feed is still collected before it is sent, as in JSON.
+read the same way. A normal feed longer than a page goes out a page at a time (16 rows with
+documents, 4,096 without; one page waiting at most), the first page read before answering
+so that its errors are the request's. The whole feed with `include_docs` over the digests
+(1.40 GB JSON, 1.31 GB BJData) takes 5.7 / 3.8 s, the server peaking at 340 / 464 MB: the
+largest page of 16 digests. `_bulk_get` in BJData sends the winners it is asked for from
+their stored bytes (100 small documents: 0.29 to 0.19 ms).
 
 ### Reading inside encoded files
 

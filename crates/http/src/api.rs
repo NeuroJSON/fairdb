@@ -1492,7 +1492,6 @@ fn bulk_get(h: &DbHandle, req: &Req) -> ApiResult {
     };
     let latest = req.flag_or("latest", false)?;
     let filter = access::doc_filter(h, req)?;
-    let mut results = Vec::with_capacity(docs.len());
     let mut texts: Vec<(Option<String>, Vec<Found>)> = Vec::with_capacity(docs.len());
     // the winners asked for as JSON with the common options: read together, below, in one
     // snapshot per shard (their places in `texts` hold an empty list until then)
@@ -1538,9 +1537,10 @@ fn bulk_get(h: &DbHandle, req: &Req) -> ApiResult {
             ));
             continue;
         }
-        // JSON: each document's text as read; BJData: the values
+        // JSON: each document's text as read; BJData: the winners from their stored bytes
+        // (read together below), the revisions as values
         let as_text = !o.binary;
-        if as_text && o.atts_since.is_none() {
+        if o.atts_since.is_none() && (as_text || rev.is_none()) {
             match rev.map(Rev::parse) {
                 None => winners.push((texts.len(), (id.to_string(), None))),
                 Some(Ok(rev)) => revisions.push((texts.len(), (id.to_string(), OpenRevs::Revs(vec![rev])))),
@@ -1592,7 +1592,12 @@ fn bulk_get(h: &DbHandle, req: &Req) -> ApiResult {
     }
     if !winners.is_empty() {
         let list: Vec<(String, Option<Rev>)> = winners.iter().map(|(_, l)| l.clone()).collect();
-        for ((at, (id, _)), got) in winners.into_iter().zip(h.db.open_docs_text(&list, &base)?) {
+        let read = if req.wants_bjdata() {
+            h.db.open_docs_bjdata(&list, &base)?
+        } else {
+            h.db.open_docs_text(&list, &base)?
+        };
+        for ((at, (id, _)), got) in winners.into_iter().zip(read) {
             texts[at].1.push(match got {
                 Ok(t) => Found::Text(t),
                 Err(e) => Found::Value(obj(vec![(
@@ -1628,20 +1633,39 @@ fn bulk_get(h: &DbHandle, req: &Req) -> ApiResult {
         }
     }
     if req.wants_bjdata() {
+        // {"results":[...]} in BJData, the documents' bytes put in place
+        let wo = lounge_bjdata::WriteOptions::storage();
+        let enc = |v: &JValue, out: &mut Vec<u8>| {
+            lounge_bjdata::encode_into(v, &wo, out)
+                .map_err(|e| ApiError::new(500, "internal_server_error", e.to_string()))
+        };
+        let mut out = vec![b'{'];
+        lounge_bjdata::write_key(&mut out, "results");
+        out.push(b'[');
         for (id, found) in texts {
-            let docs = found
-                .into_iter()
-                .map(|f| match f {
-                    Found::Value(v) => v,
-                    Found::Text(_) => unreachable!("BJData answers are read as values"),
-                })
-                .collect();
-            results.push(obj(vec![
-                ("id", id.map_or(JValue::Null, s)),
-                ("docs", JValue::Array(docs)),
-            ]));
+            out.push(b'{');
+            lounge_bjdata::write_key(&mut out, "id");
+            match id {
+                Some(id) => lounge_bjdata::write_string(&mut out, &id),
+                None => out.push(b'Z'),
+            }
+            lounge_bjdata::write_key(&mut out, "docs");
+            out.push(b'[');
+            for f in found {
+                match f {
+                    Found::Value(v) => enc(&v, &mut out)?,
+                    Found::Text(b) => {
+                        out.push(b'{');
+                        lounge_bjdata::write_key(&mut out, "ok");
+                        out.extend_from_slice(&b);
+                        out.push(b'}');
+                    }
+                }
+            }
+            out.extend_from_slice(b"]}");
         }
-        return Ok(req.reply(200, &obj(vec![("results", JValue::Array(results))])));
+        out.extend_from_slice(b"]}");
+        return Ok(crate::util::bjdata_bytes(200, out));
     }
     // {"results":[...]} as the values would write it, the documents' text put in place
     let mut out = b"{\"results\":[".to_vec();
@@ -1674,8 +1698,8 @@ fn bulk_get(h: &DbHandle, req: &Req) -> ApiResult {
     Ok(crate::util::json_bytes(200, out))
 }
 
-/// One answer of `_bulk_get` for a document: its text, or a value (an error, or a
-/// document read as a value).
+/// One answer of `_bulk_get` for a document: the document as read (JSON text, or BJData in
+/// a BJData answer), or a value (an error, or a document read as a value).
 enum Found {
     Text(Vec<u8>),
     Value(JValue),

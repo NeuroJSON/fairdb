@@ -469,6 +469,61 @@ async fn listings_and_changes_in_bjdata_match_json() {
             assert_eq!(d, full(id.clone()).await, "{p}: {id}");
         }
     }
+    // _bulk_get: winners from their stored bytes, a revision and a missing one as values
+    let (_, _, b) = call(&app, "GET", "/db/doc03", &[], vec![]).await;
+    let rev3 = serde_json::from_slice::<Value>(&b).unwrap()["_rev"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let ask = json!({"docs": [{"id": "doc01"}, {"id": "big"}, {"id": "array_apart"}, {"id": "with_att"},
+                              {"id": "nope"}, {"id": "doc03", "rev": rev3}, {"id": "doc03", "rev": "9-abc"}, {"id": "doc39"}]});
+    let (_, _, j) = call(
+        &app,
+        "POST",
+        "/db/_bulk_get",
+        &[("content-type", "application/json")],
+        ask.to_string().into_bytes(),
+    )
+    .await;
+    let (s, ct, b) = call(
+        &app,
+        "POST",
+        "/db/_bulk_get",
+        &[("content-type", "application/json"), ("accept", BJ)],
+        ask.to_string().into_bytes(),
+    )
+    .await;
+    assert_eq!((s, ct.as_str()), (200, BJ));
+    let v = lounge_bjdata::decode(&b).unwrap();
+    let mut j: Value = serde_json::from_slice(&j).unwrap();
+    let JValue::Object(top) = &v else {
+        panic!("not an object")
+    };
+    let JValue::Array(results) = &top["results"] else {
+        panic!("no results")
+    };
+    assert_eq!(results.len(), 8);
+    for (i, r) in results.iter().enumerate() {
+        let JValue::Object(r) = r else { panic!("not an object") };
+        let JValue::Array(docs) = &r["docs"] else {
+            panic!("no docs")
+        };
+        for (k, d) in docs.iter().enumerate() {
+            let JValue::Object(d) = d else { panic!("not an object") };
+            match d.get("ok") {
+                Some(doc) => {
+                    let id = r["id"].as_str().unwrap().to_string();
+                    assert_eq!(doc, &full(id.clone()).await, "_bulk_get {id}");
+                    j["results"][i]["docs"][k]["ok"] = json!("<doc>");
+                    let mut d = d.clone();
+                    d.insert("ok".into(), JValue::Str("<doc>".into()));
+                    assert_eq!(Value::from(&JValue::Object(d)), j["results"][i]["docs"][k]);
+                }
+                None => assert_eq!(Value::from(&JValue::Object(d.clone())), j["results"][i]["docs"][k]),
+            }
+        }
+        assert_eq!(Value::from(&r["id"]), j["results"][i]["id"]);
+    }
     // a continuous feed: one value per change, then the last sequence
     let (_, ct, b) = call(
         &app,
@@ -511,4 +566,88 @@ fn urlencode(s: &str) -> String {
             _ => format!("%{c:02X}"),
         })
         .collect()
+}
+
+/// A normal feed long enough to go out in pages gives the rows, `last_seq` and `pending` of
+/// short requests chained by `since`, in JSON and in BJData, with `limit` and filters.
+#[tokio::test]
+async fn normal_feed_in_pages_matches_short_requests() {
+    let app = setup().await;
+    for i in 0..70 {
+        let d = json!({"n": i, "pad": "p".repeat(i * 10)});
+        call(&app, "PUT", &format!("/db/d{i:03}"), &[], d.to_string().into_bytes()).await;
+    }
+    // a document changed twice, and one deleted, between the others
+    for id in ["d005", "d040"] {
+        let (_, _, b) = call(&app, "GET", &format!("/db/{id}"), &[], vec![]).await;
+        let rev = serde_json::from_slice::<Value>(&b).unwrap()["_rev"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        if id == "d005" {
+            call(
+                &app,
+                "PUT",
+                &format!("/db/{id}?rev={rev}"),
+                &[],
+                br#"{"n":"again"}"#.to_vec(),
+            )
+            .await;
+        } else {
+            call(&app, "DELETE", &format!("/db/{id}?rev={rev}"), &[], vec![]).await;
+        }
+    }
+    let ids: Vec<String> = (0..70).step_by(3).map(|i| format!("\"d{i:03}\"")).collect();
+    let doc_ids = urlencode(&format!("[{}]", ids.join(",")));
+    for extra in [
+        "include_docs=true".to_string(),
+        "include_docs=true&limit=40".to_string(),
+        "include_docs=true&limit=16".to_string(),
+        format!("include_docs=true&filter=_doc_ids&doc_ids={doc_ids}"),
+        "style=all_docs".to_string(),
+    ] {
+        // the short requests, 7 rows each
+        let (mut rows, mut since) = (Vec::new(), "0".to_string());
+        let limit = extra.split("limit=").nth(1).map(|l| l.parse::<usize>().unwrap());
+        let plain = extra
+            .split('&')
+            .filter(|p| !p.starts_with("limit="))
+            .collect::<Vec<_>>()
+            .join("&");
+        let tail = loop {
+            let (_, _, b) = call(
+                &app,
+                "GET",
+                &format!("/db/_changes?since={since}&limit=7&{plain}"),
+                &[],
+                vec![],
+            )
+            .await;
+            let v: Value = serde_json::from_slice(&b).unwrap();
+            let got = v["results"].as_array().unwrap().clone();
+            rows.extend(got.iter().cloned());
+            since = v["last_seq"].as_str().unwrap().to_string();
+            if limit.is_some_and(|l| rows.len() >= l) {
+                rows.truncate(limit.unwrap());
+                break None;
+            }
+            if got.len() < 7 {
+                break Some(v);
+            }
+        };
+        let (_, _, b) = call(&app, "GET", &format!("/db/_changes?{extra}"), &[], vec![]).await;
+        let json: Value = serde_json::from_slice(&b).unwrap_or_else(|e| panic!("{extra}: {e}"));
+        assert_eq!(json["results"].as_array().unwrap(), &rows, "{extra}");
+        if let Some(t) = tail {
+            assert_eq!(
+                (&json["last_seq"], &json["pending"]),
+                (&t["last_seq"], &t["pending"]),
+                "{extra}"
+            );
+        }
+        let (_, ct, b) = call(&app, "GET", &format!("/db/_changes?{extra}"), &[("accept", BJ)], vec![]).await;
+        assert_eq!(ct, BJ);
+        let v = Value::from(&lounge_bjdata::decode(&b).unwrap_or_else(|e| panic!("{extra}: {e}")));
+        assert_eq!(v, json, "{extra}");
+    }
 }

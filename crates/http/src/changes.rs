@@ -557,38 +557,36 @@ pub async fn changes(couch: Arc<Couch>, db: String, req: Req) -> Result<Response
 /// The normal feed's one response, or a streamed one for the others.
 async fn stream_or_normal(h: Arc<DbHandle>, args: Args) -> Result<Response, ApiError> {
     if args.feed == Feed::Normal {
+        // a long feed goes out a page at a time, not collected whole: few rows a page when
+        // they carry documents (descending feeds and /_db_updates are read at once)
+        let limit = args.limit.unwrap_or(u64::MAX);
+        let page = if args.descending || matches!(args.filter, Filter::DbEvents) {
+            limit
+        } else if args.include_docs {
+            NORMAL_PAGE_DOCS
+        } else {
+            NORMAL_PAGE
+        };
+        let first_n = page.min(limit);
         let (h2, a2) = (h.clone(), args.clone());
-        let b = blocking(move || collect(&h2, &a2, &a2.since, a2.limit.unwrap_or(u64::MAX))).await?;
-        if args.bjdata {
-            let mut out = Vec::with_capacity(64 + b.rows.iter().map(|(_, r)| r.len()).sum::<usize>());
-            out.push(b'{');
-            lounge_bjdata::write_key(&mut out, "results");
-            out.push(b'[');
-            for (_, r) in &b.rows {
-                out.extend_from_slice(r);
+        // the first page read before answering, so that its errors are the request's
+        let b = blocking(move || collect(&h2, &a2, &a2.since, first_n)).await?;
+        let format = if args.bjdata { Format::Bjdata } else { Format::Json };
+        if (b.rows.len() as u64) < first_n || first_n >= limit {
+            let mut out = results_head(&args);
+            for (i, (_, r)) in b.rows.iter().enumerate() {
+                results_row(&args, i as u64, r, &mut out);
             }
-            out.push(b']');
-            out.extend_from_slice(&bjdata_tail(&args, &b.last_seq, b.pending));
-            out.push(b'}');
-            return Ok(respond(Body::from(out), Format::Bjdata));
+            out.extend_from_slice(&results_end(&args, &b.last_seq, b.pending));
+            return Ok(respond(Body::from(out), format));
         }
-        let mut text = Vec::with_capacity(64 + b.rows.iter().map(|(_, r)| r.len() + 2).sum::<usize>());
-        text.extend_from_slice(b"{\"results\":[\n");
-        for (i, (_, r)) in b.rows.iter().enumerate() {
-            if i > 0 {
-                text.extend_from_slice(b",\n");
-            }
-            text.extend_from_slice(r);
-        }
-        text.extend_from_slice(
-            format!(
-                "\n],\n\"last_seq\":{}{}}}\n",
-                to_json(&s(b.last_seq.format())),
-                pending_field(&args, b.pending)
-            )
-            .as_bytes(),
-        );
-        return Ok(respond(Body::from(text), Format::Json));
+        // one page waiting at most: pages of documents can be large
+        let (tx, rx) = mpsc::channel::<Bytes>(1);
+        tokio::spawn(normal_rest(h, args, b, page, limit, tx));
+        let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|b| (Ok::<Bytes, std::convert::Infallible>(b), rx))
+        });
+        return Ok(respond(Body::from_stream(stream), format));
     }
     let (tx, rx) = mpsc::channel::<Bytes>(64);
     let format = match (args.feed, args.bjdata) {
@@ -601,6 +599,89 @@ async fn stream_or_normal(h: Arc<DbHandle>, args: Args) -> Result<Response, ApiE
         rx.recv().await.map(|b| (Ok::<Bytes, std::convert::Infallible>(b), rx))
     });
     Ok(respond(Body::from_stream(stream), format))
+}
+
+/// Rows a page of a normal feed reads, without documents and with them.
+const NORMAL_PAGE: u64 = 4096;
+const NORMAL_PAGE_DOCS: u64 = 16;
+
+/// A normal feed after its first page: the pages that follow, then its end. A read that
+/// fails ends the response early.
+async fn normal_rest(h: Arc<DbHandle>, a: Args, first: Batch, page: u64, limit: u64, tx: mpsc::Sender<Bytes>) {
+    let mut out = results_head(&a);
+    let mut sent = 0u64;
+    for (_, r) in &first.rows {
+        results_row(&a, sent, r, &mut out);
+        sent += 1;
+    }
+    if tx.send(Bytes::from(out)).await.is_err() {
+        return;
+    }
+    let mut since = SeqVec(
+        first
+            .last_seq
+            .0
+            .iter()
+            .zip(&a.since.0)
+            .map(|(x, y)| *x.max(y))
+            .collect(),
+    );
+    let mut pending = first.pending;
+    while sent < limit {
+        let n = page.min(limit - sent);
+        let (h2, a2, s2) = (h.clone(), a.clone(), since.clone());
+        let Ok(b) = blocking(move || collect(&h2, &a2, &s2, n)).await else {
+            return;
+        };
+        let mut out = Vec::new();
+        for (_, r) in &b.rows {
+            results_row(&a, sent, r, &mut out);
+            sent += 1;
+        }
+        if !out.is_empty() && tx.send(Bytes::from(out)).await.is_err() {
+            return;
+        }
+        since = SeqVec(b.last_seq.0.iter().zip(&since.0).map(|(x, y)| *x.max(y)).collect());
+        pending = b.pending;
+        if (b.rows.len() as u64) < n {
+            break;
+        }
+    }
+    let _ = tx.send(Bytes::from(results_end(&a, &since, pending))).await;
+}
+
+/// The start of a normal or longpoll feed's answer.
+fn results_head(a: &Args) -> Vec<u8> {
+    if a.bjdata {
+        let mut b = vec![b'{'];
+        lounge_bjdata::write_key(&mut b, "results");
+        b.push(b'[');
+        b
+    } else {
+        b"{\"results\":[\n".to_vec()
+    }
+}
+
+/// The `i`th row of a normal or longpoll feed's results.
+fn results_row(a: &Args, i: u64, row: &[u8], out: &mut Vec<u8>) {
+    if !a.bjdata && i > 0 {
+        out.extend_from_slice(b",\n");
+    }
+    out.extend_from_slice(row);
+}
+
+/// The end of a normal or longpoll feed's answer.
+fn results_end(a: &Args, last_seq: &SeqVec, pending: u64) -> Vec<u8> {
+    if a.bjdata {
+        [b"]".as_slice(), &bjdata_tail(a, last_seq, pending), b"}"].concat()
+    } else {
+        format!(
+            "\n],\n\"last_seq\":{}{}}}\n",
+            to_json(&s(last_seq.format())),
+            pending_field(a, pending)
+        )
+        .into_bytes()
+    }
 }
 
 /// `,"pending":n` after `last_seq`; `/_db_updates` has none.
@@ -726,15 +807,7 @@ async fn feed(h: Arc<DbHandle>, a: Args, tx: mpsc::Sender<Bytes>) {
     let mut last_seq = since.clone();
     let mut pending = 0;
     let mut beat_seq: Option<SeqVec> = None;
-    let head: Vec<u8> = if a.bjdata {
-        let mut b = vec![b'{'];
-        lounge_bjdata::write_key(&mut b, "results");
-        b.push(b'[');
-        b
-    } else {
-        b"{\"results\":[\n".to_vec()
-    };
-    if a.feed == Feed::Longpoll && !send(head).await {
+    if a.feed == Feed::Longpoll && !send(results_head(&a)).await {
         return;
     }
     'outer: loop {
@@ -750,9 +823,13 @@ async fn feed(h: Arc<DbHandle>, a: Args, tx: mpsc::Sender<Bytes>) {
                 (Feed::EventSource, _) => {
                     format!("data: {}\nid: {}\n\n", String::from_utf8_lossy(row), to_json(&s(seq))).into_bytes()
                 }
-                (_, true) => row.clone(),
                 (Feed::Continuous, false) => [row.as_slice(), b"\n"].concat(),
-                _ => [if sent > 0 { b",\n".as_slice() } else { b"" }, row.as_slice()].concat(),
+                (Feed::Continuous, true) => row.clone(),
+                _ => {
+                    let mut out = Vec::with_capacity(row.len() + 2);
+                    results_row(&a, sent, row, &mut out);
+                    out
+                }
             };
             if !send(line).await {
                 return;
@@ -818,15 +895,9 @@ async fn feed(h: Arc<DbHandle>, a: Args, tx: mpsc::Sender<Bytes>) {
     }
     let end = match (a.feed, a.bjdata) {
         (Feed::Continuous, true) => [b"{".as_slice(), &bjdata_tail(&a, &last_seq, pending), b"}"].concat(),
-        (Feed::Longpoll, true) => [b"]".as_slice(), &bjdata_tail(&a, &last_seq, pending), b"}"].concat(),
+        (Feed::Longpoll, _) => results_end(&a, &last_seq, pending),
         (Feed::Continuous, false) => format!(
             "{{\"last_seq\":{}{}}}\n",
-            to_json(&s(last_seq.format())),
-            pending_field(&a, pending)
-        )
-        .into_bytes(),
-        (Feed::Longpoll, false) => format!(
-            "\n],\n\"last_seq\":{}{}}}\n",
             to_json(&s(last_seq.format())),
             pending_field(&a, pending)
         )
