@@ -1281,3 +1281,366 @@ async fn many_hits_keep_their_order() {
         assert_eq!(x["_id"], json!(format!("d{i:05}")));
     }
 }
+
+/// The edges of expression operators: null and missing inputs, other argument forms, and
+/// misuses refused (400).
+#[tokio::test]
+async fn expression_edges() {
+    let app = setup().await;
+    let doc = json!({"a": 5, "s": "abc", "arr": [3, 1, 2], "o": {"x": 1}, "n": null, "b": true,
+        "d": "2024-03-05T14:07:09.123Z", "e": "2024-03-01T00:00:00Z", "f": 2.5});
+    let cases: Vec<(Value, Value)> = vec![
+        (json!({"$getField": {"field": "x", "input": "$n"}}), json!(null)),
+        (json!({"$getField": {"field": "a"}}), json!(5)),
+        (json!({"$getField": {"field": {"$concat": ["", "s"]}}}), json!("abc")),
+        (
+            json!({"$setField": {"field": "q", "input": "$n", "value": 1}}),
+            json!(null),
+        ),
+        (json!({"$unsetField": {"field": "q", "input": "$n"}}), json!(null)),
+        (json!({"$add": ["$e", 86_400_000]}), json!("2024-03-02T00:00:00.000Z")),
+        (json!({"$subtract": ["$d", "$e"]}), json!(396_429_123)),
+        (json!({"$subtract": ["$e", 1000]}), json!("2024-02-29T23:59:59.000Z")),
+        (json!({"$subtract": ["$s", "$e"]}), json!(null)),
+        (json!({"$subtract": ["$n", 1]}), json!(null)),
+        (json!({"$multiply": ["$n", 2]}), json!(null)),
+        (json!({"$divide": ["$n", 2]}), json!(null)),
+        (json!({"$mod": ["$n", 2]}), json!(null)),
+        (json!({"$abs": "$n"}), json!(null)),
+        (json!({"$ceil": 2.1}), json!(3.0)),
+        (json!({"$floor": "$n"}), json!(null)),
+        (json!({"$round": [2.567, 1]}), json!(2.6)),
+        (json!({"$trunc": "$n"}), json!(null)),
+        (json!({"$sqrt": "$n"}), json!(null)),
+        (json!({"$pow": ["$n", 2]}), json!(null)),
+        (json!({"$exp": "$n"}), json!(null)),
+        (json!({"$ln": "$n"}), json!(null)),
+        (json!({"$log10": "$n"}), json!(null)),
+        (json!({"$strLenBytes": "é"}), json!(2)),
+        (json!({"$strLenCP": "é"}), json!(1)),
+        (json!({"$toUpper": "$n"}), json!("")),
+        (json!({"$substrCP": ["héllo", 1, 3]}), json!("éll")),
+        (json!({"$split": ["$n", ","]}), json!(null)),
+        (json!({"$trim": {"input": "$n"}}), json!(null)),
+        (json!({"$toInt": "$n"}), json!(null)),
+        (json!({"$toDouble": true}), json!(1.0)),
+        (json!({"$toString": "$n"}), json!(null)),
+        (json!({"$toBool": "$n"}), json!(null)),
+        (json!({"$convert": {"input": "7", "to": "long"}}), json!(7)),
+        (json!({"$convert": {"input": "7.5", "to": "double"}}), json!(7.5)),
+        (json!({"$convert": {"input": 1, "to": "bool"}}), json!(true)),
+        (
+            json!({"$convert": {"input": "x", "to": "int", "onError": -1}}),
+            json!(-1),
+        ),
+        (json!({"$convert": {"input": "$n", "to": "int", "onNull": 0}}), json!(0)),
+        (json!({"$type": "$b"}), json!("bool")),
+        // every JSON integer is a 64-bit one here
+        (json!({"$type": "$a"}), json!("long")),
+        (json!({"$type": "$f"}), json!("double")),
+        (json!({"$type": "$nothing"}), json!("missing")),
+        (json!({"$type": ["$s"]}), json!("string")),
+        (json!({"$isArray": ["$arr"]}), json!(true)),
+        (json!({"$arrayElemAt": ["$n", 0]}), json!(null)),
+        (json!({"$arrayElemAt": ["$arr", 9]}), json!(null)),
+        (json!({"$first": "$n"}), json!(null)),
+        (json!({"$last": "$arr"}), json!(2)),
+        (json!({"$slice": ["$arr", -2]}), json!([1, 2])),
+        (json!({"$slice": ["$arr", 1, 1]}), json!([1])),
+        (json!({"$slice": ["$n", 1]}), json!(null)),
+        (json!({"$range": [5, 0, -2]}), json!([5, 3, 1])),
+        (json!({"$reverseArray": "$n"}), json!(null)),
+        (json!({"$concatArrays": ["$arr", "$n"]}), json!(null)),
+        (json!({"$indexOfArray": ["$n", 1]}), json!(null)),
+        (json!({"$objectToArray": "$n"}), json!(null)),
+        (json!({"$arrayToObject": [[{"k": "a", "v": 1}]]}), json!({"a": 1})),
+        (json!({"$arrayToObject": "$n"}), json!(null)),
+        (json!({"$zip": {"inputs": ["$arr", "$n"]}}), json!(null)),
+        (
+            json!({"$zip": {"inputs": [[1, 2], [3]], "useLongestLength": true, "defaults": [0, 9]}}),
+            json!([[1, 3], [2, 9]]),
+        ),
+        (json!({"$setUnion": ["$arr", "$n"]}), json!(null)),
+        (json!({"$setDifference": ["$arr", [1]]}), json!([3, 2])),
+        (json!({"$setIsSubset": [[1], "$arr"]}), json!(true)),
+        (json!({"$anyElementTrue": [[0, false]]}), json!(false)),
+        (json!({"$allElementsTrue": [[1, true]]}), json!(true)),
+        (json!({"$in": [1, "$arr"]}), json!(true)),
+        (json!({"$cond": {"if": "$n", "then": 1, "else": 2}}), json!(2)),
+        (
+            json!({"$switch": {"branches": [{"case": false, "then": 1}], "default": 3}}),
+            json!(3),
+        ),
+        (json!({"$ifNull": ["$n", "$nothing", 4]}), json!(4)),
+        (json!({"$ifNull": ["$n", "$nothing"]}), json!(null)),
+        (json!({"$year": "$n"}), json!(null)),
+        (json!({"$week": "$e"}), json!(8)),
+        (json!({"$isoWeek": "$e"}), json!(9)),
+        (json!({"$isoWeek": "2021-01-03T00:00:00Z"}), json!(53)),
+        (json!({"$isoWeekYear": "2021-01-03T00:00:00Z"}), json!(2020)),
+        (json!({"$isoWeek": "2024-12-30T00:00:00Z"}), json!(1)),
+        (json!({"$isoWeekYear": "2024-12-30T00:00:00Z"}), json!(2025)),
+        (json!({"$setIntersection": ["$arr", "$nothing"]}), json!(null)),
+        (json!({"$setDifference": ["$n", [1]]}), json!(null)),
+        (
+            json!({"$dateToString": {"date": "$e"}}),
+            json!("2024-03-01T00:00:00.000Z"),
+        ),
+        (
+            json!({"$dateToString": {"date": "$n", "onNull": "none"}}),
+            json!("none"),
+        ),
+        (json!({"$dateToString": {"date": "$n"}}), json!(null)),
+        (
+            json!({"$dateFromString": {"dateString": "nonsense", "onError": "bad"}}),
+            json!("bad"),
+        ),
+        (
+            json!({"$dateFromString": {"dateString": "$n", "onNull": "nil"}}),
+            json!("nil"),
+        ),
+        (
+            json!({"$dateAdd": {"startDate": "$n", "unit": "day", "amount": 1}}),
+            json!(null),
+        ),
+        (
+            json!({"$dateToString": {"date": {"$dateAdd": {"startDate": "$e", "unit": "week", "amount": 1}}, "format": "%Y-%m-%d"}}),
+            json!("2024-03-08"),
+        ),
+        (
+            json!({"$dateToString": {"date": {"$dateAdd": {"startDate": "$e", "unit": "quarter", "amount": 1}}, "format": "%Y-%m-%d"}}),
+            json!("2024-06-01"),
+        ),
+        (
+            json!({"$dateDiff": {"startDate": "$e", "endDate": "$d", "unit": "day"}}),
+            json!(4),
+        ),
+        (
+            json!({"$dateDiff": {"startDate": "$e", "endDate": "2025-03-01T00:00:00Z", "unit": "quarter"}}),
+            json!(4),
+        ),
+        (
+            json!({"$dateDiff": {"startDate": "$e", "endDate": "2025-03-01T00:00:00Z", "unit": "month"}}),
+            json!(12),
+        ),
+        (
+            json!({"$dateDiff": {"startDate": "$n", "endDate": "$d", "unit": "day"}}),
+            json!(null),
+        ),
+        (json!({"$meta": "searchScore"}), json!(null)),
+    ];
+    let errors: Vec<Value> = vec![
+        json!({"$meta": "nonesuch"}),
+        json!({"$meta": 3}),
+        json!({"$getField": {"input": "$o"}}),
+        json!({"$getField": 3}),
+        json!({"$setField": {"field": "q", "input": 3, "value": 1}}),
+        json!({"$add": ["$s", 1]}),
+        json!({"$convert": {"input": 1, "to": "objectId"}}),
+        json!({"$size": "$s"}),
+        json!({"$slice": ["$arr"]}),
+        json!({"$range": [0, 5, 0]}),
+        json!({"$range": [0, 100_000_000]}),
+        json!({"$concatArrays": ["$arr", 3]}),
+        json!({"$arrayToObject": [[3]]}),
+        json!({"$setUnion": ["$arr", 3]}),
+        json!({"$setDifference": ["$arr"]}),
+        json!({"$setIsSubset": [[1]]}),
+        json!({"$setEquals": [[1], "$n"]}),
+        json!({"$in": [1, 3]}),
+        json!({"$cond": [true, 1]}),
+        json!({"$switch": {"branches": 3}}),
+        json!({"$switch": {"branches": [{"case": false, "then": 1}]}}),
+        json!({"$ifNull": 3}),
+        json!({"$dateFromString": {"dateString": "nonsense"}}),
+        json!({"$dateAdd": {"startDate": "$e", "unit": "fortnight", "amount": 1}}),
+        json!({"$dateDiff": {"startDate": "$e", "endDate": "$d", "unit": "fortnight"}}),
+        json!({"$nonesuch": 1}),
+    ];
+    let mut wrong = Vec::new();
+    for (expr, want) in &cases {
+        let body = json!({"pipeline": [{"$documents": [doc.clone()]}, {"$project": {"_id": 0, "r": expr}}]});
+        let (s, v) = call(&app, "POST", "/studies/_aggregate", Some(body)).await;
+        let got = if s == 200 {
+            v["docs"][0]["r"].clone()
+        } else {
+            json!({"status": s, "error": v})
+        };
+        let same = match (got.as_f64(), want.as_f64()) {
+            (Some(x), Some(y)) => (x - y).abs() < 1e-9,
+            _ => &got == want,
+        };
+        if !same {
+            wrong.push(format!("{expr}: got {got}, want {want}"));
+        }
+    }
+    for expr in &errors {
+        let body = json!({"pipeline": [{"$documents": [doc.clone()]}, {"$project": {"_id": 0, "r": expr}}]});
+        let (s, v) = call(&app, "POST", "/studies/_aggregate", Some(body)).await;
+        if s != 400 {
+            wrong.push(format!("{expr}: {s} {v}, want 400"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Accumulators of every kind, $dateToString's other codes, sort forms, and the ways a
+/// pipeline is sent (GET, stored, with vars and statistics), refused and limited.
+#[tokio::test]
+async fn accumulators_and_requests() {
+    let app = setup().await;
+    let run = |p: Value| {
+        let app = app.clone();
+        async move {
+            let (s, v) = call(&app, "POST", "/studies/_aggregate", Some(json!({"pipeline": p}))).await;
+            (s, v)
+        }
+    };
+    let (s, v) = run(json!([
+        {"$sort": {"_id": 1}},
+        {"$group": {"_id": "$lab",
+            "first2": {"$firstN": {"input": "$_id", "n": 2}},
+            "last1": {"$lastN": {"input": "$_id", "n": 1}},
+            "max2": {"$maxN": {"input": "$subjects", "n": 2}},
+            "min2": {"$minN": {"input": "$subjects", "n": 2}},
+            "first": {"$first": "$nothing"},
+            "last": {"$last": "$year"},
+            "merged": {"$mergeObjects": {"$arrayToObject": [[["$_id", "$year"]]]}},
+            "avg": {"$avg": "$nothing"},
+            "top": {"$top": {"sortBy": {"year": -1}, "output": "$_id"}},
+            "bottom2": {"$bottomN": {"sortBy": {"year": -1}, "output": "$_id", "n": 2}}}},
+        {"$sort": {"_id": 1}}
+    ]))
+    .await;
+    assert_eq!(s, 200, "{v}");
+    let kahana = &v["docs"][0];
+    assert_eq!(kahana["_id"], "kahana");
+    assert_eq!(kahana["first2"], json!(["s2", "s4"]));
+    assert_eq!(kahana["last1"], json!(["s4"]));
+    assert_eq!(kahana["max2"], json!([52, 30]));
+    assert_eq!(kahana["min2"], json!([30, 52]));
+    assert_eq!(kahana["first"], Value::Null);
+    assert_eq!(kahana["last"], 2021);
+    assert_eq!(kahana["merged"], json!({"s2": 2018, "s4": 2021}));
+    assert_eq!(kahana["avg"], Value::Null);
+    assert_eq!(kahana["top"], "s4");
+    assert_eq!(kahana["bottom2"], json!(["s2", "s4"]));
+    // the null subjects of smith's study are left out of $maxN
+    let smith = &v["docs"][2];
+    assert_eq!(smith["max2"], json!([]));
+    // refused accumulators
+    for acc in [
+        json!({"$topN": {"output": "$_id", "n": 1}}),
+        json!({"$nonesuch": 1}),
+        json!({"$firstN": {"input": "$_id"}}),
+    ] {
+        let (s, v) = run(json!([{"$group": {"_id": null, "x": acc}}])).await;
+        assert_eq!(s, 400, "{acc}: {v}");
+    }
+    // $dateToString's other codes
+    let (s, v) = run(json!([
+        {"$match": {"_id": "s1"}},
+        {"$project": {"_id": 0, "t": {"$dateToString": {"date": {"$toDate": "$date"}, "format": "%L|%w|%u|%z|%Z|%%|%q|%"}}}}
+    ]))
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["docs"][0]["t"], "000|1|7|+0000|0|%|%q|%");
+    // sorts: by score (no search: none), and refused forms
+    let (s, _) = run(json!([{"$sort": {"s": {"$meta": "searchScore"}}}])).await;
+    assert_eq!(s, 200);
+    for bad in [json!({"year": 2}), json!({}), json!({"year": "up"})] {
+        let (s, v) = run(json!([{"$sort": bad}])).await;
+        assert_eq!(s, 400, "{bad}: {v}");
+    }
+    // $percentile refused
+    for p in [json!("x"), json!([1.5])] {
+        let (s, v) = run(json!([{"$group": {"_id": null, "p": {"$percentile": {"input": "$year", "p": p, "method": "approximate"}}}}])).await;
+        assert_eq!(s, 400, "{p}: {v}");
+    }
+    // a nested projection makes its objects; a $limit of 2.0; refused counts
+    let (s, v) = run(json!([{"$sort": {"_id": 1}}, {"$limit": 2.0}, {"$project": {"_id": 0, "x.y.z": "$year"}}])).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["docs"], json!([{"x": {"y": {"z": 2012}}}, {"x": {"y": {"z": 2018}}}]));
+    for bad in [
+        json!([{"$limit": "x"}]),
+        json!([{"$skip": -1}]),
+        json!([{"$match": 3}]),
+        json!([{"$documents": 3}]),
+    ] {
+        let (s, v) = run(bad.clone()).await;
+        assert_eq!(s, 400, "{bad}: {v}");
+    }
+    // GET with the pipeline in the query; a body without one; another method
+    let q =
+        percent_encoding::utf8_percent_encode(r#"[{"$count":"n"}]"#, percent_encoding::NON_ALPHANUMERIC).to_string();
+    let (s, v) = call(
+        &app,
+        "GET",
+        &format!("/studies/_aggregate?pipeline={q}&execution_stats=true"),
+        None,
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["docs"], json!([{"n": 5}]));
+    assert!(v["execution_stats"].is_object(), "{v}");
+    assert_eq!(call(&app, "POST", "/studies/_aggregate", Some(json!({}))).await.0, 400);
+    assert_eq!(call(&app, "PUT", "/studies/_aggregate", Some(json!({}))).await.0, 405);
+    // a stored pipeline, its vars replaced by the request's, by GET and POST
+    call(
+        &app,
+        "PUT",
+        "/studies/_design/a",
+        Some(json!({"aggregations": {"since": {"pipeline": [{"$match": {"$expr": {"$gte": ["$year", "$$y"]}}}, {"$count": "n"}], "vars": {"y": 2000}}}})),
+    )
+    .await;
+    let (_, v) = call(&app, "GET", "/studies/_design/a/_aggregate/since", None).await;
+    assert_eq!(v["docs"], json!([{"n": 5}]));
+    let vars = percent_encoding::utf8_percent_encode(r#"{"y":2020}"#, percent_encoding::NON_ALPHANUMERIC).to_string();
+    let (_, v) = call(
+        &app,
+        "GET",
+        &format!("/studies/_design/a/_aggregate/since?vars={vars}&execution_stats=true"),
+        None,
+    )
+    .await;
+    assert_eq!(v["docs"], json!([{"n": 2}]), "{v}");
+    assert!(v["execution_stats"].is_object());
+    let (_, v) = call(
+        &app,
+        "POST",
+        "/studies/_design/a/_aggregate/since",
+        Some(json!({"vars": {"y": 2016}})),
+    )
+    .await;
+    assert_eq!(v["docs"], json!([{"n": 3}]), "{v}");
+    assert_eq!(
+        call(&app, "DELETE", "/studies/_design/a/_aggregate/since", None)
+            .await
+            .0,
+        405
+    );
+    assert_eq!(
+        call(&app, "GET", "/studies/_design/a/_aggregate/nonesuch", None)
+            .await
+            .0,
+        404
+    );
+    // the response budget: refused when larger, unless asked with large=true
+    call(
+        &app,
+        "PUT",
+        "/_node/_local/_config/loungedb/max_inline_bytes",
+        Some(json!("100")),
+    )
+    .await;
+    let (s, v) = run(json!([{"$sort": {"_id": 1}}])).await;
+    assert_eq!(s, 413, "{v}");
+    let (s, _) = call(
+        &app,
+        "POST",
+        "/studies/_aggregate?large=true",
+        Some(json!({"pipeline": [{"$sort": {"_id": 1}}]})),
+    )
+    .await;
+    assert_eq!(s, 200);
+}

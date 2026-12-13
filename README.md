@@ -759,7 +759,7 @@ curl -X POST http://adm:pass@127.0.0.1:5984/openneuro/_aggregate -H 'Content-Typ
   strings and regular expressions (`$regexMatch`, `$regexFind`, ...), arrays and sets
   (`$slice`, `$zip`, `$sortArray`, `$setUnion`, ...), objects (`$mergeObjects`,
   `$objectToArray`), dates (ISO 8601 strings or milliseconds: `$year`, `$dateToString`,
-  `$dateAdd`, `$dateDiff`, ...), conversions (`$convert`, `$toInt`, ...), `$cond`,
+  `$dateAdd`, `$dateDiff`, `$isoWeek`, ...), conversions (`$convert`, `$toInt`, ...), `$cond`,
   `$switch`, `$ifNull`, `$meta`.
 - **Full-text search** as the first stage, in MongoDB Atlas Search's syntax: `$search`
   over a search index (`"index": "ddoc/name"`: `_search`, `_nouveau`, or a Mango text

@@ -563,6 +563,10 @@ pub(super) fn operator(op: &str, arg: &JValue, env: &Env) -> Result<Option<JValu
         "$zip" => {
             let o = named(arg, op)?;
             let inputs = arr(arg_of(o, "inputs", env)?, op)?;
+            // an input null or missing: null
+            if inputs.iter().any(|x| matches!(x, JValue::Null)) {
+                return some(JValue::Null);
+            }
             let lists: Vec<Vec<JValue>> = inputs.into_iter().map(|x| arr(x, op)).collect::<Result<_, _>>()?;
             let longest = matches!(o.get("useLongestLength"), Some(JValue::Bool(true)));
             let n = if longest {
@@ -637,6 +641,13 @@ pub(super) fn operator(op: &str, arg: &JValue, env: &Env) -> Result<Option<JValu
         }
         "$setUnion" | "$setIntersection" | "$setDifference" | "$setEquals" | "$setIsSubset" => {
             let v = a()?;
+            // an argument null or missing: null (the comparisons refuse it)
+            if v.iter().any(|x| matches!(x, JValue::Null)) {
+                return match op {
+                    "$setUnion" | "$setIntersection" | "$setDifference" => some(JValue::Null),
+                    _ => Err(bad(format!("{op} takes arrays"))),
+                };
+            }
             let sets: Vec<Vec<JValue>> = v
                 .into_iter()
                 .map(|x| match x {
@@ -649,7 +660,6 @@ pub(super) fn operator(op: &str, arg: &JValue, env: &Env) -> Result<Option<JValu
                         }
                         Ok(u)
                     }
-                    JValue::Null => Ok(Vec::new()),
                     _ => Err(bad(format!("{op} takes arrays"))),
                 })
                 .collect::<Result<_, _>>()?;
@@ -762,7 +772,7 @@ pub(super) fn operator(op: &str, arg: &JValue, env: &Env) -> Result<Option<JValu
         }
         "$rand" => some(JValue::Float(rand01())),
         "$year" | "$month" | "$dayOfMonth" | "$hour" | "$minute" | "$second" | "$millisecond" | "$dayOfWeek"
-        | "$dayOfYear" | "$isoDayOfWeek" | "$week" => {
+        | "$dayOfYear" | "$isoDayOfWeek" | "$week" | "$isoWeek" | "$isoWeekYear" => {
             let Some(ms) = date_arg(arg, env)? else {
                 return some(JValue::Null);
             };
@@ -781,6 +791,17 @@ pub(super) fn operator(op: &str, arg: &JValue, env: &Env) -> Result<Option<JValu
                 "$dayOfWeek" => (days + 4).rem_euclid(7) + 1,
                 "$isoDayOfWeek" => (days + 3).rem_euclid(7) + 1,
                 "$dayOfYear" => days - jan1 + 1,
+                // ISO 8601: weeks starting on Monday, week 1 the one with the year's first
+                // Thursday (and its year the Thursday's)
+                "$isoWeek" | "$isoWeekYear" => {
+                    let thursday = days - (days + 3).rem_euclid(7) + 3;
+                    let (iy, _, _) = civil_from_days(thursday);
+                    if op == "$isoWeekYear" {
+                        iy
+                    } else {
+                        (thursday - days_from_civil(iy, 1, 1)) / 7 + 1
+                    }
+                }
                 // weeks starting on Sunday, the first Sunday starting week 1
                 _ => (days - jan1 + (jan1 + 4).rem_euclid(7)) / 7,
             }))
