@@ -274,3 +274,60 @@ fn empty_dimension_list_reads_as_one_element() {
     };
     assert_eq!((a.dims.as_slice(), a.data.as_slice()), (&[1u64][..], &[7u8][..]));
 }
+
+/// Counted and typed containers (`{#n`, `[#n`, `[$t#n`), written as JSON straight from the
+/// bytes as the decoded value writes, and reached by path (an array's item by a key of
+/// digits too).
+#[test]
+fn counted_containers_as_json_and_by_path() {
+    use lounge_bjdata::{get_path, write_json_members, write_json_value, ReadOptions, Step};
+    let ro = ReadOptions::default();
+    let key = |k: &str| [vec![b'U', k.len() as u8], k.as_bytes().to_vec()].concat();
+    // {#U3 "a": [#U2 i1 SU1x], "b": [$i#U3 1 2 3], "c": {#U1 "d": T}}
+    let mut b = vec![b'{', b'#', b'U', 3];
+    b.extend(key("a"));
+    b.extend([b'[', b'#', b'U', 2, b'i', 1, b'S', b'U', 1, b'x']);
+    b.extend(key("b"));
+    b.extend([b'[', b'$', b'i', b'#', b'U', 3, 1, 2, 3]);
+    b.extend(key("c"));
+    b.extend([b'{', b'#', b'U', 1]);
+    b.extend(key("d"));
+    b.push(b'T');
+    // a typed array is not written from the bytes (the caller decodes it): the same
+    // document without it, {#U2 "a": [...], "c": {...}}
+    let mut plain = vec![b'{', b'#', b'U', 2];
+    plain.extend(key("a"));
+    plain.extend([b'[', b'#', b'U', 2, b'i', 1, b'S', b'U', 1, b'x']);
+    plain.extend(key("c"));
+    plain.extend([b'{', b'#', b'U', 1]);
+    plain.extend(key("d"));
+    plain.push(b'T');
+    let v = lounge_bjdata::decode(&plain).unwrap();
+    let mut direct = Vec::new();
+    write_json_value(&plain, &ro, &mut direct).unwrap();
+    assert_eq!(String::from_utf8(direct).unwrap(), v.to_json_string());
+    let mut members = b"{".to_vec();
+    let n = write_json_members(&plain, &ro, &mut members).unwrap();
+    members.push(b'}');
+    assert_eq!(n, 2);
+    assert_eq!(String::from_utf8(members).unwrap(), v.to_json_string());
+    let mut none = Vec::new();
+    assert!(write_json_value(&b, &ro, &mut none).is_none() && none.is_empty());
+    // by path: into counted objects and arrays, an item by index or by digits
+    let at = |p: &[Step]| get_path(&b, p, &ro).unwrap().map(|x| x.to_json_string());
+    assert_eq!(at(&[Step::Key("a"), Step::Index(1)]).as_deref(), Some("\"x\""));
+    assert_eq!(at(&[Step::Key("a"), Step::Key("0")]).as_deref(), Some("1"));
+    assert_eq!(at(&[Step::Key("a"), Step::Key("9")]), None);
+    assert_eq!(at(&[Step::Key("b"), Step::Index(2)]).as_deref(), Some("3"));
+    assert_eq!(at(&[Step::Key("c"), Step::Key("d")]).as_deref(), Some("true"));
+    assert_eq!(at(&[Step::Key("c"), Step::Key("zz")]), None);
+    assert_eq!(at(&[Step::Key("nope")]), None);
+    // counts past the end, and a no-op between a key and its value: refused
+    assert!(lounge_bjdata::decode(&[b'{', b'#', b'U', 200]).is_err());
+    let mut bad = vec![b'{'];
+    bad.extend(key("a"));
+    bad.extend([b'N', b'T', b'}']);
+    assert!(lounge_bjdata::decode(&bad).is_err());
+    let mut out = Vec::new();
+    assert!(write_json_value(&[b'[', b'#', b'U', 200], &ro, &mut out).is_none());
+}

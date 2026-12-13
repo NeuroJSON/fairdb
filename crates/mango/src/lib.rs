@@ -381,12 +381,18 @@ fn parse_cond(op: &str, v: &JValue) -> Result<Cond, Error> {
         "$in" => Cond::In(list(v, op)?),
         "$nin" => Cond::Nin(list(v, op)?),
         "$all" => Cond::All(list(v, op)?),
-        "$size" => match v {
-            JValue::Int(n) if *n >= 0 => Cond::Size(*n as u64),
+        // integers of either kind (a selector written back by to_json, or sent through BJData,
+        // has unsigned ones)
+        "$size" => match int_of(v) {
+            Some(n) if n >= 0 => Cond::Size(n as u64),
             _ => return err("$size requires a non-negative integer"),
         },
-        "$mod" => match v.as_array() {
-            Some([JValue::Int(d), JValue::Int(r)]) if *d != 0 => Cond::Mod(*d, *r),
+        "$mod" => match v
+            .as_array()
+            .map(|a| a.iter().map(int_of).collect::<Vec<_>>())
+            .as_deref()
+        {
+            Some([Some(d), Some(r)]) if *d != 0 => Cond::Mod(*d, *r),
             _ => return err("$mod requires [divisor, remainder] integers, the divisor not 0"),
         },
         "$regex" => match v.as_str() {
@@ -507,6 +513,15 @@ impl Cond {
             ),
             _ => return None,
         })
+    }
+}
+
+/// An integer value, signed or not.
+fn int_of(v: &JValue) -> Option<i64> {
+    match v {
+        JValue::Int(n) => Some(*n),
+        JValue::UInt(n) => i64::try_from(*n).ok(),
+        _ => None,
     }
 }
 
@@ -676,5 +691,60 @@ mod tests {
         );
         assert_eq!(get(&j(r#"{"a":[1]}"#), &split_field("a.x")), None);
         assert_eq!(get(&j(r#"{"a":1}"#), &split_field("a.b")), None);
+    }
+
+    /// Every operator written back as JSON reads again as the same selector, matching the
+    /// same documents.
+    #[test]
+    fn selectors_round_trip_as_json() {
+        let j = |t: &str| -> JValue { serde_json::from_str::<serde_json::Value>(t).unwrap().into() };
+        let docs = [
+            j(r#"{"a": 5, "s": "hello", "l": [1, 2, 3], "o": {"k": 1}, "m": {"x": 1, "y": 2}}"#),
+            j(r#"{"a": 2, "s": "help", "l": [], "o": null}"#),
+            j(r#"{"b": true}"#),
+        ];
+        for t in [
+            r#"{"a": {"$ne": 5}}"#,
+            r#"{"a": {"$gte": 2, "$lt": 5}}"#,
+            r#"{"a": {"$lte": 2}}"#,
+            r#"{"a": {"$exists": false}}"#,
+            r#"{"s": {"$type": "string"}}"#,
+            r#"{"a": {"$in": [2, 9]}}"#,
+            r#"{"a": {"$nin": [2]}}"#,
+            r#"{"l": {"$size": 3}}"#,
+            r#"{"a": {"$mod": [2, 1]}}"#,
+            r#"{"s": {"$regex": "^hel"}}"#,
+            r#"{"l": {"$all": [1, 2]}}"#,
+            r#"{"l": {"$elemMatch": {"$gt": 2}}}"#,
+            r#"{"l": {"$allMatch": {"$gt": 0}}}"#,
+            r#"{"m": {"$keyMapMatch": {"$eq": "y"}}}"#,
+            r#"{"s": {"$beginsWith": "he"}}"#,
+            r#"{"$or": [{"a": 5}, {"b": true}]}"#,
+            r#"{"$nor": [{"a": 5}, {"b": true}]}"#,
+            r#"{"$not": {"a": 5}}"#,
+            r#"{"$and": [{"a": {"$gt": 1}}, {"s": {"$regex": "p$"}}]}"#,
+            r#"{"o.k": 1}"#,
+        ] {
+            let sel = Selector::parse(&j(t)).unwrap_or_else(|e| panic!("{t}: {e:?}"));
+            let back = Selector::parse(&sel.to_json()).unwrap_or_else(|e| panic!("{t}: {e:?}"));
+            for d in &docs {
+                assert_eq!(sel.matches(d), back.matches(d), "{t} on {d:?}");
+            }
+            assert_eq!(back.to_json().to_json_string(), sel.to_json().to_json_string(), "{t}");
+        }
+        // $text and $default
+        let t = Selector::parse(&j(r#"{"$text": "memory"}"#)).unwrap();
+        assert!(
+            matches!(&t, Selector::Field(p, Cond::Text(_)) if p == &["$default".to_string()])
+                || format!("{t:?}").contains("Text")
+        );
+        for bad in [
+            r#"{"$text": {"x": 1}}"#,
+            r#"{"$default": 1}"#,
+            r#"{"$nonesuch": 1}"#,
+            r#"{"a": {"$nonesuch": 1}}"#,
+        ] {
+            assert!(Selector::parse(&j(bad)).is_err(), "{bad}");
+        }
     }
 }

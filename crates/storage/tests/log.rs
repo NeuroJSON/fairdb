@@ -331,3 +331,81 @@ fn back_to_back_commits_from_many_threads_keep_every_value() {
     let _ = remove_files(&p);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// What readers and writers see of a spilled table: lengths, stored sizes, keys alone,
+/// deferred values (read later, also from a write transaction), a table cleared (its
+/// spilled values released), and the log's size.
+#[test]
+fn spilled_reads_through_every_reader() {
+    let d = dir("readers");
+    let s = Store::open(d.join("db.redb")).unwrap();
+    {
+        let mut w = s.write().unwrap();
+        for i in 0..6u8 {
+            let v = if i % 2 == 0 {
+                big(SPILL_MIN + 100 * i as usize, i)
+            } else {
+                vec![i; 10]
+            };
+            w.put(S, &[b'k', i], &v).unwrap();
+        }
+        // inside the transaction: lengths and keys
+        assert_eq!(w.len(S).unwrap(), 6);
+        assert!(w.stored_len(S, b"k\x00").unwrap().is_some());
+        let mut keys = Vec::new();
+        w.scan_keys(S, Bound::Unbounded, Bound::Unbounded, true, &mut |k| {
+            keys.push(k.to_vec());
+            true
+        })
+        .unwrap();
+        assert_eq!(keys.len(), 6);
+        assert_eq!(keys[0], b"k\x05");
+        w.commit().unwrap();
+    }
+    assert!(s.log_size() > 0);
+    let r = s.read().unwrap();
+    // a spilled value deferred, then loaded; a small one deferred too
+    let big0 = r.get_deferred(S, b"k\x00").unwrap().unwrap();
+    assert_eq!(big0.load().unwrap(), big(SPILL_MIN, 0));
+    let small = r.get_deferred(S, b"k\x01").unwrap().unwrap();
+    assert_eq!(small.load().unwrap(), vec![1; 10]);
+    assert!(r.get_deferred(S, b"nope").unwrap().is_none());
+    // a spilled value's length, without reading it
+    assert_eq!(r.stored_len(S, b"k\x02").unwrap(), Some(SPILL_MIN as u64 + 200));
+    let mut n = 0;
+    r.scan_keys(S, Bound::Included(b"k\x02"), Bound::Unbounded, false, &mut |_| {
+        n += 1;
+        true
+    })
+    .unwrap();
+    assert_eq!(n, 4);
+    drop(r);
+    // a writer's reader view, inside a scan of another table
+    {
+        let mut w = s.write().unwrap();
+        w.put(S_PLAIN_OTHER, b"x", b"1").unwrap();
+        let wr = w.writer();
+        assert_eq!(wr.len(S).unwrap(), 6);
+        assert!(wr.stored_len(S, b"k\x04").unwrap().is_some());
+        let mut n = 0;
+        wr.scan_keys(S, Bound::Unbounded, Bound::Unbounded, false, &mut |_| {
+            n += 1;
+            true
+        })
+        .unwrap();
+        assert_eq!(n, 6);
+        drop(wr);
+        // cleared: every value gone, the spilled ones released
+        w.clear(S).unwrap();
+        assert_eq!(w.len(S).unwrap(), 0);
+        w.commit().unwrap();
+    }
+    assert!(values(&s).is_empty());
+    let mut s = s;
+    assert!(s.compact(&[S]).is_ok());
+    assert!(s.compact_log(&[S], &mut |_, _| {}).is_ok());
+    drop(s);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+const S_PLAIN_OTHER: Table = Table::new("other");
