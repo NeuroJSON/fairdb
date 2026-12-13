@@ -1,0 +1,68 @@
+# FairBird's icons: <name> <set>:<file>, one per line.  "make icons" copies each artwork
+# file into icons/<name>.png and regenerates packaging/windows/fairbird.rc, which embeds
+# them as FBICON_<NAME>.  Both are committed, so a build needs neither set nor fpcres.
+#
+# led:  led's action artwork (mycode/led/data/icons), taken wherever led has the name
+# mima: mima's larger set in the same style (mima/data/icons), for everything else
+# Appending is safe; fbicons lists the names in this order.
+
+# files and editing
+new        led:new
+open       led:open
+save       led:save
+saveas     mima:saveas
+undo       led:undo
+redo       led:redo
+cut        led:cut
+copy       led:copy
+paste      led:paste
+delete     mima:delete
+find       led:find
+replace    led:replace
+# servers and running
+host       mima:host
+reload     mima:reload
+run        led:run
+stop       led:stop
+output     led:output
+terminal   led:terminal
+# the parts of a server and a database
+database   mima:database
+datasets   mima:datasets
+folder     mima:folder
+newfolder  mima:newfolder
+doc        mima:doc
+docmodified mima:docmodified
+newfile    mima:newfile
+files      mima:files
+filedata   mima:filedata
+fileimage  mima:fileimage
+filetext   mima:filetext
+filebinary mima:filebinary
+codeform   mima:codeform
+symbols    led:symbols
+bookmark   mima:bookmark
+watch      mima:watch
+figures    mima:figures
+profiler   mima:profiler
+share      mima:share
+network    mima:network
+workspace  mima:workspace
+cube       mima:cube
+datalink   mima:datalink
+accept     mima:accept
+reject     mima:reject
+# navigation and window
+back       mima:back
+forward    mima:forward
+up         mima:up
+down       mima:down
+home       mima:home
+close      mima:close
+quit       mima:quit
+preview    led:preview
+browser    led:browser
+prefs      mima:prefs
+theme      mima:theme
+help       led:help
+about      mima:about

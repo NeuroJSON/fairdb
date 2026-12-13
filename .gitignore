@@ -5,3 +5,11 @@ fuzz/Cargo.lock
 share/www/
 dist/
 __pycache__/
+# FairBird (gui/) build output
+gui/bin/
+gui/debug/
+gui/lib/
+gui/.lazpcp/
+gui/tests/lib/
+gui/icons.png
+gui/*.lps

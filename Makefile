@@ -1,6 +1,7 @@
 # fairdb developer tasks.
 #
-#   make pretty        format all Rust code (cargo fmt)
+#   make pretty        format all Rust code (cargo fmt), and FairBird's Pascal (jcf) when Lazarus is here
+#   make gui           build FairBird, the desktop client (gui/; needs Lazarus)
 #   make check-format  fail if anything is not formatted (used by the pre-commit hook and CI)
 #   make lint          clippy, warnings as errors
 #   make test          all tests
@@ -28,12 +29,16 @@ endif
 
 CARGO ?= cargo
 
-.PHONY: all pretty check-format lint test build hooks clean coverage
+.PHONY: all pretty check-format lint test build hooks clean coverage gui
 
 all: check-format lint test
 
 pretty:
 	$(CARGO) fmt --all
+	@if command -v lazbuild >/dev/null 2>&1; then $(MAKE) -s -C gui pretty; fi
+
+gui:
+	$(MAKE) -C gui
 
 check-format:
 	$(CARGO) fmt --all -- --check

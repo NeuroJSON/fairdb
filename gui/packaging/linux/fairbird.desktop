@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=FairBird
+GenericName=Database client
+Comment=Browse and manage FairDB and CouchDB servers
+Exec=fairbird
+Icon=fairbird
+Terminal=false
+Categories=Development;Database;Science;
+Keywords=FairDB;CouchDB;NeuroJSON;database;JSON;

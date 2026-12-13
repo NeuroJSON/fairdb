@@ -1,0 +1,126 @@
+name: FairBird
+
+# FairBird, the desktop client in gui/: built on Linux (gtk2), macOS (cocoa) and Windows
+# (win32), its headless unit tests run, and the window's self-test (every pane, icon and
+# theme) run on each.  Only when gui/ or this file changes: the server's own CI is ci.yml.
+on:
+  push:
+    branches: [main]
+    paths: ["gui/**", ".github/workflows/gui.yml"]
+  pull_request:
+    paths: ["gui/**", ".github/workflows/gui.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: gui-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: install Lazarus
+        run: sudo apt-get update && sudo apt-get install -y lazarus xvfb
+      - name: build
+        run: make -C gui
+      - name: unit tests
+        run: make -C gui test-unit
+      - name: self-test
+        run: xvfb-run -a make -C gui test-self
+      - name: version
+        run: gui/bin/fairbird --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fairbird-linux-x86_64
+          path: gui/bin/fairbird
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - name: set up fpc 3.2.2 and lazbuild 3.6
+        run: |
+          set -e
+          # fpc's macOS installer carries the arm64 and x86_64 compilers; its payload is
+          # unpacked into a prefix of its own (no installer, no root), and lazbuild is built
+          # from the Lazarus source; both are pinned by their sha256 (as MCX Studio's CI does)
+          fetch() {
+            curl -L --retry 5 --retry-all-errors --retry-delay 10 -o "$1" "$2"
+            echo "$3  $1" | shasum -a 256 -c -
+          }
+          T=$RUNNER_TEMP/fpclaz
+          mkdir -p "$T" && cd "$T"
+          fetch fpc-3.2.2.intelarm64-macosx.dmg "https://downloads.sourceforge.net/lazarus/Lazarus%20macOS%20x86-64/Lazarus%204.4/fpc-3.2.2.intelarm64-macosx.dmg" \
+                05d4510c8c887e3c68de20272abf62171aa5b2ef1eba6bce25e4c0bc41ba8b7d
+          V=$(hdiutil attach -nobrowse -readonly fpc-3.2.2.intelarm64-macosx.dmg | grep -o '/Volumes/.*' | head -1)
+          pkgutil --expand-full "$V/fpc-3.2.2-intelarm64-macosx.mpkg/Contents/Packages/fpc-3.2.2-intelarm64-macosx.pkg" x
+          hdiutil detach "$V"
+          mv x/Payload/usr/local fpc
+          mkdir -p fpc/etc
+          fpc/bin/fpcmkcfg -d basepath="$T/fpc/lib/fpc/3.2.2" -o fpc/etc/fpc.cfg
+          echo "-XR$(xcrun --show-sdk-path)" >> fpc/etc/fpc.cfg
+          # Xcode 16's linker crashes on fpc 3.2.2's objects; its classic linker links them
+          LDDIR=
+          for d in "$(dirname "$(xcrun -f ld)")" /Library/Developer/CommandLineTools/usr/bin \
+                   /Applications/Xcode*.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin; do
+            if [ -x "$d/ld-classic" ] && [ -x "$d/ld" ]; then LDDIR=$d; break; fi
+          done
+          if [ -z "$LDDIR" ]; then
+            echo "::error::no ld-classic in this runner's toolchains: fpc 3.2.2 objects crash the new linker"
+            exit 1
+          fi
+          echo "-FD$LDDIR" >> fpc/etc/fpc.cfg
+          echo "-k-ld_classic" >> fpc/etc/fpc.cfg
+          fetch lazarus-3.6-0.tar.gz "https://downloads.sourceforge.net/project/lazarus/Lazarus%20Zip%20_%20GZip/Lazarus%203.6/lazarus-3.6-0.tar.gz" \
+                e65b90367f63bf17cb7bf35f5be69c9ef704ca494e91d8c67d072e3373fab085
+          tar -xzf lazarus-3.6-0.tar.gz
+          export PATH="$T/fpc/bin:$PATH" PPC_CONFIG_PATH="$T/fpc/etc"
+          make -C lazarus lazbuild LCL_PLATFORM=cocoa CPU_TARGET=aarch64 > lazbuild.log 2>&1 || { tail -30 lazbuild.log; exit 1; }
+          echo "$T/lazarus" >> "$GITHUB_PATH"
+          echo "$T/fpc/bin" >> "$GITHUB_PATH"
+          echo "PPC_CONFIG_PATH=$T/fpc/etc" >> "$GITHUB_ENV"
+          echo "LAZDIR=$T/lazarus" >> "$GITHUB_ENV"
+      - name: build
+        run: make -C gui LAZDIR="$LAZDIR" CPU=aarch64
+      - name: unit tests
+        run: make -C gui test-unit
+      - name: self-test
+        run: gui/bin/fairbird --self-test
+      - name: version
+        run: gui/bin/fairbird --version
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - name: cache Lazarus
+        id: cache-lazarus
+        uses: actions/cache@v4
+        with:
+          path: 'C:\lazarus'
+          key: lazarus-2.2.6-windows-v1
+      - name: install Lazarus
+        run: |
+          if [ "${{ steps.cache-lazarus.outputs.cache-hit }}" != "true" ]; then
+            choco install lazarus --version=2.2.6 --ignore-checksums
+          fi
+          echo 'C:\lazarus' >> "$GITHUB_PATH"
+      # no make on the runner's PATH: lazbuild is called as the Makefile would
+      - name: build
+        run: lazbuild --pcp=gui/.lazpcp --ws=win32 --build-mode=Release gui/fairbird.lpi
+      - name: self-test
+        run: gui/bin/fairbird.exe --self-test
+      - name: version
+        run: gui/bin/fairbird.exe --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fairbird-windows-x86_64
+          path: gui/bin/fairbird.exe
