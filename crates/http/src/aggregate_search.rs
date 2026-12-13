@@ -629,35 +629,33 @@ pub(crate) fn search_stage(
         return Ok((vec![JValue::Object(out)], info));
     }
     let ro = lounge_bjdata::ReadOptions::default();
-    let mut docs = Vec::with_capacity(part.hits.len());
-    for hit in part.hits {
+    // a hit as a document (None: not there, or hidden from the user)
+    let one = |mut hit: lounge_search::search::Hit| -> Result<Option<JValue>, ApiError> {
         if filter.as_ref().is_some_and(|f| !f.admits_id(ctx.h, &hit.id)) {
-            continue;
+            return Ok(None);
         }
         let score = hit.key.iter().find_map(|k| match k {
             KeyVal::Score(x) => Some(JValue::Float(*x as f64)),
             _ => None,
         });
         let mut d = if def.view.is_some() {
-            // a view's row, as the search stored it
+            // a view's row, as the search stored it (its members moved, not copied)
             let mut o = Object::new();
             o.insert("_id".into(), s(&hit.id));
             o.insert(
                 "key".into(),
-                hit.fields.get("key").map_or(JValue::Null, |v| JValue::from(v.clone())),
+                hit.fields.remove("key").map_or(JValue::Null, JValue::from),
             );
             o.insert(
                 "value".into(),
-                hit.fields
-                    .get("value")
-                    .map_or(JValue::Null, |v| JValue::from(v.clone())),
+                hit.fields.remove("value").map_or(JValue::Null, JValue::from),
             );
             o
         } else {
             match fields {
                 Some(paths) => {
                     let Some(raw) = ctx.h.db.fields_of(&hit.id)? else {
-                        continue;
+                        return Ok(None);
                     };
                     let mut o = Object::new();
                     o.insert("_id".into(), s(&hit.id));
@@ -676,7 +674,7 @@ pub(crate) fn search_stage(
                 }
                 None => match ctx.h.db.open_doc(&hit.id, &lounge_db::OpenOptions::default()) {
                     Ok(d) => d,
-                    Err(lounge_db::Error::NotFound(_)) => continue,
+                    Err(lounge_db::Error::NotFound(_)) => return Ok(None),
                     Err(e) => return Err(e.into()),
                 },
             }
@@ -684,8 +682,52 @@ pub(crate) fn search_stage(
         if let Some(sc) = score {
             d.insert(SCORE.into(), sc);
         }
-        docs.push(JValue::Object(d));
-    }
+        Ok(Some(JValue::Object(d)))
+    };
+    // many hits: made on threads, in runs, kept in order
+    const PER_THREAD: usize = 4096;
+    let mut hits = part.hits;
+    let docs: Vec<JValue> = if hits.len() < 2 * PER_THREAD {
+        let mut docs = Vec::with_capacity(hits.len());
+        for h in hits {
+            docs.extend(one(h)?);
+        }
+        docs
+    } else {
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8);
+        let size = hits.len().div_ceil(threads).max(PER_THREAD);
+        let mut runs: Vec<Vec<lounge_search::search::Hit>> = Vec::new();
+        while !hits.is_empty() {
+            let rest = hits.split_off(size.min(hits.len()));
+            runs.push(std::mem::replace(&mut hits, rest));
+        }
+        let one = &one;
+        let made: Vec<Result<Vec<JValue>, ApiError>> = std::thread::scope(|sc| {
+            let hs: Vec<_> = runs
+                .into_iter()
+                .map(|run| {
+                    sc.spawn(move || {
+                        let mut out = Vec::with_capacity(run.len());
+                        for h in run {
+                            out.extend(one(h)?);
+                        }
+                        Ok(out)
+                    })
+                })
+                .collect();
+            hs.into_iter()
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| Err(ApiError::new(500, "internal_server_error", "a hit reader failed")))
+                })
+                .collect()
+        });
+        let mut docs = Vec::new();
+        for m in made {
+            docs.extend(m?);
+        }
+        docs
+    };
     ctx.check_docs(&docs)?;
     Ok((docs, info))
 }

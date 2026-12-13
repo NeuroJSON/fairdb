@@ -1228,3 +1228,56 @@ async fn search_operator_forms() {
         assert!(matches!(e, Err((400 | 404, _))), "{bad}: {e:?}");
     }
 }
+
+/// Many hits (more than one thread's run) become documents in the search's order, on
+/// documents and on a view's rows, with only the fields asked for and every one there.
+#[tokio::test]
+async fn many_hits_keep_their_order() {
+    let app = router(Couch::in_memory());
+    call(&app, "PUT", "/m", None).await;
+    let n = 9_500usize;
+    for batch in 0..5 {
+        let docs: Vec<Value> = (batch * 1900..(batch + 1) * 1900)
+            .map(|i| json!({"_id": format!("d{:05}", (i * 7919) % n), "w": "all", "n": (i * 7919) % n, "pad": "x".repeat(i % 50)}))
+            .collect();
+        call(&app, "POST", "/m/_bulk_docs", Some(json!({"docs": docs}))).await;
+    }
+    call(
+        &app,
+        "PUT",
+        "/m/_design/s",
+        Some(json!({
+            "indexes": {"i": {"index": "function(d) { if (d.w) { index('default', d.w); index('n', d.n); } }"}},
+            "views": {"v": {"map": "function(d) { if (d.w) emit([d.n % 7, d.n], {n: d.n, w: d.w}); }"}}
+        })),
+    )
+    .await;
+    let run = |p: Value| {
+        let app = app.clone();
+        async move {
+            let (s, v) = call(&app, "POST", "/m/_aggregate", Some(json!({"pipeline": p}))).await;
+            assert_eq!(s, 200, "{v}");
+            v["docs"].as_array().unwrap().clone()
+        }
+    };
+    // documents, sorted on a number, descending
+    let d = run(json!([
+        {"$search": {"index": "s/i", "text": {"query": "all", "path": "default"}, "sort": {"n": -1}}},
+        {"$project": {"_id": 0, "n": 1}}
+    ]))
+    .await;
+    let got: Vec<u64> = d.iter().map(|x| x["n"].as_u64().unwrap()).collect();
+    assert_eq!(got, (0..n as u64).rev().collect::<Vec<_>>());
+    // a view's rows, sorted on the second key item
+    let d = run(json!([
+        {"$search": {"view": "s/v", "text": {"query": "all", "path": "value.w"}, "sort": {"key.1": 1}}},
+        {"$project": {"_id": 1, "k": "$key", "v": "$value.n"}}
+    ]))
+    .await;
+    assert_eq!(d.len(), n);
+    for (i, x) in d.iter().enumerate() {
+        assert_eq!(x["k"], json!([i % 7, i]), "{x}");
+        assert_eq!(x["v"], json!(i));
+        assert_eq!(x["_id"], json!(format!("d{i:05}")));
+    }
+}

@@ -524,7 +524,7 @@ changes below:
 | `_aggregate` datasets by license / top authors | 58 / 66 ms | 15 / 24 ms |
 | `$searchMeta` count of 399,559 view rows, or `_search` with `limit=0` | 870 ms | 1.4-6 ms |
 | `$search` of the view then `$limit 1` | 37 ms | 7 ms |
-| `$search` of the view then `$group` over all 399,559 rows | 2,050 ms | 980 ms; 510 ms reading only `key` |
+| `$search` of the view then `$group` over all 399,559 rows | 2,050 ms | 980 ms; 430 ms reading only `key` |
 | `$search` of the view then `$count` | 690 ms | 1.4 ms |
 | view `_search` `T1w*` (prefix) / `*T1w*` (leading wildcard) | 103 / 178 ms | 0.8 / 53 ms |
 | `_jpath` of a member, 16 clients | | 16,000-18,500 /s |
@@ -550,7 +550,10 @@ changes below:
   stored row (`key` and `value`, one JSON object per hit) parsed. The stages after it name
   the fields they read (as they do for documents), so only those members are parsed; the
   others are passed over unparsed. `$search` followed by `$count` (and no documents hidden
-  by readers) is answered from the search's count, without reading any hit.
+  by readers) is answered from the search's count, without reading any hit. Many hits
+  become pipeline documents on threads, their fields moved rather than copied. Of the
+  430 ms left, collecting the 399,559 matches takes about 50, reading their stored rows
+  about 105 (on threads), and `$group` about 165.
 - **Term expansion**: prefixes, wildcards, ranges, regular expressions and fuzzy terms
   read every term of the field and tested each (a wildcard parsing its pattern and copying
   the term for every test). The dictionary is now read from where matches can start: the
