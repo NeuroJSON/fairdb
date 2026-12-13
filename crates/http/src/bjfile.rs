@@ -737,4 +737,210 @@ mod tests {
         decode_arrays(&mut v);
         assert_eq!(serde_json::Value::from(&v).to_string(), r#"{"Dim":[64,64,33,300]}"#);
     }
+
+    /// A file of these bytes, removed when dropped.
+    struct Tmp(std::path::PathBuf);
+
+    impl Tmp {
+        fn new(name: &str, bytes: &[u8]) -> Tmp {
+            let p = std::env::temp_dir().join(format!("lounge-bjfile-{}-{name}", std::process::id()));
+            std::fs::write(&p, bytes).unwrap();
+            Tmp(p)
+        }
+    }
+
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    fn key(k: &str) -> Vec<u8> {
+        [vec![b'U', k.len() as u8], k.as_bytes().to_vec()].concat()
+    }
+
+    fn read(name: &str, bytes: &[u8]) -> Result<JValue, Error> {
+        let t = Tmp::new(name, bytes);
+        skeleton(&t.0)
+    }
+
+    fn json(v: &JValue) -> String {
+        serde_json::Value::from(v).to_string()
+    }
+
+    /// Every scalar marker, objects counted, typed and open, lists of every form.
+    #[test]
+    fn markers_and_containers() {
+        let mut b = vec![b'{'];
+        for (k, v) in [
+            ("i", vec![b'i', 0xff]),
+            ("U", vec![b'U', 0xff]),
+            ("I", [vec![b'I'], (-300i16).to_le_bytes().to_vec()].concat()),
+            ("u", [vec![b'u'], 60000u16.to_le_bytes().to_vec()].concat()),
+            ("l", [vec![b'l'], (-70000i32).to_le_bytes().to_vec()].concat()),
+            ("m", [vec![b'm'], 4_000_000_000u32.to_le_bytes().to_vec()].concat()),
+            ("L", [vec![b'L'], (-5_000_000_000i64).to_le_bytes().to_vec()].concat()),
+            ("M", [vec![b'M'], u64::MAX.to_le_bytes().to_vec()].concat()),
+            ("h", vec![b'h', 0x00, 0x3e]),
+            ("d", [vec![b'd'], 1.5f32.to_le_bytes().to_vec()].concat()),
+            ("D", [vec![b'D'], 2.25f64.to_le_bytes().to_vec()].concat()),
+            ("C", vec![b'C', b'x']),
+            ("S", [vec![b'S', b'U', 3], b"abc".to_vec()].concat()),
+            ("H", [vec![b'H', b'U', 4], b"1e99".to_vec()].concat()),
+            ("T", vec![b'N', b'T']),
+            ("F", vec![b'F']),
+            ("Z", vec![b'Z']),
+            ("open", vec![b'[', b'i', 1, b'N', b'S', b'U', 1, b'z', b']']),
+            ("counted", vec![b'[', b'#', b'U', 2, b'T', b'Z']),
+            ("small_typed", vec![b'[', b'$', b'i', b'#', b'U', 3, 1, 2, 0xfe]),
+            ("bytes", vec![b'[', b'$', b'U', b'#', b'U', 2, 7, 8]),
+            ("bools", vec![b'[', b'$', b'T', b'#', b'U', 2]),
+            (
+                "nd",
+                vec![b'[', b'$', b'U', b'#', b'[', b'U', 2, b'U', 2, b']', 1, 2, 3, 4],
+            ),
+            (
+                "cobj",
+                [vec![b'{', b'#', b'U', 2], key("a"), vec![b'T'], key("b"), vec![b'Z']].concat(),
+            ),
+            (
+                "tobj",
+                [
+                    vec![b'{', b'$', b'U', b'#', b'U', 2],
+                    key("a"),
+                    vec![1],
+                    key("b"),
+                    vec![2],
+                ]
+                .concat(),
+            ),
+        ] {
+            b.extend(key(k));
+            b.extend(v);
+        }
+        b.push(b'N');
+        b.push(b'}');
+        let v = read("markers", &b).unwrap();
+        let JValue::Object(o) = &v else { panic!("{v:?}") };
+        let get = |k: &str| json(&o[k]);
+        assert_eq!(get("i"), "-1");
+        assert_eq!(get("U"), "255");
+        assert_eq!(get("I"), "-300");
+        assert_eq!(get("u"), "60000");
+        assert_eq!(get("l"), "-70000");
+        assert_eq!(get("m"), "4000000000");
+        assert_eq!(get("L"), "-5000000000");
+        assert_eq!(get("M"), u64::MAX.to_string());
+        assert_eq!(get("h"), "1.5");
+        assert_eq!(get("d"), "1.5");
+        assert_eq!(get("D"), "2.25");
+        assert_eq!(get("C"), "\"x\"");
+        assert_eq!(get("S"), "\"abc\"");
+        assert!(matches!(&o["H"], JValue::BigNum(t) if &**t == "1e99"));
+        assert_eq!(
+            (get("T"), get("F"), get("Z")),
+            ("true".into(), "false".into(), "null".into())
+        );
+        assert_eq!(get("open"), r#"[1,"z"]"#);
+        assert_eq!(get("counted"), "[true,null]");
+        assert_eq!(get("small_typed"), "[1,2,-2]");
+        assert!(matches!(&o["bytes"], JValue::NdArray(a) if a.data == [7, 8]));
+        assert_eq!(get("bools"), "[true,true]");
+        assert!(matches!(&o["nd"], JValue::NdArray(a) if a.dims == [2, 2] && a.data == [1, 2, 3, 4]));
+        assert_eq!(get("cobj"), r#"{"a":true,"b":null}"#);
+        assert_eq!(get("tobj"), r#"{"a":1,"b":2}"#);
+    }
+
+    #[test]
+    fn half_floats() {
+        assert_eq!(half(0x3c00), 1.0);
+        assert_eq!(half(0xc000), -2.0);
+        assert_eq!(half(0x0001), 2f64.powi(-24));
+        assert_eq!(half(0x7c00), f64::INFINITY);
+        assert!(half(0x7e00).is_nan());
+        assert_eq!(as_u64(&JValue::Float(3.0)), Some(3));
+        assert_eq!(as_u64(&JValue::Float(3.5)), None);
+        assert_eq!(as_u64(&JValue::Int(-1)), None);
+    }
+
+    /// What this reader refuses, with a reason rather than a wrong value.
+    #[test]
+    fn malformed_files_refused() {
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("soa", b"[${".to_vec()),
+            ("typed_no_count", b"[$U]".to_vec()),
+            ("typed_obj_no_count", b"{$U}".to_vec()),
+            ("marker", b"X".to_vec()),
+            ("neg_len", vec![b'S', b'i', 0xff]),
+            ("past_end", vec![b'S', b'U', 9, b'a']),
+            ("not_int", vec![b'S', b'D', 0, 0, 0, 0, 0, 0, 0, 0]),
+            ("utf8", vec![b'S', b'U', 1, 0xff]),
+            ("dims", vec![b'[', b'$', b'U', b'#', b'[', b'S', b'U', 1, b'a', b']']),
+            (
+                "dims_overflow",
+                vec![b'[', b'$', b'U', b'#', b'[', b'$', b'M', b'#', b'U', 2]
+                    .into_iter()
+                    .chain(u64::MAX.to_le_bytes())
+                    .chain(u64::MAX.to_le_bytes())
+                    .collect(),
+            ),
+            ("typed_kind", vec![b'[', b'$', b'S', b'#', b'U', 1]),
+            ("deep", vec![b'['; 300]),
+            ("empty", vec![]),
+        ];
+        for (name, b) in cases {
+            let r = read(name, &b);
+            assert!(r.is_err(), "{name}: {r:?}");
+        }
+    }
+
+    /// A large payload is noted by position, not read; a member holding it reads it, up to a
+    /// budget.
+    #[test]
+    fn payloads_by_position() {
+        let n = (SPAN_MIN + 16) as u32;
+        let mut b = vec![b'{'];
+        b.extend(key("vol"));
+        b.extend([b'{']);
+        b.extend(key("_ArrayType_"));
+        b.extend([b'S', b'U', 5]);
+        b.extend(b"uint8");
+        b.extend(key("_ArraySize_"));
+        b.extend([b'[', b'l']);
+        b.extend((n as i32).to_le_bytes());
+        b.push(b']');
+        b.extend(key("_ArrayData_"));
+        b.extend([b'[', b'$', b'U', b'#', b'l']);
+        b.extend((n as i32).to_le_bytes());
+        let at = b.len() as u64;
+        b.extend((0..n).map(|i| (i % 251) as u8));
+        b.extend([b'}']);
+        b.extend(key("name"));
+        b.extend([b'S', b'U', 2]);
+        b.extend(b"hi");
+        b.push(b'}');
+        let t = Tmp::new("payload", &b);
+        let skel = skeleton(&t.0).unwrap();
+        let data = lounge_jdata::path::lookup(&skel, &lounge_jdata::path::parse("$.vol._ArrayData_").unwrap()).unwrap();
+        assert_eq!(span(data), Some((at, n as u64)));
+        // a member without payloads; one too large for the budget; read within it
+        let name = value_at(&t.0, &skel, &lounge_jdata::path::parse("$.name").unwrap(), 10).unwrap();
+        assert_eq!(name.map(|v| json(&v)), Some("\"hi\"".into()));
+        let vol = lounge_jdata::path::parse("$.vol").unwrap();
+        assert!(matches!(value_at(&t.0, &skel, &vol, 100), Err(Error::JData(_))));
+        let got = value_at(&t.0, &skel, &vol, u64::MAX).unwrap().unwrap();
+        let JValue::Object(o) = &got else {
+            panic!("not an object")
+        };
+        let Some(JValue::NdArray(a)) = o.get("_ArrayData_") else {
+            panic!("no data")
+        };
+        assert_eq!(a.data.len(), n as usize);
+        assert_eq!(a.data[300], (300 % 251) as u8);
+        assert!(
+            value_at(&t.0, &skel, &lounge_jdata::path::parse("$.nothing").unwrap(), 10)
+                .unwrap()
+                .is_none()
+        );
+    }
 }

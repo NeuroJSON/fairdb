@@ -289,3 +289,104 @@ proptest! {
         }
     }
 }
+
+/// Through remote shards: queries that do not update (or update after), raw storage
+/// bounds and row filters answer as on one shard; an index's info, compaction and cleanup
+/// reach the remote shards; malformed operations are refused.
+#[test]
+fn remote_view_operations() {
+    use lounge_views::{RowFilter, Update};
+    use std::ops::Bound;
+    let docs: Vec<(String, i64, i64, i64)> = (0..30).map(|i| (format!("d{i:02}"), i % 5, i, i % 3)).collect();
+    let one = Db::in_memory("v", 1).unwrap();
+    let remote = mixed();
+    put(&one, &docs);
+    put(&remote, &docs);
+    let ix = ddoc();
+    let key = |v: &str| lounge_collate::sort_key(&j(v));
+    let filter = |sel: &str, resume: Option<(JValue, String, u64)>| RowFilter {
+        selector: lounge_mango::Selector::parse(&j(sel)).unwrap(),
+        key_names: vec![],
+        needs_doc: false,
+        resume,
+    };
+    let base = || ViewQuery {
+        reduce: Some(false),
+        ..Default::default()
+    };
+    let qs = vec![
+        ViewQuery {
+            update: Update::True,
+            ..base()
+        },
+        ViewQuery {
+            update: Update::False,
+            ..base()
+        },
+        ViewQuery {
+            update: Update::Lazy,
+            ..base()
+        },
+        ViewQuery {
+            raw_bounds: Some((Bound::Included(key("2")), Bound::Excluded(key("4")))),
+            ..base()
+        },
+        ViewQuery {
+            raw_bounds: Some((Bound::Excluded(key("1")), Bound::Unbounded)),
+            descending: true,
+            ..base()
+        },
+        ViewQuery {
+            filter: Some(filter(r#"{"value": {"$gt": 10}}"#, None)),
+            limit: Some(7),
+            ..base()
+        },
+        ViewQuery {
+            filter: Some(filter(r#"{"key": 2}"#, Some((j("2"), "d07".into(), 1)))),
+            ..base()
+        },
+    ];
+    for q in &qs {
+        assert_eq!(run(&ix, &one, "by_k", q), run(&ix, &remote, "by_k", q), "{q:?}");
+    }
+    // the index's info gathers the remote shards'
+    let info = lounge_views::info_shards(&ix, remote.shards()).unwrap();
+    assert!(
+        matches!(&info, JValue::Object(o) if o.contains_key("signature")),
+        "{info:?}"
+    );
+    let remotes: Vec<&Remote> = remote
+        .shards()
+        .iter()
+        .flat_map(|r| r.copies())
+        .filter_map(|c| match c {
+            Shard::Remote(r) => Some(r),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(remotes.len(), 2);
+    for r in &remotes {
+        lounge_views::remote::remote_compact(r, &ix).unwrap();
+        assert!(lounge_views::remote::remote_info(r, &ix).is_ok());
+        // nothing is live: the index files go; a query builds them again
+        lounge_views::remote::remote_cleanup(r, &std::collections::HashSet::new()).unwrap();
+    }
+    assert_eq!(run(&ix, &one, "by_k", &base()), run(&ix, &remote, "by_k", &base()));
+    // malformed operations
+    let d = lounge_db::Database::in_memory("x").unwrap();
+    for (op, a) in [
+        ("view_nope", j("{}")),
+        ("view_query", j("{}")),
+        ("view_query", j(r#"{"ddoc_id": "_design/t", "ddoc": 3}"#)),
+        ("view_info", j(r#"{"ddoc_id": "_design/t", "ddoc": {"views": {}}}"#)),
+        ("view_cleanup", j("{}")),
+    ] {
+        assert!(lounge_views::remote::serve(&d, op, &a).is_err(), "{op} {a:?}");
+    }
+    // a query's form round-trips
+    for q in &qs {
+        let back = lounge_views::remote::query_of(&lounge_views::remote::query(q)).unwrap();
+        assert_eq!(format!("{back:?}"), format!("{q:?}"));
+    }
+    assert!(lounge_views::remote::result_of(&j(r#"{"rows": [[1]], "update_seq": 0}"#)).is_err());
+}

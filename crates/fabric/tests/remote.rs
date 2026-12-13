@@ -139,3 +139,217 @@ fn errors_of_other_kinds_keep_their_name_and_status() {
     let q = Error::from_parts_status(400, "query_parse_error", "bad");
     assert_eq!((q.status(), q.error()), (400, "query_parse_error"));
 }
+
+/// Every shard operation answers through remote shards as through local ones, on the same
+/// documents (conflicts, deletions, attachments, `_local` documents).
+#[test]
+fn remote_and_local_shards_answer_alike() {
+    let remote_db = remote();
+    let local_db = Db::sharded(
+        "r",
+        vec![Database::in_memory("l1").unwrap(), Database::in_memory("l2").unwrap()],
+    )
+    .unwrap();
+    let text = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, "file text ".repeat(20));
+    for db in [&remote_db, &local_db] {
+        let docs: Vec<Doc> = (0..12)
+            .map(|i| {
+                Doc::from_json(j(&format!(
+                    r#"{{"_id":"d{i:02}","n":{i},"meta":{{"name":"doc {i}","tags":["a","b"]}}}}"#
+                )))
+                .unwrap()
+            })
+            .collect();
+        db.update_docs(docs, UpdateOptions::default()).unwrap();
+        let att = Doc::from_json(j(&format!(
+            r#"{{"_id":"att","_attachments":{{"f.txt":{{"content_type":"text/plain","data":"{text}"}}}}}}"#
+        )))
+        .unwrap();
+        db.update_docs(vec![att], UpdateOptions::default()).unwrap();
+        // a conflict, by replicated edits
+        for r in ["1-aaaa", "1-bbbb"] {
+            let d = Doc::from_json(j(&format!(r#"{{"_id":"conf","_rev":"{r}","v":"{r}"}}"#))).unwrap();
+            db.update_docs(
+                vec![d],
+                UpdateOptions {
+                    new_edits: false,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        // a deletion
+        let rev = db.get_doc("d11", None).unwrap().rev().unwrap().clone();
+        let del = Doc::from_json(j(&format!(r#"{{"_id":"d11","_rev":"{rev}","_deleted":true}}"#))).unwrap();
+        db.update_docs(vec![del], UpdateOptions::default()).unwrap();
+        db.put_local(&Doc::from_json(j(r#"{"_id":"_local/x","k":1}"#)).unwrap())
+            .unwrap();
+        db.set_security(&j(r#"{"members":{"names":["u"]}}"#)).unwrap();
+    }
+    let both = |f: &dyn Fn(&Db) -> String| {
+        let (a, b) = (f(&remote_db), f(&local_db));
+        assert_eq!(a, b);
+        a
+    };
+    let o = OpenOptions::default();
+    let list: Vec<(String, Option<lounge_revtree::Rev>)> = ["d01", "d05", "nope", "d11", "conf", "att"]
+        .iter()
+        .map(|s| (s.to_string(), None))
+        .collect();
+    both(&|db| format!("{:?}", db.open_docs(&list, &o).unwrap()));
+    both(&|db| {
+        let t: Vec<Option<String>> = db
+            .open_docs_text(&list, &o)
+            .unwrap()
+            .into_iter()
+            .map(|r| {
+                r.ok()
+                    .map(|t| serde_json::from_slice::<serde_json::Value>(&t).unwrap().to_string())
+            })
+            .collect();
+        format!("{t:?}")
+    });
+    both(&|db| {
+        let t: Vec<Option<String>> = db
+            .open_docs_bjdata(&list, &o)
+            .unwrap()
+            .into_iter()
+            .map(|r| {
+                r.ok()
+                    .map(|b| serde_json::Value::from(&lounge_bjdata::decode(&b).unwrap()).to_string())
+            })
+            .collect();
+        format!("{t:?}")
+    });
+    both(&|db| {
+        format!(
+            "{:?}",
+            db.open_revs("conf", &lounge_db::OpenRevs::All, false, &o).unwrap()
+        )
+    });
+    both(&|db| {
+        let t = db.open_revs_text("conf", &lounge_db::OpenRevs::All, false, &o).unwrap();
+        format!(
+            "{:?}",
+            t.into_iter()
+                .map(|r| r.map(|b| String::from_utf8(b).unwrap()))
+                .collect::<Vec<_>>()
+        )
+    });
+    both(&|db| {
+        let l = vec![
+            ("conf".to_string(), lounge_db::OpenRevs::All),
+            ("d02".to_string(), lounge_db::OpenRevs::All),
+        ];
+        let t = db.open_revs_texts(&l, true, &o).unwrap();
+        format!(
+            "{:?}",
+            t.into_iter()
+                .map(|v| v
+                    .into_iter()
+                    .map(|r| r.map(|b| String::from_utf8(b).unwrap()))
+                    .collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        )
+    });
+    both(&|db| {
+        let revs = vec!["1-aaaa".parse().unwrap(), "2-cccc".parse().unwrap()];
+        format!(
+            "{:?}",
+            db.revs_diffs(&[("conf".into(), revs), ("zz".into(), vec!["1-x".parse().unwrap()])])
+                .unwrap()
+        )
+    });
+    both(&|db| {
+        format!(
+            "{:?}",
+            db.get_path(
+                "d03",
+                None,
+                &[lounge_bjdata::Step::Key("meta"), lounge_bjdata::Step::Key("name")]
+            )
+            .unwrap()
+        )
+    });
+    both(&|db| format!("{:?}", db.get_path("nope", None, &[lounge_bjdata::Step::Key("n")])));
+    both(&|db| format!("{:?}", db.raw_fields("d04").unwrap()));
+    both(&|db| format!("{:?}", db.fields_of("d04").unwrap().is_some()));
+    // numbers compared as JSON (a remote answer's integers may come back of another kind)
+    both(&|db| serde_json::Value::from(&db.doc_size("att", None).unwrap()).to_string());
+    both(&|db| serde_json::Value::from(&JValue::Array(db.largest("", 3).unwrap())).to_string());
+    both(&|db| {
+        format!(
+            "{:?}",
+            db.local_docs(&Default::default())
+                .unwrap()
+                .rows
+                .iter()
+                .map(|r| r.id.clone())
+                .collect::<Vec<_>>()
+        )
+    });
+    both(&|db| {
+        let keys: Vec<String> = ["d07", "nope", "d11", "conf"].iter().map(|s| s.to_string()).collect();
+        let r = db.all_docs_keys_with(&keys, true, &o).unwrap();
+        format!(
+            "{:?}",
+            r.rows
+                .iter()
+                .map(|r| (r.id.clone(), r.deleted, r.doc.is_some()))
+                .collect::<Vec<_>>()
+        )
+    });
+    both(&|db| {
+        let mut ids = Vec::new();
+        db.scan_docs_raw(Some("d03"), Some(("d08", false)), false, &mut |id, _, _| {
+            ids.push(id);
+            true
+        })
+        .unwrap();
+        format!("{ids:?}")
+    });
+    both(&|db| {
+        let mut ids = Vec::new();
+        db.changes(
+            &lounge_changes::SeqVec(vec![0, 0]),
+            false,
+            lounge_db::ChangesStyle::AllDocs,
+            &mut |_, c| {
+                ids.push((c.id, c.revs.len(), c.deleted));
+                true
+            },
+        )
+        .unwrap();
+        ids.sort();
+        format!("{ids:?}")
+    });
+    both(&|db| format!("{:?}", db.pending_changes(&lounge_changes::SeqVec(vec![0, 0])).unwrap()));
+    both(&|db| format!("{:?}", db.security().unwrap()));
+    both(&|db| {
+        db.set_revs_limit(77).unwrap();
+        format!("{:?}", db.revs_limit().unwrap())
+    });
+    both(&|db| {
+        db.set_att_compression(lounge_db::AttCompression {
+            level: 6,
+            types: vec!["text/*".into()],
+        });
+        db.compact().unwrap();
+        let i = db.info().unwrap();
+        format!("{} {}", i.doc_count, i.doc_del_count)
+    });
+    both(&|db| format!("{}", db.space().unwrap().1 > 0));
+    both(&|db| {
+        let purged = db
+            .purge(&[(
+                "d00".into(),
+                vec![db.get_doc("d00", None).unwrap().rev().unwrap().clone()],
+            )])
+            .unwrap();
+        format!(
+            "{purged:?} {} {}",
+            db.purge_seq().unwrap(),
+            db.purged_infos(0).unwrap().len()
+        )
+    });
+}
