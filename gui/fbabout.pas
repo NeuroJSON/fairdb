@@ -9,11 +9,9 @@ unit fbabout;
 interface
 
 uses
-  Classes, SysUtils, Forms, Controls, StdCtrls, ExtCtrls, Graphics, LCLIntf;
+  Classes, SysUtils, Forms, Controls, StdCtrls, ExtCtrls, Graphics, LCLIntf, fbcli;
 
 const
-  { Kept in step with FairDB's own version: the two are released together. }
-  FbVersion = '0.1.0';
   FbHomePage = 'https://github.com/NeuroJSON/fairdb';
 
 { The About box: the logo, the version, the licence and the project's page. }

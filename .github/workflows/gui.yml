@@ -38,6 +38,7 @@ jobs:
         run: make -C gui test-unit
       - name: self-test
         run: xvfb-run -a make -C gui test-self
+        timeout-minutes: 10
       - name: version
         run: gui/bin/fairbird --version
       - uses: actions/upload-artifact@v4
@@ -98,6 +99,7 @@ jobs:
         run: make -C gui test-unit
       - name: self-test
         run: gui/bin/fairbird --self-test
+        timeout-minutes: 10
       - name: version
         run: gui/bin/fairbird --version
 
@@ -125,6 +127,7 @@ jobs:
         run: lazbuild --pcp=gui/.lazpcp --ws=win32 --build-mode=Release gui/fairbird.lpi
       - name: self-test
         run: gui/bin/fairbird.exe --self-test
+        timeout-minutes: 10
       - name: version
         run: gui/bin/fairbird.exe --version
       - uses: actions/upload-artifact@v4

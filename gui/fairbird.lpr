@@ -12,6 +12,8 @@ uses
  {$IFDEF UNIX}
   cthreads,
  {$ENDIF}
+  { first: it answers --version and --help before the widget set opens a display }
+  fbcli,
   Interfaces, Forms, SysUtils, Graphics,
   fbdpi, fbicons, fbabout, fbconn, fbmain;
 
@@ -37,19 +39,6 @@ type
   function FbAppName: string;
   begin
     Result := 'fairbird';
-  end;
-
-  procedure Usage;
-  begin
-    WriteLn('usage: fairbird [options] [server address]');
-    WriteLn('  a server address, such as http://127.0.0.1:5984 or');
-    WriteLn('  http://user:password@host:5984, is connected to at startup');
-    WriteLn('  --version            print the version and exit');
-    WriteLn('  --self-test          build the window, check every pane, icon and theme, and');
-    WriteLn('                       exit with the number of failures');
-    WriteLn('  --db NAME            with a server address: open this database once connected');
-    WriteLn('  --doc ID             with --db: and this document in it');
-    WriteLn('  --dump-icons [f.png] write a contact sheet of every icon, and exit');
   end;
 
 { No ghost window at startup.  When the main form's handle is made, the gtk2 backend maps a
@@ -118,17 +107,7 @@ begin
   i := 1;
   while i <= ParamCount do
   begin
-    if ParamStr(i) = '--version' then
-    begin
-      WriteLn('FairBird ', FbVersion);
-      Halt(0);
-    end
-    else if (ParamStr(i) = '--help') or (ParamStr(i) = '-h') then
-    begin
-      Usage;
-      Halt(0);
-    end
-    else if ParamStr(i) = '--self-test' then SelfTest := True
+    if ParamStr(i) = '--self-test' then SelfTest := True
     else if ParamStr(i) = '--dump-icons' then
     begin
       Sheet := 'icons.png';
