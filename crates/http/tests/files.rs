@@ -1,12 +1,12 @@
-//! LoungeDB's folders of attachments: listings in one document, a document with one folder's
+//! FairDB's folders of attachments: listings in one document, a document with one folder's
 //! attachments, folders renamed and deleted in one revision (and replicated after), and
 //! usage per folder; on one shard and on four.
 
 use axum::body::Body;
 use axum::http::Request;
 use base64::Engine;
+use fairdb_http::{router, Couch};
 use http_body_util::BodyExt;
-use lounge_http::{router, Couch};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 

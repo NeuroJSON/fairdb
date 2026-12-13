@@ -1,9 +1,9 @@
 //! Update semantics, checked against CouchDB's behaviour (couch_db, couch_db_updater, and the
 //! Elixir suites basics_test, conflicts_test, rev_stemming_test, bulk_docs_test).
 
-use lounge_db::{Database, Doc, Error, OpenOptions, UpdateOptions};
-use lounge_jvalue::{JValue, Object};
-use lounge_revtree::Rev;
+use fairdb_db::{Database, Doc, Error, OpenOptions, UpdateOptions};
+use fairdb_jvalue::{JValue, Object};
+use fairdb_revtree::Rev;
 
 fn j(t: &str) -> JValue {
     serde_json::from_str::<serde_json::Value>(t).unwrap().into()
@@ -354,7 +354,7 @@ fn revision_paths_must_fit_their_start() {
 
 #[test]
 fn files_persist() {
-    let dir = std::env::temp_dir().join(format!("lounge-db-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fairdb-db-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("t.redb");
     let rev = {

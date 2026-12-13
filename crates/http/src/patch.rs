@@ -1,8 +1,8 @@
-//! Writing part of a document (LoungeDB; Couchbase's sub-document operations, with the web's
+//! Writing part of a document (FairDB; Couchbase's sub-document operations, with the web's
 //! standard formats):
 //!
 //! - `PATCH /{db}/{doc}` with a JSON Patch (RFC 6902, `application/json-patch+json`: `add`,
-//!   `remove`, `replace`, `move`, `copy`, `test`, and LoungeDB's `incr`) or a JSON Merge Patch
+//!   `remove`, `replace`, `move`, `copy`, `test`, and FairDB's `incr`) or a JSON Merge Patch
 //!   (RFC 7386, `application/merge-patch+json`, or any other JSON object);
 //! - `PUT /{db}/{doc}/_jpath/{path}` (the body is the new value; `create=true` makes the
 //!   missing objects on the way) and `DELETE /{db}/{doc}/_jpath/{path}`, by JSON-Mmap path.
@@ -13,8 +13,8 @@
 //! (up to ten times) if another write comes in between.
 
 use axum::http::Method;
-use lounge_jdata::path::{self, Step};
-use lounge_jvalue::{JValue, Object};
+use fairdb_jdata::path::{self, Step};
+use fairdb_jvalue::{JValue, Object};
 
 use crate::api::{explicit_rev, put_doc};
 use crate::couch::{Couch, DbHandle};
@@ -206,7 +206,7 @@ fn number(v: &JValue) -> Option<f64> {
     }
 }
 
-/// LoungeDB's `incr`: adds a number (missing: 0); integers stay integers.
+/// FairDB's `incr`: adds a number (missing: 0); integers stay integers.
 fn incr(doc: &mut JValue, keys: &[Key], by: &JValue) -> Result<(), ApiError> {
     let d = number(by).ok_or_else(|| bad("incr needs a number value"))?;
     let cur = get(doc, keys).cloned();
@@ -243,7 +243,7 @@ fn incr(doc: &mut JValue, keys: &[Key], by: &JValue) -> Result<(), ApiError> {
 
 /// Equal as JSON values (numbers by value).
 fn same(a: &JValue, b: &JValue) -> bool {
-    lounge_collate::compare_with(a, b, lounge_collate::Collation::Raw) == std::cmp::Ordering::Equal
+    fairdb_collate::compare_with(a, b, fairdb_collate::Collation::Raw) == std::cmp::Ordering::Equal
 }
 
 /// Applies a JSON Patch, all of it or none (the document is not written on an error).
@@ -385,7 +385,7 @@ fn change(
     for _ in 0..TRIES {
         let mut doc = h.db.get_doc(id, given.as_ref()).map_err(|e| match (e, &given) {
             // an old or unknown revision given: a conflict, as for PUT
-            (lounge_db::Error::NotFound(_), Some(_)) => ApiError::from(lounge_db::Error::Conflict),
+            (fairdb_db::Error::NotFound(_), Some(_)) => ApiError::from(fairdb_db::Error::Conflict),
             (e, _) => ApiError::from(e),
         })?;
         let rev = doc.rev().ok_or_else(|| ApiError::not_found("missing"))?;
@@ -402,7 +402,7 @@ fn change(
             ));
         }
         doc.body = b;
-        doc.revs = lounge_db::Revs {
+        doc.revs = fairdb_db::Revs {
             start: rev.pos,
             ids: vec![rev.id.clone()],
         };
@@ -411,7 +411,7 @@ fn change(
             r => return r,
         }
     }
-    Err(lounge_db::Error::Conflict.into())
+    Err(fairdb_db::Error::Conflict.into())
 }
 
 /// `PATCH /{db}/{doc}`.

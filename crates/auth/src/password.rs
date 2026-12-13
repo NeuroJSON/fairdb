@@ -5,8 +5,8 @@
 //! the legacy `simple` scheme, `salt` and `password_sha` (hex sha1 of password + salt);
 //! `simple+pbkdf2` is pbkdf2 over the `simple` hash. A salt is used as its text, as CouchDB does.
 
+use fairdb_jvalue::{JValue, Object};
 use hmac::Hmac;
-use lounge_jvalue::{JValue, Object};
 use sha1::{Digest, Sha1};
 use sha2::{Sha224, Sha256, Sha384, Sha512};
 

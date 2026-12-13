@@ -4,13 +4,13 @@
 //! when no json index can answer. The selector becomes a Lucene query on the index, and every
 //! document found is matched against the selector too.
 
-use lounge_db::{OpenOptions, UpdateOptions};
-use lounge_jvalue::{JValue, Object};
-use lounge_mango::Selector;
-use lounge_search::analyzer::Flavor;
-use lounge_search::engine::SearchDef;
-use lounge_search::mango::{self, MangoDef};
-use lounge_search::search::Request;
+use fairdb_db::{OpenOptions, UpdateOptions};
+use fairdb_jvalue::{JValue, Object};
+use fairdb_mango::Selector;
+use fairdb_search::analyzer::Flavor;
+use fairdb_search::engine::SearchDef;
+use fairdb_search::mango::{self, MangoDef};
+use fairdb_search::search::Request;
 use md5::{Digest, Md5};
 
 use crate::couch::{Couch, DbHandle};
@@ -90,7 +90,7 @@ fn def_to_json(def: &Object) -> JValue {
 pub(crate) fn of_ddoc(id: &str, doc: &Object) -> Vec<TextIndex> {
     let mut out = Vec::new();
     for flavor in [Flavor::Search, Flavor::Nouveau] {
-        let Some(JValue::Object(all)) = doc.get(lounge_search::engine::member(flavor)) else {
+        let Some(JValue::Object(all)) = doc.get(fairdb_search::engine::member(flavor)) else {
             continue;
         };
         for (name, v) in all {
@@ -248,7 +248,7 @@ pub(crate) fn create(couch: &Couch, h: &DbHandle, req: &Req, body: &Object, flav
         body.get("name").map(serde_json::Value::from),
         kind_name(flavor)
     ]);
-    let digest = lounge_revtree::rev::hex(&Md5::digest(options.to_string()));
+    let digest = fairdb_revtree::rev::hex(&Md5::digest(options.to_string()));
     let ddoc = body
         .get("ddoc")
         .and_then(JValue::as_str)
@@ -261,7 +261,7 @@ pub(crate) fn create(couch: &Couch, h: &DbHandle, req: &Req, body: &Object, flav
     let name = body.get("name").and_then(JValue::as_str).map_or(digest, String::from);
     let mut doc = match h.db.get_doc(&ddoc, None) {
         Ok(d) => d,
-        Err(_) => lounge_db::Doc {
+        Err(_) => fairdb_db::Doc {
             id: ddoc.clone(),
             ..Default::default()
         },
@@ -274,7 +274,7 @@ pub(crate) fn create(couch: &Couch, h: &DbHandle, req: &Req, body: &Object, flav
         ));
     }
     doc.body.insert("language".into(), s("query"));
-    let member = lounge_search::engine::member(flavor);
+    let member = fairdb_search::engine::member(flavor);
     let entry = doc
         .body
         .entry(member.into())
@@ -297,7 +297,7 @@ pub(crate) fn create(couch: &Couch, h: &DbHandle, req: &Req, body: &Object, flav
         obj(vec![("index", JValue::Object(def)), ("analyzer", analyzer)]),
     );
     if let Some(rev) = doc.rev() {
-        doc.revs = lounge_db::Revs {
+        doc.revs = fairdb_db::Revs {
             start: rev.pos,
             ids: vec![rev.id],
         };
@@ -350,7 +350,7 @@ pub(crate) fn query_of(ix: &TextIndex, q: &TextQuery<'_>) -> Result<(String, Opt
 /// A document a text index's `_find` matched: its id and its stored fields (`_id`, `_rev`
 /// and attachments apart), unless it was opened whole.
 pub(crate) enum Match {
-    Raw(String, lounge_db::RawFields<'static>),
+    Raw(String, fairdb_db::RawFields<'static>),
     Doc(JValue),
 }
 
@@ -365,7 +365,7 @@ pub(crate) struct Found {
 /// kept apart (`_rev`, `_conflicts`, ...) and at no array item by position.
 fn raw_matchable(sel: &Selector) -> bool {
     sel.fields().iter().all(|f| {
-        let path = lounge_mango::split_field(f);
+        let path = fairdb_mango::split_field(f);
         let special = path.first().is_some_and(|p| p.starts_with('_') && p != "_id");
         !special
             && !path
@@ -394,7 +394,7 @@ pub(crate) fn run(h: &DbHandle, ix: &TextIndex, q: &TextQuery<'_>) -> Result<Fou
         ..Default::default()
     };
     let raw_ok = raw_matchable(q.selector) && !q.conflicts;
-    let ro = lounge_bjdata::ReadOptions::default();
+    let ro = fairdb_bjdata::ReadOptions::default();
     let mut skip = q.skip;
     let mut seen = std::collections::HashSet::new();
     let mut update = q.update;
@@ -416,7 +416,7 @@ pub(crate) fn run(h: &DbHandle, ix: &TextIndex, q: &TextQuery<'_>) -> Result<Fou
             return Ok(found);
         }
         for hit in &part.hits {
-            found.bookmark = Some(lounge_search::search::bookmark_of(&hit.key));
+            found.bookmark = Some(fairdb_search::search::bookmark_of(&hit.key));
             let m = if raw_ok {
                 let Some(raw) = h.db.fields_of(&hit.id)? else { continue };
                 found.examined += 1;
@@ -425,8 +425,8 @@ pub(crate) fn run(h: &DbHandle, ix: &TextIndex, q: &TextQuery<'_>) -> Result<Fou
                     match path {
                         [p] if p == "_id" => Some(s(id)),
                         _ => {
-                            let steps: Vec<lounge_bjdata::Step> =
-                                path.iter().map(|p| lounge_bjdata::Step::Key(p)).collect();
+                            let steps: Vec<fairdb_bjdata::Step> =
+                                path.iter().map(|p| fairdb_bjdata::Step::Key(p)).collect();
                             raw.get_path(&steps, &ro).ok().flatten()
                         }
                     }
@@ -443,7 +443,7 @@ pub(crate) fn run(h: &DbHandle, ix: &TextIndex, q: &TextQuery<'_>) -> Result<Fou
             } else {
                 let doc = match h.db.open_doc(&hit.id, &o) {
                     Ok(d) => JValue::Object(d),
-                    Err(lounge_db::Error::NotFound(_)) => continue,
+                    Err(fairdb_db::Error::NotFound(_)) => continue,
                     Err(e) => return Err(e.into()),
                 };
                 found.examined += 1;
@@ -475,7 +475,7 @@ pub(crate) fn run(h: &DbHandle, ix: &TextIndex, q: &TextQuery<'_>) -> Result<Fou
 /// index after.
 pub(crate) fn remove(doc: &mut Object, flavor: Flavor, name: &str) -> Result<(), ApiError> {
     let missing = || ApiError::not_found("missing");
-    let member = lounge_search::engine::member(flavor);
+    let member = fairdb_search::engine::member(flavor);
     let Some(JValue::Object(all)) = doc.get_mut(member) else {
         return Err(missing());
     };

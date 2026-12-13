@@ -4,8 +4,8 @@
 use axum::body::Body;
 use axum::http::Request;
 use base64::Engine;
+use fairdb_http::{router, Config, Couch};
 use http_body_util::BodyExt;
-use lounge_http::{router, Config, Couch};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 

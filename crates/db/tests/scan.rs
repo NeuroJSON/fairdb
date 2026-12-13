@@ -1,8 +1,8 @@
 //! `scan_docs_raw` reads each live document's winner, as reading them one by one does.
 
-use lounge_db::{Database, Doc, OpenOptions, UpdateOptions};
-use lounge_jvalue::JValue;
-use lounge_revtree::Rev;
+use fairdb_db::{Database, Doc, OpenOptions, UpdateOptions};
+use fairdb_jvalue::JValue;
+use fairdb_revtree::Rev;
 
 fn j(t: &str) -> JValue {
     serde_json::from_str::<JValue>(t).unwrap()

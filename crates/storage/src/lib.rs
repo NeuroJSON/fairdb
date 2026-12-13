@@ -1,4 +1,4 @@
-//! lounge-storage: the ordered key-value layer under loungedb, over redb.
+//! fairdb-storage: the ordered key-value layer under fairdb, over redb.
 //!
 //! The interface is deliberately narrow, so that another engine (an append-only B-tree in the
 //! style of couch_btree, for instance) could take redb's place: named tables of byte keys and

@@ -1,5 +1,5 @@
-//! lounge-db: the database engine, CouchDB's `couch_db` and `couch_db_updater` over
-//! lounge-storage: documents and their revision trees, interactive and replicated updates,
+//! fairdb-db: the database engine, CouchDB's `couch_db` and `couch_db_updater` over
+//! fairdb-storage: documents and their revision trees, interactive and replicated updates,
 //! update sequences, and reads of any stored revision.
 
 pub mod atts;
@@ -56,7 +56,7 @@ pub enum Error {
     #[error("corrupt: {0}")]
     Corrupt(String),
     #[error("{0}")]
-    Storage(std::sync::Arc<lounge_storage::Error>),
+    Storage(std::sync::Arc<fairdb_storage::Error>),
     /// The node holding a shard did not answer (a database of shards on several nodes).
     #[error("unavailable: {0}")]
     Unavailable(String),
@@ -86,17 +86,17 @@ fn intern(name: &str) -> &'static str {
     n
 }
 
-impl From<lounge_storage::Error> for Error {
-    fn from(e: lounge_storage::Error) -> Self {
+impl From<fairdb_storage::Error> for Error {
+    fn from(e: fairdb_storage::Error) -> Self {
         Error::Storage(std::sync::Arc::new(e))
     }
 }
 
-impl From<lounge_blobstore::Error> for Error {
-    fn from(e: lounge_blobstore::Error) -> Self {
+impl From<fairdb_blobstore::Error> for Error {
+    fn from(e: fairdb_blobstore::Error) -> Self {
         match e {
-            lounge_blobstore::Error::Storage(s) => s.into(),
-            lounge_blobstore::Error::Corrupt(m) => Error::Corrupt(m),
+            fairdb_blobstore::Error::Storage(s) => s.into(),
+            fairdb_blobstore::Error::Corrupt(m) => Error::Corrupt(m),
         }
     }
 }

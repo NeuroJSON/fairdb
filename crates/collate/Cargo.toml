@@ -1,5 +1,5 @@
 [package]
-name = "lounge-collate"
+name = "fairdb-collate"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -7,7 +7,7 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
-lounge-jvalue.workspace = true
+fairdb-jvalue.workspace = true
 # pinned: stored sort keys are only valid for one collator version (see COLLATOR_VERSION)
 icu_collator = "~2.4"
 

@@ -3,8 +3,8 @@
 
 use axum::body::Body;
 use axum::http::Request;
+use fairdb_http::{router, Config, Couch};
 use http_body_util::BodyExt;
-use lounge_http::{router, Config, Couch};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -46,7 +46,7 @@ async fn wait(app: &axum::Router, id: &str, also: impl Fn(usize) -> Option<Value
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn split_a_database_while_writing() {
-    let dir = std::env::temp_dir().join(format!("lounge-reshard-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fairdb-reshard-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let app = router(
         Couch::new(Config {
@@ -69,7 +69,7 @@ async fn split_a_database_while_writing() {
     // one file: one range
     assert_eq!(
         ok(&app, "GET", "/s/_shards", None).await,
-        json!({"shards": {"00000000-ffffffff": ["loungedb@localhost"]}})
+        json!({"shards": {"00000000-ffffffff": ["fairdb@localhost"]}})
     );
     // what is refused
     for bad in [

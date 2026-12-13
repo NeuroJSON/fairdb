@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::http::Request;
+use fairdb_http::{router, Couch};
 use http_body_util::BodyExt;
-use lounge_http::{router, Couch};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -88,7 +88,7 @@ async fn wait_for(rx: &Receiver, n: usize, secs: u64) -> Vec<Value> {
 async fn hooks_deliver_matching_changes() {
     let rx = receiver();
     let couch = Couch::in_memory();
-    lounge_http::start_hooks(&couch);
+    fairdb_http::start_hooks(&couch);
     let app = router(couch);
     call(&app, "PUT", "/db", None).await;
     call(&app, "PUT", "/db/a", Some(json!({"status": "draft", "name": "A"}))).await;
@@ -206,7 +206,7 @@ fn recording_receiver() -> (u16, Arc<Mutex<Vec<(Vec<(String, String)>, Value)>>>
 async fn hook_options_secrets_and_resets() {
     let (port, got) = recording_receiver();
     let couch = Couch::in_memory();
-    lounge_http::start_hooks(&couch);
+    fairdb_http::start_hooks(&couch);
     let app = router(couch);
     call(&app, "PUT", "/db", None).await;
     let (s, _) = call(
@@ -261,7 +261,7 @@ async fn hook_options_secrets_and_resets() {
     let h = |k: &str| headers.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
     assert_eq!(h("x-source").as_deref(), Some("test"));
     assert_eq!(h("x-bad"), None);
-    let sig = h("x-loungedb-signature").unwrap();
+    let sig = h("x-fairdb-signature").unwrap();
     assert!(sig.starts_with("sha256=") && sig.len() == 7 + 64, "{sig}");
     assert!(body["last_seq"].is_string());
     // the transform: null and a throw leave changes out

@@ -1,4 +1,4 @@
-//! Change hooks (LoungeDB; a light form of Couchbase's Eventing): a design document's
+//! Change hooks (FairDB; a light form of Couchbase's Eventing): a design document's
 //! `hooks` send a database's changes to a URL as they happen.
 //!
 //! ```json
@@ -16,7 +16,7 @@
 //!   that match the selector (deletions only with `"deleted": true`), with the document
 //!   (`include_docs`, default true) or what `transform` makes of it (`null`: the change is
 //!   left out). `secret` names `[hooks] secret.<name>` in the configuration: the body's
-//!   HMAC-SHA256 with it goes in `X-LoungeDB-Signature: sha256=<hex>`.
+//!   HMAC-SHA256 with it goes in `X-FairDB-Signature: sha256=<hex>`.
 //! - **When**: shortly after each write, in batches of `batch_size`. Where a hook is is kept
 //!   in `_local/_hooks/<ddoc>/<name>` (`since`: `"now"`, the default, starts at the database's
 //!   state when the hook is first seen; `0` sends every change from the start), so delivery
@@ -34,11 +34,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use axum::http::Method;
+use fairdb_changes::{parse_since_vec, SeqVec, SinceVec};
+use fairdb_db::{ChangesStyle, OpenOptions};
+use fairdb_jvalue::{JValue, Object};
+use fairdb_mango::Selector;
 use hmac::{Hmac, Mac};
-use lounge_changes::{parse_since_vec, SeqVec, SinceVec};
-use lounge_db::{ChangesStyle, OpenOptions};
-use lounge_jvalue::{JValue, Object};
-use lounge_mango::Selector;
 use sha2::Sha256;
 
 use crate::couch::{Couch, DbHandle};
@@ -136,7 +136,7 @@ fn hooks_of(id: &str, d: &Object) -> Vec<Result<Hook, (String, String)>> {
 
 /// The hooks of a database's design documents (and the ones that cannot be used, with why).
 fn read_hooks(h: &DbHandle) -> Result<Vec<Result<Hook, (String, String)>>, ApiError> {
-    let q = lounge_db::AllDocsQuery {
+    let q = fairdb_db::AllDocsQuery {
         start: Some("_design/".into()),
         end: Some("_design0".into()),
         inclusive_end: false,
@@ -269,7 +269,7 @@ fn save(h: &DbHandle, hook: &Hook, since: &SeqVec, delivered: u64) -> Result<(),
     d.insert("since".into(), s(since.format()));
     d.insert("delivered".into(), JValue::UInt(delivered));
     d.insert("hook".into(), s(hook.key()));
-    let doc = lounge_db::Doc::from_json(JValue::Object(d))?;
+    let doc = fairdb_db::Doc::from_json(JValue::Object(d))?;
     h.db.put_local(&doc)?;
     Ok(())
 }
@@ -305,7 +305,7 @@ fn collect(h: &DbHandle, hook: &Hook, since: &SeqVec) -> Result<(Vec<JValue>, Se
     let js = match &hook.transform {
         Some(src) => {
             let js =
-                lounge_js::Js::with_defaults().map_err(|e| ApiError::new(500, "os_process_error", e.to_string()))?;
+                fairdb_js::Js::with_defaults().map_err(|e| ApiError::new(500, "os_process_error", e.to_string()))?;
             js.set_ddoc(&hook.ddoc_json)
                 .map_err(|e| ApiError::new(500, "os_process_error", e.to_string()))?;
             let f = js
@@ -389,7 +389,7 @@ fn post(c: &Couch, client: &reqwest::blocking::Client, hook: &Hook, body: &str) 
     let mut r = client
         .post(&hook.url)
         .header("Content-Type", "application/json")
-        .header("User-Agent", concat!("LoungeDB/", env!("CARGO_PKG_VERSION")));
+        .header("User-Agent", concat!("FairDB/", env!("CARGO_PKG_VERSION")));
     for (k, v) in &hook.headers {
         r = r.header(k.as_str(), v.as_str());
     }
@@ -398,7 +398,7 @@ fn post(c: &Couch, client: &reqwest::blocking::Client, hook: &Hook, body: &str) 
         let mut mac = Hmac::<Sha256>::new_from_slice(key.as_bytes()).map_err(|e| e.to_string())?;
         mac.update(body.as_bytes());
         let sig: String = mac.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect();
-        r = r.header("X-LoungeDB-Signature", format!("sha256={sig}"));
+        r = r.header("X-FairDB-Signature", format!("sha256={sig}"));
     }
     match r.body(body.to_string()).send() {
         Ok(resp) if resp.status().is_success() => Ok(()),

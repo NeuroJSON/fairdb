@@ -6,9 +6,9 @@ use std::collections::BTreeSet;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use lounge_db::{ChangesStyle, Database, Doc, OpenOptions, OpenRevs, UpdateOptions};
-use lounge_jvalue::JValue;
-use lounge_revtree::Rev;
+use fairdb_db::{ChangesStyle, Database, Doc, OpenOptions, OpenRevs, UpdateOptions};
+use fairdb_jvalue::JValue;
+use fairdb_revtree::Rev;
 use proptest::prelude::*;
 
 #[derive(Clone, Debug)]
@@ -34,7 +34,7 @@ fn winner(db: &Database, id: &str) -> Option<(Rev, bool)> {
 }
 
 fn edit(db: &Database, id: &str, body: Option<u8>) {
-    let mut o = lounge_jvalue::Object::new();
+    let mut o = fairdb_jvalue::Object::new();
     o.insert("_id".into(), JValue::Str(id.into()));
     if let Some((rev, deleted)) = winner(db, id) {
         if !deleted {
@@ -45,15 +45,15 @@ fn edit(db: &Database, id: &str, body: Option<u8>) {
         Some(v) => {
             o.insert("v".into(), JValue::Int(v as i64));
             // keep the winner's attachments (as stubs); every third edit adds or replaces one
-            let mut atts = lounge_jvalue::Object::new();
+            let mut atts = fairdb_jvalue::Object::new();
             if o.contains_key("_rev") {
                 for a in db.get_doc(id, None).unwrap().atts {
-                    let stub: lounge_jvalue::Object = [("stub".into(), JValue::Bool(true))].into_iter().collect();
+                    let stub: fairdb_jvalue::Object = [("stub".into(), JValue::Bool(true))].into_iter().collect();
                     atts.insert(a.name.as_str().into(), JValue::Object(stub));
                 }
             }
             if v % 3 == 0 {
-                let data: lounge_jvalue::Object =
+                let data: fairdb_jvalue::Object =
                     [("data".into(), JValue::Str(STANDARD.encode(format!("data {v}")).into()))]
                         .into_iter()
                         .collect();

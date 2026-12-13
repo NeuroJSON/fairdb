@@ -4,7 +4,7 @@
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use lounge_jvalue::{JValue, Object};
+use fairdb_jvalue::{JValue, Object};
 
 /// An error response.
 #[derive(Debug, Clone)]
@@ -33,8 +33,8 @@ impl ApiError {
     }
 }
 
-impl From<lounge_db::Error> for ApiError {
-    fn from(e: lounge_db::Error) -> Self {
+impl From<fairdb_db::Error> for ApiError {
+    fn from(e: fairdb_db::Error) -> Self {
         ApiError::new(e.status(), e.error(), e.reason())
     }
 }
@@ -68,7 +68,7 @@ pub fn json_bytes(status: u16, body: Vec<u8>) -> Response {
     r
 }
 
-/// The media types of BJData bodies (jdai defines none; these are loungedb's).
+/// The media types of BJData bodies (jdai defines none; these are fairdb's).
 pub const BJDATA_TYPES: [&str; 2] = ["application/bjdata", "application/x-bjdata"];
 
 fn is_bjdata(content_type: &str) -> bool {
@@ -77,7 +77,7 @@ fn is_bjdata(content_type: &str) -> bool {
 
 /// A BJData response.
 pub fn bjdata(status: u16, v: &JValue) -> Response {
-    match lounge_bjdata::encode(v, &lounge_bjdata::WriteOptions::storage()) {
+    match fairdb_bjdata::encode(v, &fairdb_bjdata::WriteOptions::storage()) {
         Ok(b) => bjdata_bytes(status, b),
         Err(e) => ApiError::new(500, "internal_server_error", e.to_string()).into_response(),
     }
@@ -112,14 +112,14 @@ pub fn s(t: impl AsRef<str>) -> JValue {
     JValue::Str(t.as_ref().into())
 }
 
-/// The response budget of a request (`[loungedb] max_inline_bytes`, default 64 MiB; 0: none):
+/// The response budget of a request (`[fairdb] max_inline_bytes`, default 64 MiB; 0: none):
 /// how much attachment and array data one document may carry out. `large=true` lifts it, and
 /// replicators (which need the data) are not held to it.
 pub fn max_inline(couch: &crate::couch::Couch, req: &Req) -> Option<u64> {
     if req.param("large") == Some("true") || crate::usage::is_replication(req) {
         return None;
     }
-    let n = crate::node::setting(couch, "loungedb", "max_inline_bytes")
+    let n = crate::node::setting(couch, "fairdb", "max_inline_bytes")
         .and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(64 << 20);
     (n > 0).then_some(n)
@@ -135,7 +135,7 @@ pub struct Req {
     pub headers: HeaderMap,
     pub body: axum::body::Bytes,
     /// Who sends it.
-    pub user: lounge_auth::UserCtx,
+    pub user: fairdb_auth::UserCtx,
     /// The response budget ([`max_inline`]), set once the request is authenticated.
     pub max_inline: Option<u64>,
 }
@@ -221,9 +221,9 @@ impl Req {
             }
         }
         if self.header("content-type").is_some_and(is_bjdata) {
-            let v = lounge_bjdata::decode(&self.body).map_err(|e| ApiError::bad_request(e.to_string()))?;
-            if lounge_db::jdata::has_blob_refs(&v) {
-                return Err(ApiError::bad_request("BJData extension type reserved by LoungeDB"));
+            let v = fairdb_bjdata::decode(&self.body).map_err(|e| ApiError::bad_request(e.to_string()))?;
+            if fairdb_db::jdata::has_blob_refs(&v) {
+                return Err(ApiError::bad_request("BJData extension type reserved by FairDB"));
             }
             return Ok(v);
         }

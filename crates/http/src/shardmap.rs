@@ -10,8 +10,8 @@
 
 use std::path::PathBuf;
 
-use lounge_db::{Database, Doc, UpdateOptions};
-use lounge_jvalue::{JValue, Object};
+use fairdb_db::{Database, Doc, UpdateOptions};
+use fairdb_jvalue::{JValue, Object};
 
 use crate::couch::Couch;
 use crate::util::ApiError;
@@ -57,11 +57,11 @@ impl ShardMap {
 impl Couch {
     /// The shard map's database (opened on first use); `None` in memory.
     pub(crate) fn dbs_db(&self) -> Result<Option<&Database>, ApiError> {
-        Ok(self.dbs_shard()?.and_then(lounge_fabric::Shard::local))
+        Ok(self.dbs_shard()?.and_then(fairdb_fabric::Shard::local))
     }
 
     /// The shard map's database as a shard (internal replication syncs it between nodes).
-    pub(crate) fn dbs_shard(&self) -> Result<Option<&lounge_fabric::Shard>, ApiError> {
+    pub(crate) fn dbs_shard(&self) -> Result<Option<&fairdb_fabric::Shard>, ApiError> {
         let Some(dir) = &self.config.data_dir else {
             return Ok(None);
         };
@@ -69,7 +69,7 @@ impl Couch {
             return Ok(Some(d));
         }
         let d = Database::open(DBS, dir.join(format!("{DBS}.redb")))?;
-        Ok(Some(self.shard_dbs.get_or_init(|| lounge_fabric::Shard::from(d))))
+        Ok(Some(self.shard_dbs.get_or_init(|| fairdb_fabric::Shard::from(d))))
     }
 
     /// The shards of a database of several, if it is one.
@@ -77,7 +77,7 @@ impl Couch {
         let Some(d) = self.dbs_db()? else { return Ok(None) };
         let doc = match d.get_doc(name, None) {
             Ok(doc) => doc,
-            Err(lounge_db::Error::NotFound(_)) => return Ok(None),
+            Err(fairdb_db::Error::NotFound(_)) => return Ok(None),
             Err(e) => return Err(e.into()),
         };
         Ok(map_of(&doc.body))
@@ -90,7 +90,7 @@ impl Couch {
         let mut by_range = Object::new();
         let mut by_node: std::collections::BTreeMap<String, Vec<JValue>> = Default::default();
         for (i, r) in map.ranges.iter().enumerate() {
-            let n = lounge_fabric::range_name(*r);
+            let n = fairdb_fabric::range_name(*r);
             let nodes = map.nodes_of(i, &self.config.node_name);
             by_range.insert(
                 n.as_str().into(),
@@ -114,7 +114,7 @@ impl Couch {
 /// starts over, as a deleted document is made again).
 pub(crate) fn put_map_doc(d: &Database, name: &str, body: Object) -> Result<(), ApiError> {
     let revs = match d.doc_info(name)?.as_ref().and_then(|i| i.winner()) {
-        Some((r, false)) => lounge_db::Revs {
+        Some((r, false)) => fairdb_db::Revs {
             start: r.pos,
             ids: vec![r.id],
         },
@@ -147,7 +147,7 @@ pub(crate) fn map_of(body: &Object) -> Option<ShardMap> {
                             .iter()
                             .filter_map(|n| n.as_str().map(String::from))
                             .collect();
-                        Some((lounge_fabric::parse_range(r)?, nodes))
+                        Some((fairdb_fabric::parse_range(r)?, nodes))
                     })
                     .collect()
             })
@@ -159,7 +159,7 @@ pub(crate) fn map_of(body: &Object) -> Option<ShardMap> {
             .unwrap_or_default()
             .to_string();
         let (ranges, placement): (Vec<_>, Vec<_>) = by_range.into_iter().unzip();
-        lounge_fabric::covers(&ranges).then_some(ShardMap {
+        fairdb_fabric::covers(&ranges).then_some(ShardMap {
             ranges,
             suffix,
             placement,
@@ -175,7 +175,7 @@ impl Couch {
             let r = cur.rev().expect("a stored document has a revision");
             let doc = Doc {
                 id: name.into(),
-                revs: lounge_db::Revs {
+                revs: fairdb_db::Revs {
                     start: r.pos,
                     ids: vec![r.id],
                 },
@@ -214,7 +214,7 @@ impl Couch {
 
     /// Opens (or creates) the shards of a database: this node's files, and the others'
     /// shards through their nodes.
-    pub(crate) fn open_shards(&self, name: &str, map: &ShardMap) -> Result<lounge_fabric::Db, ApiError> {
+    pub(crate) fn open_shards(&self, name: &str, map: &ShardMap) -> Result<fairdb_fabric::Db, ApiError> {
         self.open_shards_reusing(name, map, &Default::default())
     }
 
@@ -225,7 +225,7 @@ impl Couch {
         name: &str,
         map: &ShardMap,
         reuse: &std::collections::HashMap<PathBuf, std::sync::Arc<Database>>,
-    ) -> Result<lounge_fabric::Db, ApiError> {
+    ) -> Result<fairdb_fabric::Db, ApiError> {
         let mut local: std::collections::HashMap<usize, std::sync::Arc<Database>> = Default::default();
         match self.shard_paths(name, map) {
             Some(paths) => {
@@ -256,12 +256,12 @@ impl Couch {
             for node in nodes.clone() {
                 if node == self.config.node_name {
                     if let Some(d) = local.remove(&i) {
-                        list.push(lounge_fabric::Shard::Local(d));
+                        list.push(fairdb_fabric::Shard::Local(d));
                     }
                 } else {
-                    list.push(lounge_fabric::Shard::Remote(lounge_fabric::Remote {
+                    list.push(fairdb_fabric::Shard::Remote(fairdb_fabric::Remote {
                         db: name.into(),
-                        range: lounge_fabric::range_name(r),
+                        range: fairdb_fabric::range_name(r),
                         rpc: self.rpc_for(&node)?,
                         node,
                     }));
@@ -269,14 +269,14 @@ impl Couch {
             }
             copies.push((list, nodes));
         }
-        Ok(lounge_fabric::Db::with_layout(name, map.ranges.clone(), copies)?)
+        Ok(fairdb_fabric::Db::with_layout(name, map.ranges.clone(), copies)?)
     }
 
     /// Removes a database's shard files (and their indexes).
     pub(crate) fn remove_shards(&self, name: &str, map: &ShardMap) -> Result<(), ApiError> {
         for (_, p) in self.shard_paths(name, map).unwrap_or_default() {
-            lounge_views::files::forget(0, Some(&p), true);
-            lounge_storage::remove_files(&p).map_err(internal)?;
+            fairdb_views::files::forget(0, Some(&p), true);
+            fairdb_storage::remove_files(&p).map_err(internal)?;
         }
         Ok(())
     }
@@ -285,7 +285,7 @@ impl Couch {
 /// The file of a database's shard of a range: `<data>/shards/<lo>-<hi>/<stem><suffix>.redb`.
 pub(crate) fn shard_file(dir: &std::path::Path, stem: &str, r: (u32, u32), suffix: &str) -> PathBuf {
     dir.join("shards")
-        .join(lounge_fabric::range_name(r))
+        .join(fairdb_fabric::range_name(r))
         .join(format!("{stem}{suffix}.redb"))
 }
 
@@ -303,7 +303,7 @@ pub(crate) fn dbs_req(couch: &Couch, rest: &[&str], req: &crate::util::Req) -> c
     };
     match (rest, &req.method) {
         ([], &Method::GET) => {
-            let all = d.all_docs(&lounge_db::AllDocsQuery {
+            let all = d.all_docs(&fairdb_db::AllDocsQuery {
                 include_docs: true,
                 ..Default::default()
             })?;
@@ -408,7 +408,7 @@ pub(crate) fn shards_req(
         (["_shards"], &Method::GET) => {
             let shards: Object = layout
                 .iter()
-                .map(|(r, n)| (lounge_fabric::range_name(*r).into(), nodes_json(n)))
+                .map(|(r, n)| (fairdb_fabric::range_name(*r).into(), nodes_json(n)))
                 .collect();
             Ok(json(200, &obj(vec![("shards", JValue::Object(shards))])))
         }
@@ -417,7 +417,7 @@ pub(crate) fn shards_req(
             Ok(json(
                 200,
                 &obj(vec![
-                    ("range", s(lounge_fabric::range_name(*r))),
+                    ("range", s(fairdb_fabric::range_name(*r))),
                     ("nodes", nodes_json(n)),
                 ]),
             ))

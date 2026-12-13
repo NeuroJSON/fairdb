@@ -2,7 +2,7 @@
 //! `_ArrayZipType_`, `_ArrayShuffle_`, `_ArrayChunks_`) and reading or writing a region of it
 //! by decoding only the tiles the region meets.
 
-use lounge_jvalue::{DType, JValue, Object};
+use fairdb_jvalue::{DType, JValue, Object};
 
 use crate::codec::{shuffle, unshuffle, Codec};
 use crate::grid::Grid;

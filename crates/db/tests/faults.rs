@@ -1,10 +1,10 @@
-//! A failing disk (lounge_storage::faults): writes, syncs and reads that fail return errors,
+//! A failing disk (fairdb_storage::faults): writes, syncs and reads that fail return errors,
 //! never panic; acknowledged writes stay; and once the disk works again the database takes
 //! writes again by itself (redb refuses them after an I/O error until the file is opened
 //! again, which the database does). One test: the fault rules are process-wide.
 
-use lounge_db::{Database, Doc, Error, OpenOptions, UpdateOptions};
-use lounge_storage::faults::{self, Op};
+use fairdb_db::{Database, Doc, Error, OpenOptions, UpdateOptions};
+use fairdb_storage::faults::{self, Op};
 
 /// A document; `size` bytes of noise in it (noise: compressed, it stays that large, and over
 /// 4000 bytes it goes to the value log).
@@ -46,7 +46,7 @@ fn storage_error<T: std::fmt::Debug>(r: Result<T, Error>, what: &str) {
 
 #[test]
 fn a_failing_disk() {
-    let dir = std::env::temp_dir().join(format!("lounge-faults-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fairdb-faults-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("f.redb");

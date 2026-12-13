@@ -1,5 +1,5 @@
 [package]
-name = "lounge-revtree"
+name = "fairdb-revtree"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

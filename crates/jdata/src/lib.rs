@@ -1,4 +1,4 @@
-//! lounge-jdata: JData arrays (<https://neurojson.org/jdata/draft3>) as stored: the codecs of
+//! fairdb-jdata: JData arrays (<https://neurojson.org/jdata/draft3>) as stored: the codecs of
 //! `_ArrayZipType_`, byte shuffling, the tile grid of `_ArrayChunks_` (ported from jdai), JSON-Mmap
 //! paths, and reading or writing a region of an array by decoding only the tiles it meets.
 

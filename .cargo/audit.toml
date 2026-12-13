@@ -2,10 +2,10 @@
 [advisories]
 ignore = [
     # rsa 0.9: the Marvin attack recovers a private key from the timing of private-key
-    # operations. LoungeDB only verifies JWT signatures (RS256...) with public keys.
+    # operations. FairDB only verifies JWT signatures (RS256...) with public keys.
     "RUSTSEC-2023-0071",
     # crypto-bigint 0.5 (through p256/p384): operations meant to be constant-time are not,
-    # which leaks secrets they work on. LoungeDB only verifies ES256/ES384 JWT signatures:
+    # which leaks secrets they work on. FairDB only verifies ES256/ES384 JWT signatures:
     # public keys and data.
     "RUSTSEC-2026-0387",
 ]

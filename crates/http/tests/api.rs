@@ -3,8 +3,8 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use fairdb_http::{router, Couch};
 use http_body_util::BodyExt;
-use lounge_http::{router, Couch};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -342,7 +342,7 @@ async fn open_revs_json() {
 
 #[tokio::test]
 async fn basic_auth_with_admins() {
-    let couch = Couch::new(lounge_http::Config {
+    let couch = Couch::new(fairdb_http::Config {
         admins: vec![("adm".into(), "pass".into())],
         ..Default::default()
     })
@@ -366,7 +366,7 @@ async fn basic_auth_with_admins() {
 
 #[tokio::test]
 async fn cookie_sessions() {
-    let couch = Couch::new(lounge_http::Config {
+    let couch = Couch::new(fairdb_http::Config {
         admins: vec![("adm".into(), "pass".into())],
         ..Default::default()
     })
@@ -416,7 +416,7 @@ async fn cookie_sessions() {
 
 #[tokio::test]
 async fn jdata_payloads_do_not_count_against_the_size_limit() {
-    let couch = Couch::new(lounge_http::Config {
+    let couch = Couch::new(fairdb_http::Config {
         max_document_size: 10_000,
         ..Default::default()
     })
@@ -500,13 +500,13 @@ async fn node_and_dbs_info() {
     assert_eq!(t.post("/_dbs_info", json!({})).await.0, 400);
     assert_eq!(t.call("PUT", "/_dbs_info", None, &[]).await.0, 405);
     // the node
-    assert_eq!(t.get("/_node/_local").await.1["name"], "loungedb@localhost");
+    assert_eq!(t.get("/_node/_local").await.1["name"], "fairdb@localhost");
     assert_eq!(t.get("/_node/other").await.0, 404);
     let (s, cfg) = t.get("/_node/_local/_config").await;
     assert_eq!(s, 200);
     assert_eq!(cfg["couchdb"]["max_document_size"], "8000000");
     assert_eq!(
-        t.get("/_node/loungedb@localhost/_config/couchdb/max_document_size")
+        t.get("/_node/fairdb@localhost/_config/couchdb/max_document_size")
             .await
             .1,
         "8000000"
@@ -527,7 +527,7 @@ async fn node_and_dbs_info() {
     assert_eq!(t.post("/_node/_local/_restart", json!({})).await.0, 501);
     assert_eq!(t.get("/_node/_local/nope").await.0, 404);
     let (_, m) = t.get("/_membership").await;
-    assert_eq!(m["all_nodes"], json!(["loungedb@localhost"]));
+    assert_eq!(m["all_nodes"], json!(["fairdb@localhost"]));
 }
 
 /// Listings are written as JSON straight from their rows: the same text, member order

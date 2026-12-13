@@ -4,10 +4,10 @@ use std::collections::HashSet;
 use std::ops::Bound;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use lounge_jvalue::{JValue, Object};
-use lounge_revtree::keytree;
-use lounge_revtree::{Rev, RevId};
-use lounge_storage::{Reader, Table};
+use fairdb_jvalue::{JValue, Object};
+use fairdb_revtree::keytree;
+use fairdb_revtree::{Rev, RevId};
+use fairdb_storage::{Reader, Table};
 use md5::{Digest, Md5};
 
 use crate::db::{
@@ -207,7 +207,7 @@ impl Database {
         let r = self.store().read()?;
         match r.get(META, SECURITY)? {
             Some(b) => Ok(Some(
-                lounge_bjdata::decode(&b).map_err(|e| Error::Corrupt(e.to_string()))?,
+                fairdb_bjdata::decode(&b).map_err(|e| Error::Corrupt(e.to_string()))?,
             )),
             None => Ok(None),
         }
@@ -215,7 +215,7 @@ impl Database {
 
     pub fn set_security(&self, sec: &JValue) -> Result<(), Error> {
         validate_security(sec)?;
-        let bytes = lounge_bjdata::encode(sec, &lounge_bjdata::WriteOptions::storage())
+        let bytes = fairdb_bjdata::encode(sec, &fairdb_bjdata::WriteOptions::storage())
             .map_err(|e| Error::BadRequest(e.to_string()))?;
         let mut w = self.store().write()?;
         w.put(META, SECURITY, &bytes)?;
@@ -350,7 +350,7 @@ impl Database {
     ///    left alone for an hour.
     /// 3. `"bodies"`: large bodies of an older stored form rewritten in segments.
     /// 4. `"log"`: the value log's data in use copied into a new generation
-    ///    ([`lounge_storage::Store::compact_log`]).
+    ///    ([`fairdb_storage::Store::compact_log`]).
     /// 5. `"file"`: the B-tree's free pages given back, which waits for transactions under
     ///    way and holds new ones for as long as it takes.
     pub fn compact_with(&self, progress: &mut dyn FnMut(&str, u64, u64)) -> Result<(), Error> {
@@ -369,7 +369,7 @@ impl Database {
         }
         self.resegment_bodies(progress)?;
         self.store()
-            .compact_log(&[BODIES, lounge_blobstore::CHUNKS], &mut |d, t| progress("log", d, t))?;
+            .compact_log(&[BODIES, fairdb_blobstore::CHUNKS], &mut |d, t| progress("log", d, t))?;
         progress("file", 0, 1);
         self.store_mut().shrink()?;
         progress("file", 1, 1);
@@ -411,7 +411,7 @@ impl Database {
     /// that stopped being leaves since).
     fn prune_revisions(
         &self,
-        r: lounge_storage::ReadTxn,
+        r: fairdb_storage::ReadTxn,
         progress: &mut dyn FnMut(&str, u64, u64),
     ) -> Result<(), Error> {
         let mut changed: Vec<FullDocInfo> = Vec::new();
@@ -482,7 +482,7 @@ impl Database {
         // what the stored revisions use, as of a snapshot
         let (mut live, existing, seq) = {
             let r = self.store().read()?;
-            let existing = lounge_blobstore::ids(&r)?;
+            let existing = fairdb_blobstore::ids(&r)?;
             if existing.is_empty() {
                 return Ok(());
             }
@@ -536,9 +536,9 @@ impl Database {
             }
         }
         // only data there at the snapshot: what came since may be for documents to come
-        let dead: std::collections::HashSet<lounge_blobstore::BlobId> = existing.difference(&live).copied().collect();
+        let dead: std::collections::HashSet<fairdb_blobstore::BlobId> = existing.difference(&live).copied().collect();
         if !dead.is_empty() {
-            lounge_blobstore::remove(&mut w, &dead)?;
+            fairdb_blobstore::remove(&mut w, &dead)?;
         }
         w.commit()?;
         progress("attachments", 1, 1);
@@ -547,7 +547,7 @@ impl Database {
 }
 
 /// The blobs a stored body uses: its attachments', and its arrays' data.
-fn body_blobs(v: &[u8], live: &mut std::collections::HashSet<lounge_blobstore::BlobId>) -> Result<(), Error> {
+fn body_blobs(v: &[u8], live: &mut std::collections::HashSet<fairdb_blobstore::BlobId>) -> Result<(), Error> {
     let b = crate::atts::StoredBody::decode(v)?;
     live.extend(b.atts.iter().map(|a| a.blob));
     crate::jdata::blob_refs(&JValue::Object(b.fields), live);

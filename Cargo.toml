@@ -12,23 +12,23 @@ authors = ["Qianqian Fang"]
 [workspace.dependencies]
 # the server's allocator: allocation is a large share of every request
 mimalloc = { version = "0.1", default-features = false }
-lounge-jvalue = { path = "crates/jvalue" }
-lounge-bjdata = { path = "crates/bjdata" }
-lounge-collate = { path = "crates/collate" }
-lounge-revtree = { path = "crates/revtree" }
-lounge-storage = { path = "crates/storage" }
-lounge-db = { path = "crates/db" }
-lounge-blobstore = { path = "crates/blobstore" }
-lounge-jdata = { path = "crates/jdata" }
-lounge-js = { path = "crates/js" }
-lounge-auth = { path = "crates/auth" }
-lounge-replicator = { path = "crates/replicator" }
-lounge-views = { path = "crates/views" }
-lounge-search = { path = "crates/search" }
-lounge-mango = { path = "crates/mango" }
-lounge-changes = { path = "crates/changes" }
-lounge-fabric = { path = "crates/fabric" }
-lounge-http = { path = "crates/http" }
+fairdb-jvalue = { path = "crates/jvalue" }
+fairdb-bjdata = { path = "crates/bjdata" }
+fairdb-collate = { path = "crates/collate" }
+fairdb-revtree = { path = "crates/revtree" }
+fairdb-storage = { path = "crates/storage" }
+fairdb-db = { path = "crates/db" }
+fairdb-blobstore = { path = "crates/blobstore" }
+fairdb-jdata = { path = "crates/jdata" }
+fairdb-js = { path = "crates/js" }
+fairdb-auth = { path = "crates/auth" }
+fairdb-replicator = { path = "crates/replicator" }
+fairdb-views = { path = "crates/views" }
+fairdb-search = { path = "crates/search" }
+fairdb-mango = { path = "crates/mango" }
+fairdb-changes = { path = "crates/changes" }
+fairdb-fabric = { path = "crates/fabric" }
+fairdb-http = { path = "crates/http" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal", "fs", "io-util"] }
 axum = "0.8"
 indexmap = "2"

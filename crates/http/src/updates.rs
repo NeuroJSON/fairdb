@@ -10,8 +10,8 @@
 
 use axum::http::{HeaderName, HeaderValue, Method};
 use base64::Engine;
-use lounge_db::{Doc, OpenOptions};
-use lounge_jvalue::{JValue, Object};
+use fairdb_db::{Doc, OpenOptions};
+use fairdb_jvalue::{JValue, Object};
 
 use crate::api::{db_info, url_encode};
 use crate::couch::{Couch, DbHandle};
@@ -98,9 +98,9 @@ fn header_case(name: &str) -> String {
     out
 }
 
-fn js_error(e: lounge_js::Error) -> ApiError {
+fn js_error(e: fairdb_js::Error) -> ApiError {
     match e {
-        lounge_js::Error::Thrown(error, reason) => {
+        fairdb_js::Error::Thrown(error, reason) => {
             let status = match error.as_str() {
                 "method_not_allowed" => 405,
                 "bad_request" => 400,
@@ -146,7 +146,7 @@ pub fn update(couch: &Couch, h: &DbHandle, ddoc_id: &str, rest: &[&str], req: &R
         None => JValue::Null,
     };
     let req_obj = request_object(couch, h, req, id.as_deref())?;
-    let js = lounge_js::Js::with_defaults().map_err(js_error)?;
+    let js = fairdb_js::Js::with_defaults().map_err(js_error)?;
     js.set_ddoc(&JValue::Object(ddoc).to_json_string()).map_err(js_error)?;
     let f = js.compile(&src).map_err(js_error)?;
     let (new_doc, resp) = js
@@ -156,7 +156,7 @@ pub fn update(couch: &Couch, h: &DbHandle, ddoc_id: &str, rest: &[&str], req: &R
     let mut extra = Vec::new();
     if let serde_json::Value::Object(_) = new_doc {
         let doc = Doc::from_json(new_doc.into())?;
-        lounge_db::validate_doc_id(&doc.id)?;
+        fairdb_db::validate_doc_id(&doc.id)?;
         let doc_id = doc.id.clone();
         let rev = crate::access::update(couch, h, req, vec![doc], Default::default())?.remove(0)?;
         h.notify(h.db.info()?.update_seq);
@@ -212,7 +212,7 @@ pub fn show(couch: &Couch, h: &DbHandle, ddoc_id: &str, rest: &[&str], req: &Req
         ]);
         format!(
             "\"{}\"",
-            lounge_auth::password::hex(&md5::Md5::digest(parts.to_string()))
+            fairdb_auth::password::hex(&md5::Md5::digest(parts.to_string()))
         )
     };
     if req.header("if-none-match") == Some(etag.as_str()) {
@@ -223,7 +223,7 @@ pub fn show(couch: &Couch, h: &DbHandle, ddoc_id: &str, rest: &[&str], req: &Req
         return Ok(r);
     }
     let req_obj = request_object(couch, h, req, id.as_deref())?;
-    let js = lounge_js::Js::with_defaults().map_err(js_error)?;
+    let js = fairdb_js::Js::with_defaults().map_err(js_error)?;
     js.set_ddoc(&JValue::Object(ddoc).to_json_string()).map_err(js_error)?;
     let f = js.compile(&src).map_err(js_error)?;
     let doc = doc.map_or(JValue::Null, JValue::Object);
@@ -265,7 +265,7 @@ pub fn list(couch: &Couch, h: &DbHandle, ddoc_id: &str, rest: &[&str], req: &Req
     };
     let rows = head.shift_remove("rows").unwrap_or(JValue::Array(Vec::new()));
     let req_obj = request_object(couch, h, req, None)?;
-    let js = lounge_js::Js::with_defaults().map_err(js_error)?;
+    let js = fairdb_js::Js::with_defaults().map_err(js_error)?;
     js.set_ddoc(&JValue::Object(ddoc).to_json_string()).map_err(js_error)?;
     let f = js.compile(&src).map_err(js_error)?;
     let (start, body) = js

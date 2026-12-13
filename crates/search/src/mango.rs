@@ -8,8 +8,8 @@
 //! `[]` (`tags._5b_5d_3astring`), with the array's length (`tags._5b_5d_3alength`). Strings
 //! also go to `$default`, and every field's name to `$fieldnames`.
 
-use lounge_jvalue::{JValue, Object};
-use lounge_mango::{Cond, Selector};
+use fairdb_jvalue::{JValue, Object};
+use fairdb_mango::{Cond, Selector};
 
 use crate::analyzer::Flavor;
 use crate::engine::{Entry, Kind, Val};
@@ -31,7 +31,7 @@ pub fn escape_field(s: &str) -> String {
 /// `mango_util:lucene_escape_user`: a field name (dots between steps, `\.` within one)
 /// escaped step by step.
 pub fn escape_user(name: &str) -> String {
-    lounge_mango::split_field(name)
+    fairdb_mango::split_field(name)
         .iter()
         .map(|p| escape_field(p))
         .collect::<Vec<_>>()
@@ -238,7 +238,7 @@ impl MangoDef {
             cols.iter()
                 .filter_map(|c| {
                     let name = c.rsplit_once(':').map_or(c.as_str(), |(n, _)| n);
-                    lounge_mango::split_field(name).into_iter().next()
+                    fairdb_mango::split_field(name).into_iter().next()
                 })
                 .collect(),
         )
@@ -660,7 +660,7 @@ pub fn sort_field(raw: &str, sel: &Selector) -> Result<String, Error> {
     if esc.ends_with("_3anumber") {
         return Ok(format!("{esc}<number>"));
     }
-    let path = lounge_mango::split_field(raw);
+    let path = fairdb_mango::split_field(raw);
     let mut types = Vec::new();
     fn walk(s: &Selector, path: &[String], out: &mut Vec<&'static str>) {
         match s {

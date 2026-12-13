@@ -1,7 +1,7 @@
 //! Where storing one large attachment goes: its digest, then the blob (chunk hashes,
 //! compression, writes) and the commit.
 //!
-//!   cargo run --release -p lounge-db --example atttime -- <dir>
+//!   cargo run --release -p fairdb-db --example atttime -- <dir>
 
 use std::time::Instant;
 
@@ -29,11 +29,11 @@ fn main() {
     let dir = std::path::PathBuf::from(std::env::args().nth(1).expect("a directory"));
     let path = dir.join("atttime.redb");
     let _ = std::fs::remove_file(&path);
-    let db = lounge_db::Database::open("t", &path).unwrap();
+    let db = fairdb_db::Database::open("t", &path).unwrap();
     for round in 0..5 {
         let mut data = volume(128);
         // every chunk new
-        for c in data.chunks_mut(lounge_blobstore::CHUNK) {
+        for c in data.chunks_mut(fairdb_blobstore::CHUNK) {
             c[0] = round as u8;
         }
         let t = Instant::now();
@@ -43,7 +43,7 @@ fn main() {
         let txn = db.write_txn().unwrap();
         {
             let mut w = txn.writer();
-            lounge_blobstore::put(&mut w, &data).unwrap();
+            fairdb_blobstore::put(&mut w, &data).unwrap();
         }
         let put = t.elapsed();
         let t = Instant::now();

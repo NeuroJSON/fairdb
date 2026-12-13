@@ -7,8 +7,8 @@
 //!   shard map (`_dbs`, [`crate::shardmap`]) is sent to every node, which makes its own shard
 //!   files. Deleting a database deletes it on every node.
 //! - **Shard calls** go to `POST /_cluster/rpc/<op>`: BJData both ways, the body signed with
-//!   HMAC-SHA256 of the secret (`X-Lounge-Cluster`). The node answers with the shard it holds
-//!   (`lounge_fabric::remote::serve`, `lounge_views::remote::serve`), as the database's
+//!   HMAC-SHA256 of the secret (`X-FairDB-Cluster`). The node answers with the shard it holds
+//!   (`fairdb_fabric::remote::serve`, `fairdb_views::remote::serve`), as the database's
 //!   handle on this node has it open, and wakes the database's feeds after a write.
 
 use std::sync::Arc;
@@ -16,10 +16,10 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue};
 use axum::response::Response;
+use fairdb_db::Error;
+use fairdb_fabric::wire;
+use fairdb_jvalue::JValue;
 use hmac::{Hmac, Mac};
-use lounge_db::Error;
-use lounge_fabric::wire;
-use lounge_jvalue::JValue;
 use sha2::Sha256;
 
 use crate::couch::Couch;
@@ -27,7 +27,7 @@ use crate::shardmap::ShardMap;
 use crate::util::ApiError;
 
 /// The header with a call's signature.
-const SIGNATURE: &str = "x-lounge-cluster";
+const SIGNATURE: &str = "x-fairdb-cluster";
 
 /// How long a node may take to answer one call.
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
@@ -47,7 +47,7 @@ pub struct HttpRpc {
     client: reqwest::blocking::Client,
 }
 
-impl lounge_fabric::Rpc for HttpRpc {
+impl fairdb_fabric::Rpc for HttpRpc {
     fn call(&self, op: &str, args: JValue) -> Result<JValue, Error> {
         let body = wire::encode(&args)?;
         let sig = sign(&self.secret, op, &body);
@@ -112,7 +112,7 @@ impl Couch {
     }
 
     /// The client of a node.
-    pub(crate) fn rpc_for(&self, node: &str) -> Result<Arc<dyn lounge_fabric::Rpc>, ApiError> {
+    pub(crate) fn rpc_for(&self, node: &str) -> Result<Arc<dyn fairdb_fabric::Rpc>, ApiError> {
         let mut m = self.rpcs.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(r) = m.get(node) {
             return Ok(r.clone());
@@ -131,7 +131,7 @@ impl Couch {
             .join()
             .map_err(|_| ApiError::new(500, "internal_server_error", "no HTTP client"))?
             .map_err(|e| ApiError::new(500, "internal_server_error", e.to_string()))?;
-        let r: Arc<dyn lounge_fabric::Rpc> = Arc::new(HttpRpc { url, secret, client });
+        let r: Arc<dyn fairdb_fabric::Rpc> = Arc::new(HttpRpc { url, secret, client });
         m.insert(node.to_string(), r.clone());
         Ok(r)
     }
@@ -155,7 +155,7 @@ impl Couch {
                 JValue::Array(
                     map.ranges
                         .iter()
-                        .map(|r| wire::s(&lounge_fabric::range_name(*r)))
+                        .map(|r| wire::s(&fairdb_fabric::range_name(*r)))
                         .collect(),
                 ),
             ),
@@ -251,9 +251,9 @@ fn serve(couch: &Couch, op: &str, body: &[u8]) -> Result<JValue, Error> {
             let ranges = match a.get("ranges").and_then(JValue::as_array) {
                 Some(l) => l
                     .iter()
-                    .filter_map(|r| r.as_str().and_then(lounge_fabric::parse_range))
+                    .filter_map(|r| r.as_str().and_then(fairdb_fabric::parse_range))
                     .collect(),
-                None => lounge_fabric::ranges(wire::get_u64(&a, "q")? as usize),
+                None => fairdb_fabric::ranges(wire::get_u64(&a, "q")? as usize),
             };
             let map = ShardMap {
                 ranges,
@@ -274,7 +274,7 @@ fn serve(couch: &Couch, op: &str, body: &[u8]) -> Result<JValue, Error> {
         }
         "reshard_copy" => {
             let db = wire::get_str(&a, "db")?;
-            let range = lounge_fabric::parse_range(&wire::get_str(&a, "range")?)
+            let range = fairdb_fabric::parse_range(&wire::get_str(&a, "range")?)
                 .ok_or_else(|| Error::from_parts("bad_request", "a bad range"))?;
             let since = wire::get_list(&a, "since")?;
             let since = [
@@ -308,28 +308,28 @@ fn serve(couch: &Couch, op: &str, body: &[u8]) -> Result<JValue, Error> {
             .dbs_db()
             .map_err(to_db)?
             .ok_or_else(|| Error::Unavailable("this node keeps no shard map".into()))?;
-        return lounge_fabric::remote::serve(d, op, &a, &crate::access::validator_of);
+        return fairdb_fabric::remote::serve(d, op, &a, &crate::access::validator_of);
     }
     let h = couch.get_db(&name).map_err(to_db)?;
     let i =
         h.db.shard_ranges()
             .iter()
-            .position(|r| lounge_fabric::range_name(*r) == range)
+            .position(|r| fairdb_fabric::range_name(*r) == range)
             .ok_or_else(|| Error::NotFound("missing"))?;
     let d =
         h.db.local_copy(i)
             .ok_or_else(|| Error::Unavailable(format!("shard {range} of {name} is not on this node")))?;
     if op == "update_docs" {
         // this node's [attachments] settings for the shards it holds
-        d.set_att_compression(lounge_db::AttCompression::from_settings(
+        d.set_att_compression(fairdb_db::AttCompression::from_settings(
             crate::node::setting(couch, "attachments", "compression_level").as_deref(),
             crate::node::setting(couch, "attachments", "compressible_types").as_deref(),
         ));
     }
     let out = if op.starts_with("view_") {
-        lounge_views::remote::serve(d, op, &a)
+        fairdb_views::remote::serve(d, op, &a)
     } else {
-        lounge_fabric::remote::serve(d, op, &a, &crate::access::validator_of)
+        fairdb_fabric::remote::serve(d, op, &a, &crate::access::validator_of)
     }?;
     if is_write(op) {
         h.notifier.poke();
@@ -352,17 +352,17 @@ impl Couch {
         if let Ok(Some(mine)) = self.dbs_shard() {
             for node in self.peers() {
                 let Ok(rpc) = self.rpc_for(&node) else { continue };
-                let other = lounge_fabric::Shard::Remote(lounge_fabric::Remote {
+                let other = fairdb_fabric::Shard::Remote(fairdb_fabric::Remote {
                     db: crate::shardmap::DBS.into(),
                     range: crate::shardmap::DBS.into(),
                     node: node.clone(),
                     rpc,
                 });
-                let since = lounge_fabric::sync::checkpoint(mine, &node);
-                if let Ok(done) = lounge_fabric::sync::sync(mine, &other, since) {
+                let since = fairdb_fabric::sync::checkpoint(mine, &node);
+                if let Ok(done) = fairdb_fabric::sync::sync(mine, &other, since) {
                     sent += done.sent;
                     if done.seq != since {
-                        let _ = lounge_fabric::sync::save_checkpoint(mine, &node, done.seq);
+                        let _ = fairdb_fabric::sync::save_checkpoint(mine, &node, done.seq);
                     }
                 }
             }
@@ -377,12 +377,12 @@ impl Couch {
                 };
                 for other in copies {
                     let Some(r) = other.remote() else { continue };
-                    let since = lounge_fabric::sync::checkpoint(mine, &r.node);
-                    match lounge_fabric::sync::sync(mine, other, since) {
+                    let since = fairdb_fabric::sync::checkpoint(mine, &r.node);
+                    match fairdb_fabric::sync::sync(mine, other, since) {
                         Ok(done) => {
                             sent += done.sent;
                             if done.seq != since {
-                                let _ = lounge_fabric::sync::save_checkpoint(mine, &r.node, done.seq);
+                                let _ = fairdb_fabric::sync::save_checkpoint(mine, &r.node, done.seq);
                             }
                         }
                         Err(_) => continue,
@@ -424,8 +424,8 @@ impl Couch {
             if let Some(h) = dbs.remove(n) {
                 h.notifier.close();
                 for d in h.db.local_shards() {
-                    lounge_views::files::forget(d.instance(), None, false);
-                    lounge_search::engine::forget(d.instance());
+                    fairdb_views::files::forget(d.instance(), None, false);
+                    fairdb_search::engine::forget(d.instance());
                 }
             }
         }
@@ -434,7 +434,7 @@ impl Couch {
         for n in &changed {
             let Some(old) = dbs.remove(n) else { continue };
             old.notifier.close();
-            let reuse: std::collections::HashMap<std::path::PathBuf, std::sync::Arc<lounge_db::Database>> = old
+            let reuse: std::collections::HashMap<std::path::PathBuf, std::sync::Arc<fairdb_db::Database>> = old
                 .db
                 .shards()
                 .iter()
@@ -502,8 +502,8 @@ impl Couch {
                             }
                             None => {
                                 retired.remove(&p);
-                                lounge_views::files::forget(0, Some(&p), true);
-                                let _ = lounge_storage::remove_files(&p);
+                                fairdb_views::files::forget(0, Some(&p), true);
+                                let _ = fairdb_storage::remove_files(&p);
                             }
                         }
                     }
@@ -524,8 +524,8 @@ impl Couch {
         for (name, p) in drain {
             if self.drain_shard(&name, &p) {
                 self.retired.lock().unwrap_or_else(|e| e.into_inner()).remove(&p);
-                lounge_views::files::forget(0, Some(&p), true);
-                let _ = lounge_storage::remove_files(&p);
+                fairdb_views::files::forget(0, Some(&p), true);
+                let _ = fairdb_storage::remove_files(&p);
             }
         }
     }
@@ -540,7 +540,7 @@ impl Couch {
             .parent()
             .and_then(|d| d.file_name())
             .and_then(|d| d.to_str())
-            .and_then(lounge_fabric::parse_range)
+            .and_then(fairdb_fabric::parse_range)
         {
             Some(r) => r,
             None if self.path_of_db(name).as_deref() == Some(path) => (0, u32::MAX),
@@ -548,10 +548,10 @@ impl Couch {
         };
         let Ok(h) = self.get_db(name) else { return false };
         // a file still open somewhere (a request that had it) cannot be opened: next round
-        let Ok(d) = lounge_db::Database::open(name, path) else {
+        let Ok(d) = fairdb_db::Database::open(name, path) else {
             return false;
         };
-        let source = lounge_fabric::Shard::from(d);
+        let source = fairdb_fabric::Shard::from(d);
         for (i, r) in h.db.shard_ranges().iter().enumerate() {
             if r.1 < range.0 || r.0 > range.1 {
                 continue;
@@ -559,8 +559,8 @@ impl Couch {
             let filter = (r.0 > range.0 || r.1 < range.1).then_some(*r);
             let mut took = false;
             for copy in h.db.shards()[i].copies() {
-                let pushed = lounge_fabric::sync::sync_range(&source, copy, 0, filter)
-                    .and_then(|_| lounge_fabric::sync::copy_locals(&source, copy, Some(*r)));
+                let pushed = fairdb_fabric::sync::sync_range(&source, copy, 0, filter)
+                    .and_then(|_| fairdb_fabric::sync::copy_locals(&source, copy, Some(*r)));
                 took |= pushed.is_ok();
             }
             if !took {

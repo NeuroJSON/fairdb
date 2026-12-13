@@ -3,7 +3,7 @@
 //!
 //! The directory: `COUCHDB_FAUXTON_DOCROOT` (as CouchDB reads it), else `[chttpd] docroot`,
 //! else `share/www` in the working directory or beside the binary (`share/www`,
-//! `../share/www`, `../share/loungedb/www` as the packages install it, `../../share/www`: a
+//! `../share/www`, `../share/fairdb/www` as the packages install it, `../../share/www`: a
 //! build in the repository's `target/`). `scripts/build-fauxton.sh`
 //! builds Fauxton into `share/www`.
 
@@ -34,7 +34,7 @@ fn docroot(couch: &Couch) -> Option<PathBuf> {
             // the Windows installer's layout, the tar files', the Linux and macOS packages'
             candidates.push(dir.join("share/www"));
             candidates.push(dir.join("../share/www"));
-            candidates.push(dir.join("../share/loungedb/www"));
+            candidates.push(dir.join("../share/fairdb/www"));
             candidates.push(dir.join("../../share/www"));
         }
     }
@@ -64,7 +64,7 @@ fn mime(p: &Path) -> &'static str {
 
 fn http_date(t: std::time::SystemTime) -> String {
     let secs = t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    lounge_replicator::http_date(secs)
+    fairdb_replicator::http_date(secs)
 }
 
 /// The answer to `/_utils`, `/_utils/...` and `/favicon.ico` (the path as sent); `None` for

@@ -2,10 +2,10 @@
 //! descending, skip, limit, keys, include_docs, linked documents) and reductions (the
 //! built-ins and JavaScript, grouped at every level).
 
-use lounge_db::{Doc, OpenOptions, UpdateOptions};
-use lounge_fabric::{Db, Loopback, Remote, Shard};
-use lounge_jvalue::JValue;
-use lounge_views::{result_json, ViewIndex, ViewQuery, ViewResult};
+use fairdb_db::{Doc, OpenOptions, UpdateOptions};
+use fairdb_fabric::{Db, Loopback, Remote, Shard};
+use fairdb_jvalue::JValue;
+use fairdb_views::{result_json, ViewIndex, ViewQuery, ViewResult};
 use proptest::prelude::*;
 use std::sync::Arc;
 
@@ -37,15 +37,15 @@ fn mixed() -> Db {
     let rpc = Arc::new(Loopback::default());
     rpc.extra.lock().unwrap().push((
         "view_".into(),
-        Arc::new(|d: &lounge_db::Database, op: &str, a: &JValue| lounge_views::remote::serve(d, op, a)),
+        Arc::new(|d: &fairdb_db::Database, op: &str, a: &JValue| fairdb_views::remote::serve(d, op, a)),
     ));
-    let shards = lounge_fabric::ranges(4)
+    let shards = fairdb_fabric::ranges(4)
         .into_iter()
         .enumerate()
         .map(|(i, r)| {
-            let d = lounge_db::Database::in_memory("v").unwrap();
+            let d = fairdb_db::Database::in_memory("v").unwrap();
             if i % 2 == 1 {
-                let range = lounge_fabric::range_name(r);
+                let range = fairdb_fabric::range_name(r);
                 rpc.hold("v", &range, Arc::new(d));
                 Shard::Remote(Remote {
                     db: "v".into(),
@@ -295,7 +295,7 @@ proptest! {
 /// reach the remote shards; malformed operations are refused.
 #[test]
 fn remote_view_operations() {
-    use lounge_views::{RowFilter, Update};
+    use fairdb_views::{RowFilter, Update};
     use std::ops::Bound;
     let docs: Vec<(String, i64, i64, i64)> = (0..30).map(|i| (format!("d{i:02}"), i % 5, i, i % 3)).collect();
     let one = Db::in_memory("v", 1).unwrap();
@@ -303,9 +303,9 @@ fn remote_view_operations() {
     put(&one, &docs);
     put(&remote, &docs);
     let ix = ddoc();
-    let key = |v: &str| lounge_collate::sort_key(&j(v));
+    let key = |v: &str| fairdb_collate::sort_key(&j(v));
     let filter = |sel: &str, resume: Option<(JValue, String, u64)>| RowFilter {
-        selector: lounge_mango::Selector::parse(&j(sel)).unwrap(),
+        selector: fairdb_mango::Selector::parse(&j(sel)).unwrap(),
         key_names: vec![],
         needs_doc: false,
         resume,
@@ -350,7 +350,7 @@ fn remote_view_operations() {
         assert_eq!(run(&ix, &one, "by_k", q), run(&ix, &remote, "by_k", q), "{q:?}");
     }
     // the index's info gathers the remote shards'
-    let info = lounge_views::info_shards(&ix, remote.shards()).unwrap();
+    let info = fairdb_views::info_shards(&ix, remote.shards()).unwrap();
     assert!(
         matches!(&info, JValue::Object(o) if o.contains_key("signature")),
         "{info:?}"
@@ -366,14 +366,14 @@ fn remote_view_operations() {
         .collect();
     assert_eq!(remotes.len(), 2);
     for r in &remotes {
-        lounge_views::remote::remote_compact(r, &ix).unwrap();
-        assert!(lounge_views::remote::remote_info(r, &ix).is_ok());
+        fairdb_views::remote::remote_compact(r, &ix).unwrap();
+        assert!(fairdb_views::remote::remote_info(r, &ix).is_ok());
         // nothing is live: the index files go; a query builds them again
-        lounge_views::remote::remote_cleanup(r, &std::collections::HashSet::new()).unwrap();
+        fairdb_views::remote::remote_cleanup(r, &std::collections::HashSet::new()).unwrap();
     }
     assert_eq!(run(&ix, &one, "by_k", &base()), run(&ix, &remote, "by_k", &base()));
     // malformed operations
-    let d = lounge_db::Database::in_memory("x").unwrap();
+    let d = fairdb_db::Database::in_memory("x").unwrap();
     for (op, a) in [
         ("view_nope", j("{}")),
         ("view_query", j("{}")),
@@ -381,12 +381,12 @@ fn remote_view_operations() {
         ("view_info", j(r#"{"ddoc_id": "_design/t", "ddoc": {"views": {}}}"#)),
         ("view_cleanup", j("{}")),
     ] {
-        assert!(lounge_views::remote::serve(&d, op, &a).is_err(), "{op} {a:?}");
+        assert!(fairdb_views::remote::serve(&d, op, &a).is_err(), "{op} {a:?}");
     }
     // a query's form round-trips
     for q in &qs {
-        let back = lounge_views::remote::query_of(&lounge_views::remote::query(q)).unwrap();
+        let back = fairdb_views::remote::query_of(&fairdb_views::remote::query(q)).unwrap();
         assert_eq!(format!("{back:?}"), format!("{q:?}"));
     }
-    assert!(lounge_views::remote::result_of(&j(r#"{"rows": [[1]], "update_seq": 0}"#)).is_err());
+    assert!(fairdb_views::remote::result_of(&j(r#"{"rows": [[1]], "update_seq": 0}"#)).is_err());
 }

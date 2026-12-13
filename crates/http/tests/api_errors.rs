@@ -3,8 +3,8 @@
 
 use axum::body::Body;
 use axum::http::Request;
+use fairdb_http::{router, Couch};
 use http_body_util::BodyExt;
-use lounge_http::{router, Couch};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -59,7 +59,7 @@ async fn refusals() {
         ("POST", "/db/_security".into(), Some(json!({})), 405),
         ("POST", "/db/_revs_limit".into(), Some(json!(1)), 405),
         ("PUT", "/db/_revs_limit".into(), Some(json!("x")), 400),
-        // LoungeDB patches documents (JSON Patch, merge patch): no body is a bad request
+        // FairDB patches documents (JSON Patch, merge patch): no body is a bad request
         ("PATCH", "/db/a".into(), None, 400),
         ("GET", "/db/a?open_revs=3".into(), None, 400),
         ("GET", "/db/a?atts_since=3".into(), None, 400),

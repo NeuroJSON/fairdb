@@ -35,10 +35,10 @@ compactions = [r for r in rows if r["unit"] == "compact"]
 rows = [r for r in rows if r["unit"] != "compact"]
 order = [k for k in order if not k[0].startswith("compact ")]
 
-print("| test | conc | CouchDB | LoungeDB | LoungeDB vs CouchDB |")
+print("| test | conc | CouchDB | FairDB | FairDB vs CouchDB |")
 print("|---|---|---|---|---|")
 for key in order:
-    c, l = best.get((key, "couchdb")), best.get((key, "loungedb"))
+    c, l = best.get((key, "couchdb")), best.get((key, "fairdb"))
     ratio = ""
     if c and l:
         if c["unit"] == "bytes":

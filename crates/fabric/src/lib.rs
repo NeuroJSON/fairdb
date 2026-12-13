@@ -1,4 +1,4 @@
-//! lounge-fabric: a database of `q` shards, as CouchDB's `mem3` splits one and `fabric`
+//! fairdb-fabric: a database of `q` shards, as CouchDB's `mem3` splits one and `fabric`
 //! answers for it (docs/clustering.md, step 1: every shard on this node).
 //!
 //! A document belongs to the shard whose range of the 32-bit hash space holds `crc32(id)`
@@ -23,13 +23,13 @@ pub mod wire;
 
 use std::cmp::Ordering;
 
-use lounge_changes::SeqVec;
-use lounge_db::{
+use fairdb_changes::SeqVec;
+use fairdb_db::{
     AllDocs, AllDocsQuery, AttCompression, Change, ChangesStyle, Database, DbInfo, Doc, DocRow, Error, OpenOptions,
     OpenRevs, PurgeInfo, RevsDiff, StoredAtt, UpdateOptions, Validator,
 };
-use lounge_jvalue::{JValue, Object};
-use lounge_revtree::Rev;
+use fairdb_jvalue::{JValue, Object};
+use fairdb_revtree::Rev;
 
 pub use copies::Range;
 pub use remote::{Loopback, Remote, Rpc, Shard};
@@ -240,11 +240,11 @@ impl Db {
     }
 
     /// [`Db::open_doc`] as JSON text.
-    pub fn open_doc_text(&self, id: &str, o: &OpenOptions) -> Result<lounge_db::DocText, Error> {
+    pub fn open_doc_text(&self, id: &str, o: &OpenOptions) -> Result<fairdb_db::DocText, Error> {
         self.shard(id).open_doc_text(id, o)
     }
 
-    /// [`lounge_db::Database::open_doc_bjdata`] of the document's shard.
+    /// [`fairdb_db::Database::open_doc_bjdata`] of the document's shard.
     pub fn open_doc_bjdata(&self, id: &str) -> Result<Option<(Vec<u8>, Rev)>, Error> {
         self.shard(id).open_doc_bjdata(id)
     }
@@ -268,7 +268,7 @@ impl Db {
         self.by_shard(list, |i| &i.0, |r, items| r.open_docs_text(items, o))
     }
 
-    /// [`lounge_db::Database::open_docs_bjdata`]: one call per shard, in the list's order.
+    /// [`fairdb_db::Database::open_docs_bjdata`]: one call per shard, in the list's order.
     pub fn open_docs_bjdata(
         &self,
         list: &[(String, Option<Rev>)],
@@ -346,7 +346,7 @@ impl Db {
         self.by_shard(list, |i| &i.0, |r, items| r.revs_diffs(items))
     }
 
-    pub fn doc_info(&self, id: &str) -> Result<Option<lounge_db::FullDocInfo>, Error> {
+    pub fn doc_info(&self, id: &str) -> Result<Option<fairdb_db::FullDocInfo>, Error> {
         self.shard(id).doc_info(id)
     }
 
@@ -354,7 +354,7 @@ impl Db {
         &self,
         id: &str,
         rev: Option<&Rev>,
-        path: &[lounge_bjdata::Step<'_>],
+        path: &[fairdb_bjdata::Step<'_>],
     ) -> Result<Option<JValue>, Error> {
         self.shard(id).get_path(id, rev, path)
     }
@@ -363,12 +363,12 @@ impl Db {
         self.shard(id).raw_fields(id)
     }
 
-    /// A document's stored fields, to read members from (see `lounge_db::RawFields`).
-    pub fn fields_of(&self, id: &str) -> Result<Option<lounge_db::RawFields<'static>>, Error> {
+    /// A document's stored fields, to read members from (see `fairdb_db::RawFields`).
+    pub fn fields_of(&self, id: &str) -> Result<Option<fairdb_db::RawFields<'static>>, Error> {
         self.shard(id).fields_of(id)
     }
 
-    /// How big a document is ([`lounge_db::Database::doc_size`]).
+    /// How big a document is ([`fairdb_db::Database::doc_size`]).
     pub fn doc_size(&self, id: &str, rev: Option<&Rev>) -> Result<JValue, Error> {
         self.shard(id).doc_size(id, rev)
     }
@@ -380,8 +380,8 @@ impl Db {
             all.extend(s.largest(prefix, n)?);
         }
         all.sort_by(|a, b| {
-            lounge_db::sizes::stored_total(b)
-                .cmp(&lounge_db::sizes::stored_total(a))
+            fairdb_db::sizes::stored_total(b)
+                .cmp(&fairdb_db::sizes::stored_total(a))
                 .then_with(|| {
                     a.get("id")
                         .and_then(JValue::as_str)
@@ -438,7 +438,7 @@ impl Db {
     // writes: split by shard, answered in order
 
     pub fn update_docs(&self, docs: Vec<Doc>, opts: UpdateOptions) -> Result<Vec<Result<Rev, Error>>, Error> {
-        self.update_docs_with(docs, opts, &lounge_db::NoValidation)
+        self.update_docs_with(docs, opts, &fairdb_db::NoValidation)
     }
 
     pub fn update_docs_with(
@@ -643,14 +643,14 @@ impl Db {
     }
 
     /// The live documents in id order (or reverse), raw: each shard read in chunks, merged.
-    /// [`lounge_db::Database::scan_docs_raw_par`] on a database of one shard; on several,
+    /// [`fairdb_db::Database::scan_docs_raw_par`] on a database of one shard; on several,
     /// the merged scan with `eval` run in turn.
     pub fn scan_docs_raw_par<T: Send>(
         &self,
         start: Option<&str>,
         end: Option<(&str, bool)>,
         descending: bool,
-        eval: &(dyn Fn(&str, &Rev, &lounge_db::RawFields<'_>) -> T + Sync),
+        eval: &(dyn Fn(&str, &Rev, &fairdb_db::RawFields<'_>) -> T + Sync),
         sink: &mut dyn FnMut(String, Rev, T) -> bool,
     ) -> Result<(), Error> {
         if let Some(d) = self.single_shard() {
@@ -667,14 +667,14 @@ impl Db {
         start: Option<&str>,
         end: Option<(&str, bool)>,
         descending: bool,
-        f: &mut dyn FnMut(String, Rev, &lounge_db::RawFields<'_>) -> bool,
+        f: &mut dyn FnMut(String, Rev, &fairdb_db::RawFields<'_>) -> bool,
     ) -> Result<(), Error> {
         if let Some(d) = self.single_shard() {
             return d.scan_docs_raw(start, end, descending, f);
         }
         const CHUNK: usize = 256;
         struct Cursor {
-            buf: std::collections::VecDeque<(String, Rev, lounge_db::RawFields<'static>)>,
+            buf: std::collections::VecDeque<(String, Rev, fairdb_db::RawFields<'static>)>,
             /// The id to go on after (exclusive), once a chunk was read.
             after: Option<String>,
             done: bool,

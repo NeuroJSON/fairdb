@@ -7,8 +7,8 @@
 //! validated when first written). Revision trees merge the same whatever order they come in,
 //! so copies that took different writes converge, conflicts and all.
 
-use lounge_db::{ChangesStyle, Doc, Error, OpenOptions, OpenRevs, UpdateOptions};
-use lounge_jvalue::JValue;
+use fairdb_db::{ChangesStyle, Doc, Error, OpenOptions, OpenRevs, UpdateOptions};
+use fairdb_jvalue::JValue;
 
 use crate::remote::Shard;
 use crate::wire::R;
@@ -45,7 +45,7 @@ pub fn sync_range(source: &Shard, target: &Shard, since: u64, range: Option<(u32
         ..Default::default()
     };
     loop {
-        let mut batch: Vec<(u64, String, Vec<lounge_revtree::Rev>)> = Vec::new();
+        let mut batch: Vec<(u64, String, Vec<fairdb_revtree::Rev>)> = Vec::new();
         source.changes(out.seq, false, ChangesStyle::AllDocs, &mut |c| {
             if batch.len() >= BATCH {
                 return false;
@@ -88,7 +88,7 @@ pub fn sync_range(source: &Shard, target: &Shard, since: u64, range: Option<(u32
                     new_edits: false,
                     all_or_nothing: false,
                 },
-                &lounge_db::NoValidation,
+                &fairdb_db::NoValidation,
             )? {
                 // a revision the target refuses (corrupt...) stops the sync here, to be tried again
                 if let Err(e) = r {
@@ -156,7 +156,7 @@ pub fn save_checkpoint(source: &Shard, target_node: &str, seq: u64) -> Result<()
 /// copy_local_docs).
 pub fn copy_locals(source: &Shard, target: &Shard, range: Option<(u32, u32)>) -> R<u64> {
     let mut n = 0;
-    let all = source.local_docs(&lounge_db::AllDocsQuery {
+    let all = source.local_docs(&fairdb_db::AllDocsQuery {
         include_docs: true,
         ..Default::default()
     })?;

@@ -1,4 +1,4 @@
-//! lounge-collate: CouchDB's collation of JSON values, as a comparator and as byte-sortable
+//! fairdb-collate: CouchDB's collation of JSON values, as a comparator and as byte-sortable
 //! keys.
 //!
 //! Two collations, as CouchDB has them:
@@ -27,9 +27,9 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::sync::LazyLock;
 
+use fairdb_jvalue::JValue;
 use icu_collator::options::CollatorOptions;
 use icu_collator::CollatorBorrowed;
-use lounge_jvalue::JValue;
 
 /// Which collation to use.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

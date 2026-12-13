@@ -4,10 +4,10 @@
 
 use std::sync::Arc;
 
-use lounge_auth::{users, DdocValidator, Security};
-use lounge_db::{AllDocsQuery, Doc, UpdateOptions};
-use lounge_jvalue::{JValue, Object};
-use lounge_revtree::Rev;
+use fairdb_auth::{users, DdocValidator, Security};
+use fairdb_db::{AllDocsQuery, Doc, UpdateOptions};
+use fairdb_jvalue::{JValue, Object};
+use fairdb_revtree::Rev;
 
 use crate::couch::{Couch, DbHandle};
 use crate::util::{obj, s, ApiError, Req};
@@ -23,7 +23,7 @@ pub fn sec_json(h: &DbHandle) -> Result<JValue, ApiError> {
     Ok(h.db.security()?.unwrap_or_else(default_security))
 }
 
-fn err(e: lounge_db::Error) -> ApiError {
+fn err(e: fairdb_db::Error) -> ApiError {
     e.into()
 }
 
@@ -148,12 +148,12 @@ pub fn validator(couch: &Couch, h: &DbHandle, req: &Req) -> Result<DdocValidator
 /// views the indexer can use).
 struct Checked(DdocValidator);
 
-impl lounge_db::Validator for Checked {
-    fn validate(&self, new: &Doc, old: Option<&Doc>) -> Result<(), lounge_db::Error> {
+impl fairdb_db::Validator for Checked {
+    fn validate(&self, new: &Doc, old: Option<&Doc>) -> Result<(), fairdb_db::Error> {
         if new.id.starts_with("_design/") && !new.deleted {
-            lounge_views::validate_ddoc(&new.body).map_err(|e| {
+            fairdb_views::validate_ddoc(&new.body).map_err(|e| {
                 let (_, _, reason) = e.parts();
-                lounge_db::Error::InvalidDesignDoc(reason)
+                fairdb_db::Error::InvalidDesignDoc(reason)
             })?;
         }
         self.0.validate(new, old)
@@ -180,12 +180,12 @@ impl lounge_db::Validator for Checked {
     }
 }
 
-/// A validator a write came with from another node ([`lounge_db::Validator::wire`]).
-pub fn validator_of(v: &JValue) -> Result<Box<dyn lounge_db::Validator>, lounge_db::Error> {
+/// A validator a write came with from another node ([`fairdb_db::Validator::wire`]).
+pub fn validator_of(v: &JValue) -> Result<Box<dyn fairdb_db::Validator>, fairdb_db::Error> {
     if matches!(v, JValue::Null) {
-        return Ok(Box::new(lounge_db::NoValidation));
+        return Ok(Box::new(fairdb_db::NoValidation));
     }
-    let bad = || lounge_db::Error::Corrupt("a validator this node cannot rebuild".into());
+    let bad = || fairdb_db::Error::Corrupt("a validator this node cannot rebuild".into());
     if v.get("kind").and_then(JValue::as_str) != Some("checked") {
         return Err(bad());
     }
@@ -201,7 +201,7 @@ pub fn validator_of(v: &JValue) -> Result<Box<dyn lounge_db::Validator>, lounge_
             .collect()
     };
     let user = v.get("user").ok_or_else(bad)?;
-    let user = lounge_auth::UserCtx {
+    let user = fairdb_auth::UserCtx {
         name: user.get("name").and_then(JValue::as_str).map(String::from),
         roles: user
             .get("roles")
@@ -214,7 +214,7 @@ pub fn validator_of(v: &JValue) -> Result<Box<dyn lounge_db::Validator>, lounge_
     let sec_json = v.get("sec").cloned().unwrap_or(JValue::Null);
     let selectors = pairs("selectors")
         .into_iter()
-        .map(|(id, sel)| lounge_mango::Selector::parse(&sel).map(|s| (id, s)).map_err(|_| bad()))
+        .map(|(id, sel)| fairdb_mango::Selector::parse(&sel).map(|s| (id, s)).map_err(|_| bad()))
         .collect::<Result<_, _>>()?;
     Ok(Box::new(Checked(DdocValidator {
         funcs: pairs("funcs")
@@ -237,7 +237,7 @@ pub fn update(
     req: &Req,
     docs: Vec<Doc>,
     opts: UpdateOptions,
-) -> Result<Vec<Result<Rev, lounge_db::Error>>, ApiError> {
+) -> Result<Vec<Result<Rev, fairdb_db::Error>>, ApiError> {
     // snapshots do not change: a server admin may withdraw one, or replicate them to a mirror
     if crate::snapshot::is_companion(h.db.name())
         && !(req.user.is_admin() && (!opts.new_edits || docs.iter().all(|d| d.deleted)))
@@ -269,19 +269,19 @@ fn update_inner(
     req: &Req,
     mut docs: Vec<Doc>,
     opts: UpdateOptions,
-) -> Result<Vec<Result<Rev, lounge_db::Error>>, ApiError> {
+) -> Result<Vec<Result<Rev, fairdb_db::Error>>, ApiError> {
     let v = Checked(validator(couch, h, req)?);
-    // who may write: members (LoungeDB's readers only read); `_users` has its own rules
+    // who may write: members (FairDB's readers only read); `_users` has its own rules
     if !couch.is_users_db(h.db.name()) {
         if let Err(e) = v.0.security.check_write(&req.user) {
             // each document refused (design documents: their own check, for admins)
             let refused = |d: &Doc| !d.id.starts_with("_local/") && !d.id.starts_with("_design/");
             if docs.iter().any(refused) {
-                let errs: Vec<Option<lounge_db::Error>> = docs.iter().map(|d| refused(d).then(|| e.clone())).collect();
+                let errs: Vec<Option<fairdb_db::Error>> = docs.iter().map(|d| refused(d).then(|| e.clone())).collect();
                 if opts.all_or_nothing {
                     return Ok(errs
                         .into_iter()
-                        .map(|e| Err(e.unwrap_or(lounge_db::Error::Aborted)))
+                        .map(|e| Err(e.unwrap_or(fairdb_db::Error::Aborted)))
                         .collect());
                 }
                 let keep: Vec<Doc> = docs.into_iter().filter(|d| !refused(d)).collect();
@@ -301,7 +301,7 @@ fn update_inner(
         }
     }
     // [attachments]: which attachments are stored gzip-encoded
-    h.db.set_att_compression(lounge_db::AttCompression::from_settings(
+    h.db.set_att_compression(fairdb_db::AttCompression::from_settings(
         crate::node::setting(couch, "attachments", "compression_level").as_deref(),
         crate::node::setting(couch, "attachments", "compressible_types").as_deref(),
     ));
@@ -319,7 +319,7 @@ fn update_inner(
     }
     // couch_users_db:before_doc_update; a rejected document keeps its slot
     let admin = is_db_admin(h, req)?;
-    let mut early: Vec<Option<lounge_db::Error>> = Vec::with_capacity(docs.len());
+    let mut early: Vec<Option<fairdb_db::Error>> = Vec::with_capacity(docs.len());
     let rules = crate::node::setting(couch, "couch_httpd_auth", "password_regexp")
         .or_else(|| crate::node::setting(couch, "chttpd_auth", "password_regexp"));
     for d in &mut docs {
@@ -329,8 +329,8 @@ fn update_inner(
             None => None,
         };
         early.push(match weak {
-            Some((403, _, m)) => Some(lounge_db::Error::Forbidden(m)),
-            Some((_, _, m)) => Some(lounge_db::Error::BadRequest(m)),
+            Some((403, _, m)) => Some(fairdb_db::Error::Forbidden(m)),
+            Some((_, _, m)) => Some(fairdb_db::Error::BadRequest(m)),
             None => users::before_update(
                 d,
                 &req.user,
@@ -348,7 +348,7 @@ fn update_inner(
     if opts.all_or_nothing {
         return Ok(early
             .into_iter()
-            .map(|e| Err(e.unwrap_or(lounge_db::Error::Aborted)))
+            .map(|e| Err(e.unwrap_or(fairdb_db::Error::Aborted)))
             .collect());
     }
     let keep: Vec<Doc> = docs
@@ -366,14 +366,14 @@ fn update_inner(
         .collect())
 }
 
-/// Who may read a document of a database with document readers (LoungeDB:
+/// Who may read a document of a database with document readers (FairDB:
 /// `"doc_readers": "<field>"` in `_security`): a document whose field holds names (a list),
 /// or `{"names": [...], "roles": [...]}`, is for those users and the database's admins only;
 /// a document without the field (or with `null`) is for every reader of the database.
 #[derive(Debug)]
 pub struct DocFilter {
     field: String,
-    user: lounge_auth::UserCtx,
+    user: fairdb_auth::UserCtx,
 }
 
 impl DocFilter {
@@ -406,7 +406,7 @@ impl DocFilter {
         if id.starts_with("_design/") || id.starts_with("_local/") {
             return true;
         }
-        match h.db.get_path(id, None, &[lounge_bjdata::Step::Key(&self.field)]) {
+        match h.db.get_path(id, None, &[fairdb_bjdata::Step::Key(&self.field)]) {
             Ok(v) => self.admits_value(v.as_ref()),
             Err(_) => true,
         }

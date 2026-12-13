@@ -4,3 +4,4 @@ fuzz/corpus/
 fuzz/Cargo.lock
 share/www/
 dist/
+__pycache__/

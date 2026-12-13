@@ -1,5 +1,5 @@
 [package]
-name = "loungedb"
+name = "fairdb"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -7,11 +7,11 @@ license.workspace = true
 authors.workspace = true
 
 [[bin]]
-name = "loungedb"
+name = "fairdb"
 path = "src/main.rs"
 
 [dependencies]
-lounge-http.workspace = true
+fairdb-http.workspace = true
 axum.workspace = true
 tokio.workspace = true
 mimalloc.workspace = true

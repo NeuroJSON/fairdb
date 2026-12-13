@@ -2,7 +2,7 @@
 //! document, then `.key` or `['key']` for members (a `'` or `\` in a key escaped by `\`; in
 //! `.key`, `\.`, `\[` and `\\` for those characters), and `[i]` for array items.
 
-use lounge_jvalue::JValue;
+use fairdb_jvalue::JValue;
 
 use crate::Error;
 

@@ -1,4 +1,4 @@
-//! lounge-search: full-text search, CouchDB's `_search` (dreyfus/Clouseau) and `_nouveau`
+//! fairdb-search: full-text search, CouchDB's `_search` (dreyfus/Clouseau) and `_nouveau`
 //! APIs, on tantivy in-process (CouchDB runs Lucene in a separate Java service).
 
 pub mod analyzer;
@@ -17,7 +17,7 @@ pub enum Error {
     #[error("{0}")]
     Internal(String),
     #[error("{0}")]
-    Js(#[from] lounge_js::Error),
+    Js(#[from] fairdb_js::Error),
     #[error("{0}")]
-    Db(#[from] lounge_db::Error),
+    Db(#[from] fairdb_db::Error),
 }

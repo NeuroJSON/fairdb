@@ -1,5 +1,5 @@
 //! Behaviours found by running CouchDB's own Elixir suite (compat/run-elixir.sh) against
-//! loungedb: request handling (ids, JSONP, method override, `+` in paths, Location), _uuids
+//! fairdb: request handling (ids, JSONP, method override, `+` in paths, Location), _uuids
 //! algorithms, runtime configuration (admins, lockout, password rules, the users database,
 //! default security), design document checks, view `keys` rules, built-in reduces, Mango
 //! planning and `_explain`, `_index` paging, form uploads and more.
@@ -7,8 +7,8 @@
 use axum::body::Body;
 use axum::http::{HeaderMap, Request};
 use base64::Engine;
+use fairdb_http::{router, Config, Couch};
 use http_body_util::BodyExt;
-use lounge_http::{router, Config, Couch};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -1338,7 +1338,7 @@ async fn feeds_end_with_their_database() {
 /// starts without the old indexes.
 #[tokio::test]
 async fn index_files() {
-    let dir = std::env::temp_dir().join(format!("lounge-ix-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fairdb-ix-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let couch = Couch::new(Config {
         admins: vec![(ADM.into(), "pass".into())],
@@ -1539,7 +1539,7 @@ async fn db_updates_edges() {
 /// other files in the index directory left alone.
 #[tokio::test]
 async fn index_files_after_a_restart() {
-    let dir = std::env::temp_dir().join(format!("lounge-ixr-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fairdb-ixr-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let server = || {
         let couch = Couch::new(Config {
@@ -1735,7 +1735,7 @@ async fn pouchdb_find_and_mapreduce_behaviours() {
 /// A database of several shards on disk (docs/clustering.md, step 1).
 #[tokio::test]
 async fn sharded_databases() {
-    let dir = std::env::temp_dir().join(format!("lounge-shards-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fairdb-shards-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let server = || {
         let couch = Couch::new(Config {

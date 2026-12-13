@@ -1,5 +1,5 @@
 [package]
-name = "loungedb-fuzz"
+name = "fairdb-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2021"
@@ -18,13 +18,13 @@ tokio = { version = "1", features = ["rt", "macros"] }
 axum = "0.8"
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
-lounge-bjdata = { path = "../crates/bjdata" }
-lounge-jvalue = { path = "../crates/jvalue" }
-lounge-collate = { path = "../crates/collate" }
-lounge-mango = { path = "../crates/mango" }
-lounge-db = { path = "../crates/db" }
-lounge-jdata = { path = "../crates/jdata" }
-lounge-http = { path = "../crates/http" }
+fairdb-bjdata = { path = "../crates/bjdata" }
+fairdb-jvalue = { path = "../crates/jvalue" }
+fairdb-collate = { path = "../crates/collate" }
+fairdb-mango = { path = "../crates/mango" }
+fairdb-db = { path = "../crates/db" }
+fairdb-jdata = { path = "../crates/jdata" }
+fairdb-http = { path = "../crates/http" }
 
 [profile.release]
 debug = 1

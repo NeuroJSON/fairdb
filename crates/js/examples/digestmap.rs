@@ -1,10 +1,10 @@
 //! A map function over a folder of JSON documents, QuickJS alone (parse + map + emit):
-//!   cargo run --release -p lounge-js --example digestmap -- <dir>
+//!   cargo run --release -p fairdb-js --example digestmap -- <dir>
 use std::time::Instant;
 
 fn main() {
     let dir = std::env::args().nth(1).expect("a folder of .json files");
-    let js = lounge_js::Js::with_defaults().unwrap();
+    let js = fairdb_js::Js::with_defaults().unwrap();
     let f = js
         .compile("function(doc){ var d = doc['dataset_description.json']; if (d && d.Name) emit(d.Name, null); }")
         .unwrap();

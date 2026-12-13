@@ -1,6 +1,6 @@
 # Performance notes
 
-Measured with `cargo run --release -p lounge-http --example bench` (in-process requests, no
+Measured with `cargo run --release -p fairdb-http --example bench` (in-process requests, no
 sockets; 20000 small documents plus 2000 single PUTs; one database file; one core of a
 desktop machine). Numbers are requests (or rows) per second.
 
@@ -28,7 +28,7 @@ Rechecked again after indexes moved to files of their own (same day, a slower ru
 machine): view queries 4.0-4.1k/s and grouped reduces 4.0-4.2k/s both before and after the
 move, JS view build 55-62k docs/s; the move costs nothing measurable.
 
-### Databases of several shards (`LOUNGEDB_Q=4`, all on one node)
+### Databases of several shards (`FAIRDB_Q=4`, all on one node)
 
 Measured on 2026-12-10, same benchmark and machine (one shard: within noise of the above):
 
@@ -69,7 +69,7 @@ from 318k to 371k with 16 connections.
 | `_bulk_get`, 100 with `revs=true` | 2.0k | 3.3k | | documents as stored text, `_revisions` included |
 
 The "stored text" path (`Database::open_doc_text`, `open_docs_text`, `open_revs_text`)
-transcodes a body's BJData to JSON without building it (`lounge_bjdata::write_json_members`).
+transcodes a body's BJData to JSON without building it (`fairdb_bjdata::write_json_members`).
 It declines what JSON shows another way (attachments, N-D arrays, array data stored apart,
 high-precision numbers, repeated keys) and the members that need more than the revision path
 (`revs_info`, `local_seq`, conflicts of a branched tree); those documents take the value path.
@@ -113,7 +113,7 @@ README's Performance section. The tables below are the first run, kept with the 
 led to (group commit, the value log).
 
 `compat/run-h2h.sh` runs the same HTTP requests (`crates/http/examples/h2h.rs`) against CouchDB
-3.5.3 (the `couchdb:3` image) and LoungeDB. Both servers run in that image, on the same 8
+3.5.3 (the `couchdb:3` image) and FairDB. Both servers run in that image, on the same 8
 CPUs (4 cores), with the same settings (`compat/h2h.ini`: one shard, warnings-only logs,
 limits raised for a 16 MB JSON document), and only the one under test runs. The client runs
 in a third container on the other 8 CPUs, on one private Docker network. The numbers are the
@@ -125,7 +125,7 @@ sizes reported before and after.
 
 Small documents (20,000 of about 300 bytes; a JS view with `_stats`; a Mango index):
 
-| test | conc | CouchDB | LoungeDB | ratio |
+| test | conc | CouchDB | FairDB | ratio |
 |---|---|---|---|---|
 | GET one document | 1 | 4,214 | 51,679 | 12× |
 | GET one document | 16 | 21,078 | 336,356 | 16× |
@@ -143,11 +143,11 @@ Small documents (20,000 of about 300 bytes; a JS view with `_stats`; a Mango ind
 | load: JS view build, Mango index build | | 42k, 54k docs/s | 74k, 217k docs/s | 1.8×, 4× |
 
 An 8 MiB volume (128³ float32), stored as CouchDB users store one: a JSON list (16 MB of
-text), one binary attachment, or 64 attachments of 32³ tiles. LoungeDB also takes a chunked
+text), one binary attachment, or 64 attachments of 32³ tiles. FairDB also takes a chunked
 JData array (zstd, byte-shuffled, 32³ tiles), sent as BJData or JSON, and a plain BJData
 typed array. One connection; ms per request:
 
-| test | CouchDB | LoungeDB |
+| test | CouchDB | FairDB |
 |---|---|---|
 | upload: JSON list | 580 | 607 → 442 |
 | upload: one attachment | 38 | 63 (each 1 MiB chunk zstd-compressed at rest) → 27.5 (in parallel) |
@@ -175,24 +175,24 @@ typed array. One connection; ms per request:
 What this shows:
 
 - The server, not the format, makes most of the difference: on the same representation
-  (JSON documents, attachments) LoungeDB answers 10-100× faster for reads and queries, and
+  (JSON documents, attachments) FairDB answers 10-100× faster for reads and queries, and
   2-3× for large transfers. Concurrent single-document writes are the exception: CouchDB
-  gathers them into one disk sync, and LoungeDB now does too (group commit, `WriteTxn::commit`),
+  gathers them into one disk sync, and FairDB now does too (group commit, `WriteTxn::commit`),
   which brought 16 writers from 0.45× to roughly even.
 - BJData and JData matter for array data: a volume read as BJData (2 ms) or raw through
   `_region` (1.6 ms) instead of as a JSON list (89 ms here, 236 ms on CouchDB), uploads of
   15 ms instead of 440-600 ms, and partial reads and writes without the rest of the volume.
   A CouchDB client that keeps its arrays in binary attachments, or tiles them itself, gets
-  partial reads too; LoungeDB's `_region` is then 2-9× faster than the same tiles fetched
+  partial reads too; FairDB's `_region` is then 2-9× faster than the same tiles fetched
   from CouchDB, and does the tiling on the server.
 - For small documents BJData is no faster than JSON: GET with `Accept: application/bjdata`
   was 311k/s against 336k/s for JSON (the JSON path transcodes the stored bytes; the BJData
   one builds the document first).
-- Disk: LoungeDB stores less (zstd at rest), and since the value log (below) its files are
+- Disk: FairDB stores less (zstd at rest), and since the value log (below) its files are
   that size too: 1.00-1.03× their live data, before compaction and after, against CouchDB's
   1.00× of more data. 3 volumes take 15.6-16.8 MiB against CouchDB's 24-25 MiB (0.64-0.70×);
   after the update rounds, 45 MiB against 170 MiB, and both compact back to their live
-  data. Before the value log, LoungeDB's files were 1.3-2× their live data even compacted
+  data. Before the value log, FairDB's files were 1.3-2× their live data even compacted
   (redb rounds each large value up to a power of two), which cancelled the compression.
 - `PUT _region` (5 ms) is slower than re-sending one tile attachment (1.9 ms): it decodes and
   re-encodes the tile with zstd and rewrites the document's 64 tile references. Its tile
@@ -209,7 +209,7 @@ each applies its documents in turn, with its own validator, and the last one wai
 for all, as `couch_db_updater` merges the updates queued for a database. An error or a panic in
 one aborts its batch, and the others in it fail with a 500.
 
-`cargo run --release -p lounge-db --example putconc -- <dir> <threads>`, single-document
+`cargo run --release -p fairdb-db --example putconc -- <dir> <threads>`, single-document
 updates on a file (NVMe, another job running; noisy):
 
 | threads | before | batched |
@@ -225,7 +225,7 @@ Against CouchDB over HTTP (`ROUNDS=1 compat/run-h2h.sh`), PUT with 16 clients we
 ### Large attachments hashed and compressed in parallel
 
 Uploading one 8 MiB attachment took 57-63 ms against CouchDB's 37-40: CouchDB writes the bytes,
-where LoungeDB hashed the blob (SHA-256), each 1 MiB chunk (SHA-256), compressed each chunk
+where FairDB hashed the blob (SHA-256), each 1 MiB chunk (SHA-256), compressed each chunk
 (zstd) and took the MD5 digest, all on one thread. `examples/atttime` timed the blob store at
 40 ms and the MD5 at 10. Now the chunks are hashed beside the whole blob, the new ones are
 compressed on as many threads as there are cores, and the MD5 is taken while the blob is
@@ -235,13 +235,13 @@ Blobs of one chunk stay on the caller's thread.
 
 ### JSON or BJData responses (2026-12-10)
 
-`cargo run --release -p lounge-http --example formats [seconds]` loads 5,000 small documents,
+`cargo run --release -p fairdb-http --example formats [seconds]` loads 5,000 small documents,
 200 BIDS-like metadata documents (32 channels each, about 4 KB), 100 documents of 10,000 floats
 and 100 of 10,000 small integers (sent as JSON lists), a 64³ float32 typed array (sent as
 BJData) and a 128³ float32 chunked JData volume (64 zlib tiles of 32³), then asks for the same
 things with `Accept: application/json` and `Accept: application/bjdata`. Server and client run
 in one process (4 runtime threads each, 8 cores), over HTTP on loopback; decode is the
-client's parse (serde_json to `Value`, lounge-bjdata to `JValue`), median.
+client's parse (serde_json to `Value`, fairdb-bjdata to `JValue`), median.
 
 | request | format | response | 1 client: p50 ms | 16 clients: req/s | client decode | p50 + decode |
 |---|---|---:|---:|---:|---:|---:|
@@ -286,7 +286,7 @@ client's parse (serde_json to `Value`, lounge-bjdata to `JValue`), median.
   carries its tiles as base64.
 - `_all_docs?include_docs` and `_bulk_get` serve half as many requests as BJData as as JSON:
   their JSON is transcoded from each stored body row by row
-  (`lounge_bjdata::write_json_members`), while their BJData is built as a `JValue` and encoded.
+  (`fairdb_bjdata::write_json_members`), while their BJData is built as a `JValue` and encoded.
   Splicing the stored BJData bodies into the response would remove the difference. The 4 KB
   metadata document is a smaller case of the same (150k against 202k/s).
 - Floats with 3 decimals are 7-8 bytes as text and 8 as float64: BJData lists of them are
@@ -295,11 +295,11 @@ client's parse (serde_json to `Value`, lounge-bjdata to `JValue`), median.
 ### Large documents: the OpenNeuro digests (2026-12-10)
 
 `compat/bigdocs.py` loads the 1,221 OpenNeuro dataset digests produced by NeuroJSON's
-converter into CouchDB 3.5.3 and into LoungeDB. That's 2.67 GB of JSON: median 0.69 MB, 92
+converter into CouchDB 3.5.3 and into FairDB. That's 2.67 GB of JSON: median 0.69 MB, 92
 documents over 8 MB, the largest 35 MB. Both servers had `max_document_size` raised to
 64 MiB and ran in the same image on the same 8 CPUs, with the client on the host.
 
-| test | CouchDB 3.5.3 | LoungeDB |
+| test | CouchDB 3.5.3 | FairDB |
 |---|---:|---:|
 | load all, 4 clients (warm file cache) | 15.1 s (177 MB/s) | 12.5 s (214 MB/s) |
 | GET a whole document: 10 KB / 700 KB / 3 MB | 0.45 / 2.2 / 10.6 ms | 0.17 / 1.7 / 4.7 ms |
@@ -317,7 +317,7 @@ documents over 8 MB, the largest 35 MB. Both servers had `max_document_size` rai
   their p99 latency reaches 8–9 ms. Partial reads avoid most of this: `_jpath`, `fields`,
   and views or `_find` matched against the stored bytes.
 - **The view built with JavaScript takes about as long on both servers.** It runs every
-  document through the map function: 2.67 GB of JSON parsed by QuickJS in LoungeDB, by
+  document through the map function: 2.67 GB of JSON parsed by QuickJS in FairDB, by
   SpiderMonkey in CouchDB.
 - **Two fixes came from this run.**
   - QuickJS's 64 MiB limit failed on the 35 MB digest, and that one failure stopped the whole
@@ -331,7 +331,7 @@ documents over 8 MB, the largest 35 MB. Both servers had `max_document_size` rai
 
 `compat/viewbench.py` loads the 1,221 OpenNeuro digests (2.67 GB) and builds two JavaScript
 views from scratch. It ran on the same 8 CPUs as the large-documents table above, with the
-number of view threads set by `LOUNGEDB_VIEW_THREADS`.
+number of view threads set by `FAIRDB_VIEW_THREADS`.
 
 | view | before | 1 thread | 8 threads |
 |---|---:|---:|---:|
@@ -349,7 +349,7 @@ same JSON alone took 24.0 s in QuickJS, 4.3 s in V8 (Node 12) and 5.7 s in Pytho
 - **Whole documents when the map reads most of them.** Each worker counts how much of the
   documents its map functions read. After 8 documents, if they read most members, it gives
   whole documents from then on, which is quicker for such a map.
-- **Workers.** Up to 8 threads (or `LOUNGEDB_VIEW_THREADS`) each have their own QuickJS
+- **Workers.** Up to 8 threads (or `FAIRDB_VIEW_THREADS`) each have their own QuickJS
   context, and each reads and decodes the documents it maps. Rows are written in the order
   of the changes.
 - **A map that walks every member gains only from the threads.** Its cost is the walk
@@ -380,7 +380,7 @@ intermediate commits skip their disk sync didn't change the time, so they still 
 - **Busy servers.**
   - **Workers in proportion to the work:** one for fewer than 64 pending changes, one more
     per 64.
-  - **One budget for all view updates together:** at most `LOUNGEDB_VIEW_THREADS` workers
+  - **One budget for all view updates together:** at most `FAIRDB_VIEW_THREADS` workers
     (default: the cores, up to 8). An update finding the budget used up still runs, with one
     worker.
   - **Measured on 16 cores:** 8 views of 40,000 documents built at once in 0.48 s, then 8
@@ -411,7 +411,7 @@ and README (and the same as a `_nouveau` index), on the 16-core host pinned to 8
 | `author:"Russell A. Poldrack"` (13 hits) | 0.09 ms |
 
 The index function reads a few members of each digest, so most of a digest is never turned
-into JSON or parsed; the threads come from the views' budget (`LOUNGEDB_VIEW_THREADS`).
+into JSON or parsed; the threads come from the views' budget (`FAIRDB_VIEW_THREADS`).
 
 Mango `text` indexes over the same digests (`_find` with `$text` and a condition on the
 license; build and size, then a query):
@@ -625,7 +625,7 @@ Fetching the header (`jpath=$.NIFTIHeader`) reads only the file's structure: 0.4
 ### Usage counting
 
 What usage counting costs (`examples/usagecost.rs`). The same requests went to two servers
-on loopback, one counting and one with `[loungedb] usage_stats = false`. Each server had 4
+on loopback, one counting and one with `[fairdb] usage_stats = false`. Each server had 4
 worker threads and 20,000 small documents, 1,000 of them with a 2 KiB attachment. Rounds of 2
 seconds alternated between the servers, and the best of 3 is shown. The machine has 16
 cores, and the client ran in the same process.
@@ -683,7 +683,7 @@ shown −15% at 1 client, but that was disk-sync noise and did not repeat.
   CouchDB's does: an update adds the body it supersedes (and the attachments the new leaf
   no longer uses) to a count of stale bytes, which compaction takes off again.
 
-- **Value log** (`lounge_storage`, the `log` module): tables made with `Table::spilled`
+- **Value log** (`fairdb_storage`, the `log` module): tables made with `Table::spilled`
   (document bodies, blob chunks: attachments and JData tiles) keep values of 4000 bytes or
   more in an append-only file next to the database file (`<file>.log.<generation>`), byte
   for byte, and a 21-byte marker (generation, offset, length, CRC-32) in the B-tree. redb
@@ -700,14 +700,14 @@ shown −15% at 1 client, but that was disk-sync noise and did not repeat.
 
 - **JSON output** (`JValue::write_json`): the same bytes serde_json would produce, without
   building a `serde_json::Value` copy of every response.
-- **Lazy member access** (`lounge_bjdata::get_path`), the JSON-Mmap idea of jdai applied to
+- **Lazy member access** (`fairdb_bjdata::get_path`), the JSON-Mmap idea of jdai applied to
   stored bodies: a path into a document skips the members and items before it where they lie
   (`skip` is a syntax walk, not a decode) and decodes only the value it reaches. `_find`
   without an index matches selectors through it (`Selector::matches_with`), json indexes read
   their fields through it, and `_jpath` returns a member without decoding the rest. Large
   N-D arrays never sit in the body at all: their payloads are blobs (see the JData notes in
   plan.md), so walking past one is skipping a 40-byte reference.
-- **Count blocks** (`lounge_storage::CountBlocks`): CouchDB's `offset` needs the rank of a key,
+- **Count blocks** (`fairdb_storage::CountBlocks`): CouchDB's `offset` needs the rank of a key,
   which a B-tree without counts gives only by counting. A side table keeps the number of
   entries per block of keys (split above 128, dropped when empty), and a second one the sums
   of runs of up to 64 blocks (groups): a rank is the sum of the groups before the key's

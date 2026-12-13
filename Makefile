@@ -1,4 +1,4 @@
-# loungedb developer tasks.
+# fairdb developer tasks.
 #
 #   make pretty        format all Rust code (cargo fmt)
 #   make check-format  fail if anything is not formatted (used by the pre-commit hook and CI)

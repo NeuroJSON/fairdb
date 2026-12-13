@@ -2,9 +2,9 @@
 
 use std::ops::Bound;
 
-use lounge_db::{AllDocsQuery, ChangesStyle, Database, Doc, Error, OpenOptions, OpenRevs, UpdateOptions};
-use lounge_revtree::Rev;
-use lounge_storage::{Reader, Table};
+use fairdb_db::{AllDocsQuery, ChangesStyle, Database, Doc, Error, OpenOptions, OpenRevs, UpdateOptions};
+use fairdb_revtree::Rev;
+use fairdb_storage::{Reader, Table};
 
 fn doc(t: &str) -> Doc {
     Doc::from_json(serde_json::from_str::<serde_json::Value>(t).unwrap().into()).unwrap()
@@ -158,7 +158,7 @@ fn local_doc_listing() {
     );
     // a rev that is not a local one
     let mut d = doc(r#"{"_id": "_local/a"}"#);
-    d.revs = lounge_db::Revs {
+    d.revs = fairdb_db::Revs {
         start: 1,
         ids: vec![Rev::parse("1-x").unwrap().id],
     };
@@ -171,7 +171,7 @@ fn local_doc_listing() {
 
 #[test]
 fn errors_say_what_couchdb_says() {
-    let Err(storage) = lounge_storage::Store::open("/nonexistent/dir/x.redb") else {
+    let Err(storage) = fairdb_storage::Store::open("/nonexistent/dir/x.redb") else {
         panic!("opened a file in a missing directory")
     };
     let cases: Vec<(Error, &str, u16)> = vec![
@@ -188,7 +188,7 @@ fn errors_say_what_couchdb_says() {
         (Error::Corrupt("x".into()), "internal_server_error", 500),
         (storage.into(), "internal_server_error", 500),
         (
-            lounge_blobstore::Error::Corrupt("b".into()).into(),
+            fairdb_blobstore::Error::Corrupt("b".into()).into(),
             "internal_server_error",
             500,
         ),

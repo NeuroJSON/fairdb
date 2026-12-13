@@ -1,20 +1,20 @@
 //! Internal replication between copies of a shard: copies that took different writes
 //! (conflicting edits of one document included) end with the same revision trees.
 
-use lounge_db::{Database, Doc, OpenOptions, OpenRevs, UpdateOptions};
-use lounge_fabric::sync::{checkpoint, save_checkpoint, sync};
-use lounge_fabric::Shard;
-use lounge_jvalue::JValue;
+use fairdb_db::{Database, Doc, OpenOptions, OpenRevs, UpdateOptions};
+use fairdb_fabric::sync::{checkpoint, save_checkpoint, sync};
+use fairdb_fabric::Shard;
+use fairdb_jvalue::JValue;
 
 fn j(t: &str) -> JValue {
     serde_json::from_str::<serde_json::Value>(t).unwrap().into()
 }
 
-fn put(s: &Shard, t: &str) -> lounge_revtree::Rev {
+fn put(s: &Shard, t: &str) -> fairdb_revtree::Rev {
     s.update_docs_with(
         vec![Doc::from_json(j(t)).unwrap()],
         UpdateOptions::default(),
-        &lounge_db::NoValidation,
+        &fairdb_db::NoValidation,
     )
     .unwrap()
     .remove(0)
@@ -98,10 +98,10 @@ fn copies_converge() {
     let again = sync(&a, &b, ab.seq).unwrap();
     assert_eq!((again.seen, again.sent), (2, 0));
     // the checkpoint is no _local document users see
-    let db = lounge_fabric::Db::with_copies("s", vec![vec![a]]).unwrap();
+    let db = fairdb_fabric::Db::with_copies("s", vec![vec![a]]).unwrap();
     assert!(db.local_docs(&Default::default()).unwrap().rows.is_empty());
 }
 
-fn b_data(s: &Shard, a: &lounge_db::StoredAtt) -> Vec<u8> {
+fn b_data(s: &Shard, a: &fairdb_db::StoredAtt) -> Vec<u8> {
     s.attachment_data(a, None).unwrap()
 }

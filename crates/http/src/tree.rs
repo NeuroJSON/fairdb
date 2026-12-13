@@ -1,4 +1,4 @@
-//! Folders (LoungeDB): documents whose ids are paths, `study1/sub-01/T1w`, seen as a tree.
+//! Folders (FairDB): documents whose ids are paths, `study1/sub-01/T1w`, seen as a tree.
 //!
 //! Ids sort by their bytes, so a folder's documents are one range of ids. Under
 //! `/{db}/_tree/`:
@@ -19,8 +19,8 @@
 use axum::http::Method;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use lounge_db::{AllDocsQuery, Doc, UpdateOptions};
-use lounge_jvalue::{JValue, Object};
+use fairdb_db::{AllDocsQuery, Doc, UpdateOptions};
+use fairdb_jvalue::{JValue, Object};
 
 use crate::couch::{Couch, DbHandle};
 use crate::util::{json, obj, s, ApiError, ApiResult, Req};
@@ -296,7 +296,7 @@ fn list(h: &DbHandle, prefix: &str, delim: &str, req: &Req) -> ApiResult {
 }
 
 /// The ids (and winning revisions) under a folder, `BATCH` at a time from `after`.
-fn page(h: &DbHandle, prefix: &str, after: Option<&str>) -> Result<Vec<(String, lounge_revtree::Rev)>, ApiError> {
+fn page(h: &DbHandle, prefix: &str, after: Option<&str>) -> Result<Vec<(String, fairdb_revtree::Rev)>, ApiError> {
     let end = successor(prefix);
     let rows =
         h.db.all_docs(&AllDocsQuery {
@@ -311,7 +311,7 @@ fn page(h: &DbHandle, prefix: &str, after: Option<&str>) -> Result<Vec<(String, 
     Ok(rows.into_iter().filter_map(|r| Some((r.id, r.rev?))).collect())
 }
 
-fn error_row(id: &str, e: &lounge_db::Error) -> JValue {
+fn error_row(id: &str, e: &fairdb_db::Error) -> JValue {
     let e: ApiError = e.clone().into();
     obj(vec![("id", s(id)), ("error", s(&e.error)), ("reason", s(&e.reason))])
 }
@@ -334,7 +334,7 @@ fn delete_folder(couch: &Couch, h: &DbHandle, prefix: &str, req: &Req) -> ApiRes
             .iter()
             .map(|(id, rev)| Doc {
                 id: id.clone(),
-                revs: lounge_db::Revs {
+                revs: fairdb_db::Revs {
                     start: rev.pos,
                     ids: vec![rev.id.clone()],
                 },
@@ -419,7 +419,7 @@ fn move_folder(couch: &Couch, h: &DbHandle, prefix: &str, delim: &str, req: &Req
                 Ok(_) => {
                     gone.push(Doc {
                         id: id.clone(),
-                        revs: lounge_db::Revs {
+                        revs: fairdb_db::Revs {
                             start: rev.pos,
                             ids: vec![rev.id],
                         },

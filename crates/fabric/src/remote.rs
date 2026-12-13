@@ -12,12 +12,12 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use lounge_db::{
+use fairdb_db::{
     AllDocs, AllDocsQuery, AttCompression, Change, ChangesStyle, Database, DbInfo, Doc, Error, FullDocInfo,
     OpenOptions, OpenRevs, PurgeInfo, RevsDiff, StoredAtt, UpdateOptions, Validator,
 };
-use lounge_jvalue::{JValue, Object};
-use lounge_revtree::Rev;
+use fairdb_jvalue::{JValue, Object};
+use fairdb_revtree::Rev;
 
 use crate::wire::{
     self, as_bytes, as_u64, b, bytes, get, get_bool, get_bytes, get_list, get_str, get_u64, obj, opt, s, u, R,
@@ -164,7 +164,7 @@ impl Shard {
                     .into_iter()
                     .map(|r| {
                         r.and_then(|d| {
-                            lounge_bjdata::encode(&JValue::Object(d), &lounge_bjdata::WriteOptions::storage())
+                            fairdb_bjdata::encode(&JValue::Object(d), &fairdb_bjdata::WriteOptions::storage())
                                 .map_err(|e| Error::Corrupt(e.to_string()))
                         })
                     })
@@ -182,7 +182,7 @@ impl Shard {
         }
     }
 
-    pub fn open_doc_text(&self, id: &str, o: &OpenOptions) -> R<lounge_db::DocText> {
+    pub fn open_doc_text(&self, id: &str, o: &OpenOptions) -> R<fairdb_db::DocText> {
         match self {
             Shard::Local(d) => d.open_doc_text(id, o),
             Shard::Remote(_) => {
@@ -194,7 +194,7 @@ impl Shard {
                     .ok_or_else(|| Error::Corrupt("a document without its revision".into()))?;
                 let mut json = Vec::new();
                 JValue::Object(d).write_json(&mut json);
-                Ok(lounge_db::DocText { json, rev })
+                Ok(fairdb_db::DocText { json, rev })
             }
         }
     }
@@ -301,7 +301,7 @@ impl Shard {
         }
     }
 
-    pub fn get_path(&self, id: &str, rev: Option<&Rev>, path: &[lounge_bjdata::Step<'_>]) -> R<Option<JValue>> {
+    pub fn get_path(&self, id: &str, rev: Option<&Rev>, path: &[fairdb_bjdata::Step<'_>]) -> R<Option<JValue>> {
         match self {
             Shard::Local(d) => d.get_path(id, rev, path),
             Shard::Remote(r) => Ok(found(&r.call(
@@ -319,12 +319,12 @@ impl Shard {
         }
     }
 
-    pub fn fields_of(&self, id: &str) -> R<Option<lounge_db::RawFields<'static>>> {
+    pub fn fields_of(&self, id: &str) -> R<Option<fairdb_db::RawFields<'static>>> {
         match self {
             Shard::Local(d) => d.fields_of(id),
             Shard::Remote(_) => Ok(self
                 .raw_fields(id)?
-                .map(|b| lounge_db::RawFields::from_fields(std::borrow::Cow::Owned(b)))),
+                .map(|b| fairdb_db::RawFields::from_fields(std::borrow::Cow::Owned(b)))),
         }
     }
 
@@ -572,14 +572,14 @@ impl Shard {
 
     /// The live documents from `start` (or after `after`, exclusive), in id order (or
     /// reverse); for a remote shard in pages.
-    /// [`lounge_db::Database::scan_docs_raw_par`] here; on another node, its scan with `eval`
+    /// [`fairdb_db::Database::scan_docs_raw_par`] here; on another node, its scan with `eval`
     /// run in turn.
     pub fn scan_docs_raw_par<T: Send>(
         &self,
         start: Option<&str>,
         end: Option<(&str, bool)>,
         descending: bool,
-        eval: &(dyn Fn(&str, &Rev, &lounge_db::RawFields<'_>) -> T + Sync),
+        eval: &(dyn Fn(&str, &Rev, &fairdb_db::RawFields<'_>) -> T + Sync),
         sink: &mut dyn FnMut(String, Rev, T) -> bool,
     ) -> R<()> {
         match self {
@@ -596,7 +596,7 @@ impl Shard {
         start: Option<&str>,
         end: Option<(&str, bool)>,
         descending: bool,
-        f: &mut dyn FnMut(String, Rev, &lounge_db::RawFields<'_>) -> bool,
+        f: &mut dyn FnMut(String, Rev, &fairdb_db::RawFields<'_>) -> bool,
     ) -> R<()> {
         let r = match self {
             Shard::Local(d) => return d.scan_docs_raw(start, end, descending, f),
@@ -624,7 +624,7 @@ impl Shard {
                 if !f(
                     id,
                     rev,
-                    &lounge_db::RawFields::from_fields(std::borrow::Cow::Owned(raw)),
+                    &fairdb_db::RawFields::from_fields(std::borrow::Cow::Owned(raw)),
                 ) {
                     return Ok(());
                 }
@@ -901,7 +901,7 @@ impl Rpc for Loopback {
             Some(f) => f(&d, op, &args),
             None => serve(&d, op, &args, &|v| {
                 if matches!(v, JValue::Null) {
-                    Ok(Box::new(lounge_db::NoValidation))
+                    Ok(Box::new(fairdb_db::NoValidation))
                 } else {
                     Err(Error::Corrupt("the loopback knows no validators".into()))
                 }

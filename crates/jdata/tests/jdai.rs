@@ -5,8 +5,8 @@ use std::path::Path;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use lounge_jdata::{array::payloads, Layout};
-use lounge_jvalue::JValue;
+use fairdb_jdata::{array::payloads, Layout};
+use fairdb_jvalue::JValue;
 
 fn expected(i: u64, j: u64, k: u64) -> f64 {
     // round(sin(i*0.3)*cos(j*0.2)*100 + k), as Python's round (half to even)

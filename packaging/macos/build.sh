@@ -18,21 +18,21 @@ OUT=$(cd "$OUT" && pwd)
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
-T=$WORK/loungedb-$VERSION-macos-$ARCH
+T=$WORK/fairdb-$VERSION-macos-$ARCH
 mkdir -p "$T/bin" "$T/share"
-install -m 755 "$BIN" "$T/bin/loungedb"
+install -m 755 "$BIN" "$T/bin/fairdb"
 cp -R "$WWW" "$T/share/www"
-cp "$ROOT/packaging/loungedb.ini" "$ROOT/README.md" "$ROOT/LICENSE" "$ROOT/NOTICE" "$T/"
-tar -C "$WORK" -czf "$OUT/loungedb-$VERSION-macos-$ARCH.tar.gz" "loungedb-$VERSION-macos-$ARCH"
+cp "$ROOT/packaging/fairdb.ini" "$ROOT/README.md" "$ROOT/LICENSE" "$ROOT/NOTICE" "$T/"
+tar -C "$WORK" -czf "$OUT/fairdb-$VERSION-macos-$ARCH.tar.gz" "fairdb-$VERSION-macos-$ARCH"
 
 R=$WORK/root
-mkdir -p "$R/usr/local/bin" "$R/usr/local/share/loungedb" "$R/usr/local/etc/loungedb" \
-    "$R/usr/local/share/doc/loungedb" "$R/Library/LaunchDaemons"
-install -m 755 "$BIN" "$R/usr/local/bin/loungedb"
-cp -R "$WWW" "$R/usr/local/share/loungedb/www"
-install -m 644 "$ROOT/packaging/loungedb.ini" "$R/usr/local/etc/loungedb/loungedb.ini.default"
-install -m 644 "$ROOT/README.md" "$ROOT/LICENSE" "$ROOT/NOTICE" "$R/usr/local/share/doc/loungedb/"
-install -m 644 "$HERE/org.neurojson.loungedb.plist" "$R/Library/LaunchDaemons/"
-pkgbuild --root "$R" --scripts "$HERE/scripts" --identifier org.neurojson.loungedb \
-    --version "$VERSION" --install-location / "$OUT/loungedb-$VERSION-macos-$ARCH.pkg"
+mkdir -p "$R/usr/local/bin" "$R/usr/local/share/fairdb" "$R/usr/local/etc/fairdb" \
+    "$R/usr/local/share/doc/fairdb" "$R/Library/LaunchDaemons"
+install -m 755 "$BIN" "$R/usr/local/bin/fairdb"
+cp -R "$WWW" "$R/usr/local/share/fairdb/www"
+install -m 644 "$ROOT/packaging/fairdb.ini" "$R/usr/local/etc/fairdb/fairdb.ini.default"
+install -m 644 "$ROOT/README.md" "$ROOT/LICENSE" "$ROOT/NOTICE" "$R/usr/local/share/doc/fairdb/"
+install -m 644 "$HERE/org.neurojson.fairdb.plist" "$R/Library/LaunchDaemons/"
+pkgbuild --root "$R" --scripts "$HERE/scripts" --identifier org.neurojson.fairdb \
+    --version "$VERSION" --install-location / "$OUT/fairdb-$VERSION-macos-$ARCH.pkg"
 ls -l "$OUT"

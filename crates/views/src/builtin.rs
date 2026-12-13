@@ -1,4 +1,4 @@
-//! Built-in map functions (LoungeDB): view maps computed in Rust, no JavaScript.
+//! Built-in map functions (FairDB): view maps computed in Rust, no JavaScript.
 //!
 //! `"map": "_datalinks"`, and NeuroJSON's `view_links.js` itself (recognized by its source,
 //! so a design document written for CouchDB runs unchanged and fast here), emit what that
@@ -10,7 +10,7 @@
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
-use lounge_jvalue::{JValue, Object};
+use fairdb_jvalue::{JValue, Object};
 
 /// A built-in map.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

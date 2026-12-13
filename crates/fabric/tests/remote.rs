@@ -3,9 +3,9 @@
 
 use std::sync::Arc;
 
-use lounge_db::{Database, Doc, Error, OpenOptions, UpdateOptions};
-use lounge_fabric::{Db, Loopback, Remote, Shard};
-use lounge_jvalue::JValue;
+use fairdb_db::{Database, Doc, Error, OpenOptions, UpdateOptions};
+use fairdb_fabric::{Db, Loopback, Remote, Shard};
+use fairdb_jvalue::JValue;
 
 fn j(t: &str) -> JValue {
     serde_json::from_str::<serde_json::Value>(t).unwrap().into()
@@ -14,10 +14,10 @@ fn j(t: &str) -> JValue {
 /// Two shards, both remote.
 fn remote() -> Db {
     let rpc = Arc::new(Loopback::default());
-    let shards = lounge_fabric::ranges(2)
+    let shards = fairdb_fabric::ranges(2)
         .into_iter()
         .map(|r| {
-            let range = lounge_fabric::range_name(r);
+            let range = fairdb_fabric::range_name(r);
             rpc.hold("r", &range, Arc::new(Database::in_memory("r").unwrap()));
             Shard::Remote(Remote {
                 db: "r".into(),
@@ -65,7 +65,7 @@ fn attachments_payloads_and_local_documents() {
     assert!(d["_attachments"].get("t.txt").and_then(|t| t.get("data")).is_some());
     assert_eq!(d.get("_revisions").and_then(|r| r.get("start")), Some(&JValue::Int(1)));
     let mut v = db
-        .get_path("a", None, &[lounge_bjdata::Step::Key("arr")])
+        .get_path("a", None, &[fairdb_bjdata::Step::Key("arr")])
         .unwrap()
         .unwrap();
     db.render_value("a", &mut v, false).unwrap();
@@ -74,7 +74,7 @@ fn attachments_payloads_and_local_documents() {
     let mut cur = db.get_doc("a", None).unwrap();
     cur.revs.ids.truncate(1);
     for a in &mut cur.atts {
-        a.data = lounge_db::AttData::Stub;
+        a.data = fairdb_db::AttData::Stub;
     }
     cur.body.insert("x".into(), JValue::Int(1));
     let r2 = db
@@ -100,7 +100,7 @@ fn errors_and_validators_cross() {
     assert!(matches!(db.get_doc("nope", None), Err(Error::NotFound("missing"))));
     // a validator that cannot be sent is refused, not skipped
     struct Local;
-    impl lounge_db::Validator for Local {
+    impl fairdb_db::Validator for Local {
         fn validate(&self, _: &Doc, _: Option<&Doc>) -> Result<(), Error> {
             Ok(())
         }
@@ -127,7 +127,7 @@ fn errors_and_validators_cross() {
 
 #[test]
 fn errors_of_other_kinds_keep_their_name_and_status() {
-    use lounge_fabric::wire;
+    use fairdb_fabric::wire;
     let e = Error::from_parts_status(500, "os_process_error", "timed out");
     let back = wire::error_of(&wire::decode(&wire::encode(&wire::error(&e)).unwrap()).unwrap());
     assert_eq!(
@@ -192,7 +192,7 @@ fn remote_and_local_shards_answer_alike() {
         a
     };
     let o = OpenOptions::default();
-    let list: Vec<(String, Option<lounge_revtree::Rev>)> = ["d01", "d05", "nope", "d11", "conf", "att"]
+    let list: Vec<(String, Option<fairdb_revtree::Rev>)> = ["d01", "d05", "nope", "d11", "conf", "att"]
         .iter()
         .map(|s| (s.to_string(), None))
         .collect();
@@ -216,7 +216,7 @@ fn remote_and_local_shards_answer_alike() {
             .into_iter()
             .map(|r| {
                 r.ok()
-                    .map(|b| serde_json::Value::from(&lounge_bjdata::decode(&b).unwrap()).to_string())
+                    .map(|b| serde_json::Value::from(&fairdb_bjdata::decode(&b).unwrap()).to_string())
             })
             .collect();
         format!("{t:?}")
@@ -224,11 +224,11 @@ fn remote_and_local_shards_answer_alike() {
     both(&|db| {
         format!(
             "{:?}",
-            db.open_revs("conf", &lounge_db::OpenRevs::All, false, &o).unwrap()
+            db.open_revs("conf", &fairdb_db::OpenRevs::All, false, &o).unwrap()
         )
     });
     both(&|db| {
-        let t = db.open_revs_text("conf", &lounge_db::OpenRevs::All, false, &o).unwrap();
+        let t = db.open_revs_text("conf", &fairdb_db::OpenRevs::All, false, &o).unwrap();
         format!(
             "{:?}",
             t.into_iter()
@@ -238,8 +238,8 @@ fn remote_and_local_shards_answer_alike() {
     });
     both(&|db| {
         let l = vec![
-            ("conf".to_string(), lounge_db::OpenRevs::All),
-            ("d02".to_string(), lounge_db::OpenRevs::All),
+            ("conf".to_string(), fairdb_db::OpenRevs::All),
+            ("d02".to_string(), fairdb_db::OpenRevs::All),
         ];
         let t = db.open_revs_texts(&l, true, &o).unwrap();
         format!(
@@ -266,12 +266,12 @@ fn remote_and_local_shards_answer_alike() {
             db.get_path(
                 "d03",
                 None,
-                &[lounge_bjdata::Step::Key("meta"), lounge_bjdata::Step::Key("name")]
+                &[fairdb_bjdata::Step::Key("meta"), fairdb_bjdata::Step::Key("name")]
             )
             .unwrap()
         )
     });
-    both(&|db| format!("{:?}", db.get_path("nope", None, &[lounge_bjdata::Step::Key("n")])));
+    both(&|db| format!("{:?}", db.get_path("nope", None, &[fairdb_bjdata::Step::Key("n")])));
     both(&|db| format!("{:?}", db.raw_fields("d04").unwrap()));
     both(&|db| format!("{:?}", db.fields_of("d04").unwrap().is_some()));
     // numbers compared as JSON (a remote answer's integers may come back of another kind)
@@ -311,9 +311,9 @@ fn remote_and_local_shards_answer_alike() {
     both(&|db| {
         let mut ids = Vec::new();
         db.changes(
-            &lounge_changes::SeqVec(vec![0, 0]),
+            &fairdb_changes::SeqVec(vec![0, 0]),
             false,
-            lounge_db::ChangesStyle::AllDocs,
+            fairdb_db::ChangesStyle::AllDocs,
             &mut |_, c| {
                 ids.push((c.id, c.revs.len(), c.deleted));
                 true
@@ -323,14 +323,14 @@ fn remote_and_local_shards_answer_alike() {
         ids.sort();
         format!("{ids:?}")
     });
-    both(&|db| format!("{:?}", db.pending_changes(&lounge_changes::SeqVec(vec![0, 0])).unwrap()));
+    both(&|db| format!("{:?}", db.pending_changes(&fairdb_changes::SeqVec(vec![0, 0])).unwrap()));
     both(&|db| format!("{:?}", db.security().unwrap()));
     both(&|db| {
         db.set_revs_limit(77).unwrap();
         format!("{:?}", db.revs_limit().unwrap())
     });
     both(&|db| {
-        db.set_att_compression(lounge_db::AttCompression {
+        db.set_att_compression(fairdb_db::AttCompression {
             level: 6,
             types: vec!["text/*".into()],
         });

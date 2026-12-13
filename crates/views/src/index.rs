@@ -15,11 +15,11 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Bound;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use lounge_collate::{write_sort_key, Collation, COLLATOR_VERSION};
-use lounge_db::{ChangesStyle, Database, OpenOptions};
-use lounge_js::Js;
-use lounge_jvalue::{JValue, Object};
-use lounge_storage::{Reader, Table, Write};
+use fairdb_collate::{write_sort_key, Collation, COLLATOR_VERSION};
+use fairdb_db::{ChangesStyle, Database, OpenOptions};
+use fairdb_js::Js;
+use fairdb_jvalue::{JValue, Object};
+use fairdb_storage::{Reader, Table, Write};
 use md5::{Digest, Md5};
 
 use crate::reduce::{self, Reduce};
@@ -53,7 +53,7 @@ pub enum Map {
     Js(String),
     /// Mango's json indexes: the key is the list of these fields' values, for documents that
     /// have them all (and match the partial filter, when there is one).
-    Fields(Vec<Vec<String>>, Option<lounge_mango::Selector>),
+    Fields(Vec<Vec<String>>, Option<fairdb_mango::Selector>),
     /// A map computed in Rust ([`crate::builtin`]): `_datalinks`, or the source it stands for.
     Builtin(crate::builtin::Builtin),
 }
@@ -81,7 +81,7 @@ pub struct ViewIndex {
 }
 
 fn hex(b: &[u8]) -> String {
-    lounge_revtree::rev::hex(b)
+    fairdb_revtree::rev::hex(b)
 }
 
 /// A Mango field name (`a.b`, with `\.` for a dot in a name) as path steps.
@@ -146,7 +146,7 @@ impl ViewIndex {
                         }
                     };
                     let partial = match m.get("partial_filter_selector") {
-                        Some(sel) => Some(lounge_mango::Selector::parse(sel).map_err(|e| Error::BadRequest(e.0))?),
+                        Some(sel) => Some(fairdb_mango::Selector::parse(sel).map_err(|e| Error::BadRequest(e.0))?),
                         None => None,
                     };
                     Map::Fields(fields, partial)
@@ -249,11 +249,11 @@ impl Meta {
             "counts".into(),
             JValue::Array(self.counts.iter().map(|&c| JValue::UInt(c)).collect()),
         );
-        lounge_bjdata::encode(&JValue::Object(o), &lounge_bjdata::WriteOptions::storage()).expect("plain values encode")
+        fairdb_bjdata::encode(&JValue::Object(o), &fairdb_bjdata::WriteOptions::storage()).expect("plain values encode")
     }
 
     fn decode(b: &[u8]) -> Meta {
-        let Ok(v) = lounge_bjdata::decode(b) else {
+        let Ok(v) = fairdb_bjdata::decode(b) else {
             return Meta::default();
         };
         let n = |k: &str| match v.get(k) {
@@ -372,7 +372,7 @@ type Emitted = Vec<Vec<(JValue, JValue)>>;
 type Prepared = Vec<(usize, Vec<u8>, Vec<u8>)>;
 
 /// Documents this large (roughly, as JSON) reach the map functions member by member, parsed
-/// when read ([`lounge_js::Js::map_lazy`]); smaller ones whole, which is quicker for them.
+/// when read ([`fairdb_js::Js::map_lazy`]); smaller ones whole, which is quicker for them.
 pub const LAZY_MIN: usize = 64 << 10;
 
 /// Whether large documents go to the map functions member by member: while they read
@@ -489,10 +489,10 @@ impl Drop for Workers {
     }
 }
 
-/// Threads mapping documents in view updates, all together: `LOUNGEDB_VIEW_THREADS`, else the
+/// Threads mapping documents in view updates, all together: `FAIRDB_VIEW_THREADS`, else the
 /// cores (at most 8).
 fn view_threads() -> usize {
-    std::env::var("LOUNGEDB_VIEW_THREADS")
+    std::env::var("FAIRDB_VIEW_THREADS")
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok())
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()).min(8))
@@ -619,7 +619,7 @@ impl ViewIndex {
                 key.extend_from_slice(&n.to_be_bytes());
                 n += 1;
                 let row = JValue::Array(vec![k.clone(), JValue::Str(id.into()), v.clone()]);
-                let bytes = lounge_bjdata::encode(&row, &lounge_bjdata::WriteOptions::storage())
+                let bytes = fairdb_bjdata::encode(&row, &fairdb_bjdata::WriteOptions::storage())
                     .map_err(|e| Error::BadRequest(e.to_string()))?;
                 rows.push((vi, key, bytes));
             }
@@ -654,13 +654,13 @@ impl ViewIndex {
 
     /// What a document emits in each field view, read lazily from its stored fields.
     fn emit_fields(&self, id: &str, raw: &[u8]) -> Emitted {
-        let ro = lounge_bjdata::ReadOptions::default();
+        let ro = fairdb_bjdata::ReadOptions::default();
         let mut lookup = |path: &[String]| -> Option<JValue> {
             match path {
                 [p] if p == "_id" => Some(JValue::Str(id.into())),
                 _ => {
-                    let steps: Vec<lounge_bjdata::Step> = path.iter().map(|p| lounge_bjdata::Step::Key(p)).collect();
-                    lounge_bjdata::get_path(raw, &steps, &ro).ok().flatten()
+                    let steps: Vec<fairdb_bjdata::Step> = path.iter().map(|p| fairdb_bjdata::Step::Key(p)).collect();
+                    fairdb_bjdata::get_path(raw, &steps, &ro).ok().flatten()
                 }
             }
         };
@@ -681,22 +681,22 @@ impl ViewIndex {
     /// What a document emits in each view. A map function that throws leaves the document out
     /// of its view; one that runs out of time or memory fails the update.
     /// What a large document emits, given member by member from its stored bytes
-    /// ([`lounge_db::Database::doc_members`]): a field is written as JSON only if a map
+    /// ([`fairdb_db::Database::doc_members`]): a field is written as JSON only if a map
     /// function reads it. The views are all JavaScript ones.
     fn emit_members(
         &self,
-        js: &(Js, Vec<Option<lounge_js::FnId>>),
+        js: &(Js, Vec<Option<fairdb_js::FnId>>),
         id: &str,
-        m: lounge_db::DocMembers,
+        m: fairdb_db::DocMembers,
         adapt: &mut Adapt,
     ) -> Result<Emitted, Error> {
         let (js, ids) = js;
         let mut out = vec![Vec::new(); self.views.len()];
         let js_views: Vec<usize> = (0..self.views.len()).collect();
-        let fns: Vec<lounge_js::FnId> = ids.iter().map(|f| f.expect("JavaScript views")).collect();
+        let fns: Vec<fairdb_js::FnId> = ids.iter().map(|f| f.expect("JavaScript views")).collect();
         js.ensure_memory(m.fields.len().saturating_mul(24));
-        let text = |v: String| -> lounge_js::Member { Box::new(move || v.clone()) };
-        let mut members: Vec<(String, lounge_js::Member)> =
+        let text = |v: String| -> fairdb_js::Member { Box::new(move || v.clone()) };
+        let mut members: Vec<(String, fairdb_js::Member)> =
             Vec::with_capacity(m.head.len() + m.members.len() + m.tail.len());
         for (k, v) in m.head {
             members.push((k, text(v)));
@@ -705,7 +705,7 @@ impl ViewIndex {
             let fields = m.fields.clone();
             members.push((
                 k,
-                Box::new(move || lounge_db::DocMembers::field_json(&fields[r.clone()])),
+                Box::new(move || fairdb_db::DocMembers::field_json(&fields[r.clone()])),
             ));
         }
         for (k, v) in m.tail {
@@ -734,7 +734,7 @@ impl ViewIndex {
     /// the next is given to them member by member or whole.
     fn emit_with(
         &self,
-        js: Option<&(Js, Vec<Option<lounge_js::FnId>>)>,
+        js: Option<&(Js, Vec<Option<fairdb_js::FnId>>)>,
         id: &str,
         doc: Object,
         adapt: &mut Adapt,
@@ -760,7 +760,7 @@ impl ViewIndex {
             }
         }
         if let (Some((js, ids)), false) = (js, js_views.is_empty()) {
-            let fns: Vec<lounge_js::FnId> = js_views.iter().map(|&i| ids[i].expect("compiled")).collect();
+            let fns: Vec<fairdb_js::FnId> = js_views.iter().map(|&i| ids[i].expect("compiled")).collect();
             let JValue::Object(doc) = doc_v else { unreachable!() };
             let r = if adapt.lazy() && larger_than(&doc, LAZY_MIN) {
                 // a large document: each top-level member turned into JSON, and parsed, only
@@ -768,10 +768,10 @@ impl ViewIndex {
                 let size = approx_size(&doc);
                 js.ensure_memory(size.saturating_mul(24));
                 let n = doc.len();
-                let members: Vec<(String, lounge_js::Member)> = doc
+                let members: Vec<(String, fairdb_js::Member)> = doc
                     .into_iter()
                     .map(|(k, v)| {
-                        let m: lounge_js::Member = Box::new(move || v.to_json_string());
+                        let m: fairdb_js::Member = Box::new(move || v.to_json_string());
                         (k.to_string(), m)
                     })
                     .collect();
@@ -875,7 +875,7 @@ impl ViewIndex {
         // views that read documents (not only some fields from the stored bytes)
         let has_js = self.views.iter().any(|v| matches!(v.map, Map::Js(_) | Map::Builtin(_)));
         // a context with the design document's functions (one per worker)
-        let make_js = || -> Result<(Js, Vec<Option<lounge_js::FnId>>), Error> {
+        let make_js = || -> Result<(Js, Vec<Option<fairdb_js::FnId>>), Error> {
             let js = self.js()?;
             let mut ids = Vec::new();
             for v in &self.views {
@@ -935,11 +935,11 @@ impl ViewIndex {
                         let r = match (&js, members) {
                             (Err(e), _) => Err(e.clone()),
                             (Ok(js), Ok(Some(m))) => self.emit_members(js, &id, m, &mut adapt).map(Some),
-                            (_, Err(lounge_db::Error::NotFound(_))) => Ok(None),
+                            (_, Err(fairdb_db::Error::NotFound(_))) => Ok(None),
                             (_, Err(e)) => Err(e.into()),
                             (Ok(js), Ok(None)) => match db.open_doc(&id, &o) {
                                 Ok(doc) => self.emit_with(Some(js), &id, doc, &mut adapt).map(Some),
-                                Err(lounge_db::Error::NotFound(_)) => Ok(None),
+                                Err(fairdb_db::Error::NotFound(_)) => Ok(None),
                                 Err(e) => Err(e.into()),
                             },
                         };
@@ -1028,8 +1028,8 @@ fn every(_: &[u8]) -> bool {
 }
 
 /// The count blocks of the view rows (per view: signature and view number, 18 bytes).
-fn blocks() -> lounge_storage::CountBlocks<'static> {
-    lounge_storage::CountBlocks {
+fn blocks() -> fairdb_storage::CountBlocks<'static> {
+    fairdb_storage::CountBlocks {
         blocks: BLOCKS,
         items: ROWS,
         prefix_len: 18,
@@ -1055,7 +1055,7 @@ pub(crate) fn rank(r: &(impl Reader + ?Sized), key: &[u8], inclusive: bool) -> R
 
 /// Which index signatures a database's design documents use (for `_view_cleanup`).
 pub fn live_signatures(db: &Database) -> Result<HashSet<[u8; 16]>, Error> {
-    let q = lounge_db::AllDocsQuery {
+    let q = fairdb_db::AllDocsQuery {
         start: Some("_design/".into()),
         end: Some("_design0".into()),
         inclusive_end: false,
@@ -1102,7 +1102,7 @@ pub fn cleanup_with(db: &Database, live: &HashSet<[u8; 16]>) -> Result<usize, Er
 }
 
 pub(crate) fn decode_row(b: &[u8]) -> Result<(JValue, String, JValue), Error> {
-    match lounge_bjdata::decode(b) {
+    match fairdb_bjdata::decode(b) {
         Ok(JValue::Array(mut a)) if a.len() == 3 => {
             let value = a.pop().expect("3");
             let id = match a.pop().expect("3") {
@@ -1116,11 +1116,11 @@ pub(crate) fn decode_row(b: &[u8]) -> Result<(JValue, String, JValue), Error> {
 }
 
 /// `_info` for an index over shards: sizes and sequences summed, compacting if any is.
-pub fn info_shards(ix: &ViewIndex, shards: &[lounge_fabric::Range]) -> Result<JValue, Error> {
-    let one = |r: &lounge_fabric::Range| {
+pub fn info_shards(ix: &ViewIndex, shards: &[fairdb_fabric::Range]) -> Result<JValue, Error> {
+    let one = |r: &fairdb_fabric::Range| {
         crate::shards::on_copies(r, |d| match d {
-            lounge_fabric::Shard::Local(d) => info(ix, d),
-            lounge_fabric::Shard::Remote(r) => crate::remote::remote_info(r, ix),
+            fairdb_fabric::Shard::Local(d) => info(ix, d),
+            fairdb_fabric::Shard::Remote(r) => crate::remote::remote_info(r, ix),
         })
     };
     let mut out = one(&shards[0])?;
@@ -1206,7 +1206,7 @@ fn overflow(input: &[&serde_json::Value], out: &serde_json::Value) -> Option<JVa
 
 pub(crate) fn reduce_with(
     r: &Reduce,
-    js: &mut Option<(Js, lounge_js::FnId)>,
+    js: &mut Option<(Js, fairdb_js::FnId)>,
     ix: &ViewIndex,
     keys: &[JValue],
     values: &[JValue],

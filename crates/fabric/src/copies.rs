@@ -14,12 +14,12 @@
 //!
 //! With one copy every call goes to it as it is.
 
-use lounge_db::{
+use fairdb_db::{
     AllDocs, AllDocsQuery, AttCompression, Change, ChangesStyle, DbInfo, Doc, Error, FullDocInfo, OpenOptions,
     OpenRevs, PurgeInfo, RevsDiff, StoredAtt, UpdateOptions, Validator,
 };
-use lounge_jvalue::{JValue, Object};
-use lounge_revtree::Rev;
+use fairdb_jvalue::{JValue, Object};
+use fairdb_revtree::Rev;
 
 use crate::remote::Shard;
 use crate::wire::R;
@@ -154,7 +154,7 @@ impl Range {
         self.read(|c| c.open_docs_text(list, o))
     }
 
-    pub fn open_doc_text(&self, id: &str, o: &OpenOptions) -> R<lounge_db::DocText> {
+    pub fn open_doc_text(&self, id: &str, o: &OpenOptions) -> R<fairdb_db::DocText> {
         self.read(|c| c.open_doc_text(id, o))
     }
 
@@ -201,7 +201,7 @@ impl Range {
         self.read(|c| c.doc_info(id))
     }
 
-    pub fn get_path(&self, id: &str, rev: Option<&Rev>, path: &[lounge_bjdata::Step<'_>]) -> R<Option<JValue>> {
+    pub fn get_path(&self, id: &str, rev: Option<&Rev>, path: &[fairdb_bjdata::Step<'_>]) -> R<Option<JValue>> {
         self.read(|c| c.get_path(id, rev, path))
     }
 
@@ -209,7 +209,7 @@ impl Range {
         self.read(|c| c.raw_fields(id))
     }
 
-    pub fn fields_of(&self, id: &str) -> R<Option<lounge_db::RawFields<'static>>> {
+    pub fn fields_of(&self, id: &str) -> R<Option<fairdb_db::RawFields<'static>>> {
         self.read(|c| c.fields_of(id))
     }
 
@@ -293,7 +293,7 @@ impl Range {
         start: Option<&str>,
         end: Option<(&str, bool)>,
         descending: bool,
-        f: &mut dyn FnMut(String, Rev, &lounge_db::RawFields<'_>) -> bool,
+        f: &mut dyn FnMut(String, Rev, &fairdb_db::RawFields<'_>) -> bool,
     ) -> R<()> {
         // a copy that goes away halfway would give rows twice: the first that answers, whole
         self.read(|c| c.scan_docs_raw(start, end, descending, f))
@@ -304,7 +304,7 @@ impl Range {
         start: Option<&str>,
         end: Option<(&str, bool)>,
         descending: bool,
-        eval: &(dyn Fn(&str, &Rev, &lounge_db::RawFields<'_>) -> T + Sync),
+        eval: &(dyn Fn(&str, &Rev, &fairdb_db::RawFields<'_>) -> T + Sync),
         sink: &mut dyn FnMut(String, Rev, T) -> bool,
     ) -> R<()> {
         self.read(|c| c.scan_docs_raw_par(start, end, descending, eval, sink))

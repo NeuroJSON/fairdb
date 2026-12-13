@@ -3,11 +3,11 @@
 # for the service (run as the system's "daemon" user). The service is not started: see the
 # README ("Installation").
 set -e
-ETC=/usr/local/etc/loungedb
-[ -f "$ETC/loungedb.ini" ] || cp "$ETC/loungedb.ini.default" "$ETC/loungedb.ini"
-mkdir -p /usr/local/var/loungedb /usr/local/var/log
-chown daemon:daemon /usr/local/var/loungedb
-chmod 750 /usr/local/var/loungedb
-touch /usr/local/var/log/loungedb.log
-chown daemon:daemon /usr/local/var/log/loungedb.log
+ETC=/usr/local/etc/fairdb
+[ -f "$ETC/fairdb.ini" ] || cp "$ETC/fairdb.ini.default" "$ETC/fairdb.ini"
+mkdir -p /usr/local/var/fairdb /usr/local/var/log
+chown daemon:daemon /usr/local/var/fairdb
+chmod 750 /usr/local/var/fairdb
+touch /usr/local/var/log/fairdb.log
+chown daemon:daemon /usr/local/var/log/fairdb.log
 exit 0

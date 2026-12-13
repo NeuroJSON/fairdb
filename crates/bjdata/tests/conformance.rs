@@ -1,7 +1,7 @@
 //! BJData conformance against jdai (fixtures/bjdata, made by fixtures/bjdata/gen.sh).
 //!
 //! - Every `.bjd` that jdaiconv wrote decodes to what jdaiconv itself reads from it.
-//! - Every `src/*.json` encoded by loungedb (with each set of options) is read back by jdaiconv
+//! - Every `src/*.json` encoded by fairdb (with each set of options) is read back by jdaiconv
 //!   as the same JSON. This part runs only when jdaiconv is found (`$JDAICONV`, or the jdi build
 //!   next to this repository); it is skipped otherwise.
 //! - The storage encoding reads back exactly (same `JValue`), including `1.0` against `1`.
@@ -9,8 +9,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use lounge_bjdata::{decode, encode, ReadOptions, WriteOptions};
-use lounge_jvalue::JValue;
+use fairdb_bjdata::{decode, encode, ReadOptions, WriteOptions};
+use fairdb_jvalue::JValue;
 use serde_json::Value;
 
 fn fixtures() -> PathBuf {
@@ -87,7 +87,7 @@ fn skip_spans_each_fixture() {
     for b in bjd_files() {
         let bytes = std::fs::read(&b).unwrap();
         let mut at = 0;
-        let r = lounge_bjdata::skip(&bytes, &mut at, &ReadOptions::default()).unwrap();
+        let r = fairdb_bjdata::skip(&bytes, &mut at, &ReadOptions::default()).unwrap();
         assert_eq!(r, 0..bytes.len(), "{}", b.display());
     }
 }
@@ -142,7 +142,7 @@ fn jdai_reads_what_we_write() {
         eprintln!("jdaiconv not found: skipped (set JDAICONV)");
         return;
     };
-    let tmp = std::env::temp_dir().join(format!("lounge-bjdata-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("fairdb-bjdata-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).unwrap();
     for s in sources() {
         if s.file_stem().unwrap() == "typed" {

@@ -1,4 +1,4 @@
-//! Selective downloads (LoungeDB): the files of a dataset digest picked by path, pattern or
+//! Selective downloads (FairDB): the files of a dataset digest picked by path, pattern or
 //! metadata, as one zip, or as a list for a download manager.
 //!
 //! `POST /{db}/{doc}/_bundle` (also `GET` with query parameters, and under
@@ -23,7 +23,7 @@ use std::io::Read;
 use axum::body::Body;
 use axum::http::{header, HeaderValue, Method};
 use axum::response::Response;
-use lounge_jvalue::{JValue, Object};
+use fairdb_jvalue::{JValue, Object};
 
 use crate::couch::{Couch, DbHandle};
 use crate::raw::{FileEntry, FileIndex};
@@ -73,7 +73,7 @@ struct Opts {
     paths: Vec<String>,
     include: Vec<regex::Regex>,
     exclude: Vec<regex::Regex>,
-    selector: Option<lounge_mango::Selector>,
+    selector: Option<fairdb_mango::Selector>,
     encodings: bool,
     format: String,
     /// `large=true`: past the zip size limit.
@@ -183,9 +183,9 @@ fn stored(couch: &Couch, e: &FileEntry) -> Option<std::path::PathBuf> {
     e.hashes.iter().find_map(|(a, h)| crate::raw::locate(couch, a, h, None))
 }
 
-/// This server's address as the request reached it (`[loungedb] public_url` overrides).
+/// This server's address as the request reached it (`[fairdb] public_url` overrides).
 fn base_url(couch: &Couch, req: &Req) -> String {
-    if let Some(u) = crate::node::setting(couch, "loungedb", "public_url") {
+    if let Some(u) = crate::node::setting(couch, "fairdb", "public_url") {
         return u.trim_end_matches('/').to_string();
     }
     let proto = req.header("x-forwarded-proto").unwrap_or("http");
@@ -312,10 +312,10 @@ enum Part {
     File(std::path::PathBuf),
 }
 
-/// The most a zip may hold (`[loungedb] max_bundle_bytes`, default 4 GiB; 0: no limit), unless
+/// The most a zip may hold (`[fairdb] max_bundle_bytes`, default 4 GiB; 0: no limit), unless
 /// the request says `large=true`: a whole dataset is not zipped by accident.
 fn max_bundle(couch: &Couch) -> Option<u64> {
-    let n = crate::node::setting(couch, "loungedb", "max_bundle_bytes")
+    let n = crate::node::setting(couch, "fairdb", "max_bundle_bytes")
         .and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(4 << 30);
     (n > 0).then_some(n)
@@ -362,7 +362,7 @@ fn zip_response(couch: &Couch, src: &Source<'_>, files: &[(&String, &FileEntry)]
                 413,
                 "response_too_large",
                 format!(
-                    "that zip would hold {total} bytes, more than the {max} allowed ([loungedb] max_bundle_bytes): \
+                    "that zip would hold {total} bytes, more than the {max} allowed ([fairdb] max_bundle_bytes): \
                      pick fewer files, take format=manifest or format=aria2 (a list to download from), or ask with large=true"
                 ),
             ));
@@ -646,7 +646,7 @@ mod zip_tests {
 
     /// Python's zipfile reads it back (skipped where there is no python3).
     fn python_reads(bytes: &[u8], check: &str) -> Option<String> {
-        let dir = std::env::temp_dir().join(format!("lounge-zip-{}-{}", std::process::id(), bytes.len()));
+        let dir = std::env::temp_dir().join(format!("fairdb-zip-{}-{}", std::process::id(), bytes.len()));
         std::fs::write(&dir, bytes).unwrap();
         let out = std::process::Command::new("python3")
             .arg("-c")
@@ -667,7 +667,7 @@ mod zip_tests {
 
     #[test]
     fn a_zip_others_read() {
-        let file = std::env::temp_dir().join(format!("lounge-zip-src-{}", std::process::id()));
+        let file = std::env::temp_dir().join(format!("fairdb-zip-src-{}", std::process::id()));
         std::fs::write(&file, vec![7u8; 3 << 20]).unwrap();
         let bytes = zip(vec![
             ("sub-01/anat/x.nii.gz".into(), Part::File(file.clone())),

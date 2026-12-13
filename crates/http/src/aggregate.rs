@@ -1,4 +1,4 @@
-//! `POST /{db}/_aggregate` (LoungeDB): MongoDB's aggregation pipeline over a database's
+//! `POST /{db}/_aggregate` (FairDB): MongoDB's aggregation pipeline over a database's
 //! documents.
 //!
 //! ```json
@@ -37,8 +37,8 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use axum::http::Method;
-use lounge_jvalue::{JValue, Object};
-use lounge_mango::Selector;
+use fairdb_jvalue::{JValue, Object};
+use fairdb_mango::Selector;
 
 use crate::couch::{Couch, DbHandle};
 use crate::util::{obj, s, ApiError, ApiResult, Req};
@@ -51,7 +51,7 @@ pub(crate) fn bad(m: impl Into<String>) -> ApiError {
 pub(crate) const SCORE: &str = "\u{0}score";
 
 fn compare(a: &JValue, b: &JValue) -> Ordering {
-    lounge_collate::compare(a, b)
+    fairdb_collate::compare(a, b)
 }
 
 fn eq(a: &JValue, b: &JValue) -> bool {
@@ -151,7 +151,7 @@ fn remove_path(o: &mut Object, path: &[String]) {
 }
 
 pub(crate) fn field_path(p: &str) -> Vec<String> {
-    lounge_mango::split_field(p)
+    fairdb_mango::split_field(p)
 }
 
 /// What an expression sees: the document (`$$ROOT`), the value at hand (`$$CURRENT`, which
@@ -1124,11 +1124,11 @@ fn open_all(
 ) -> Result<Vec<JValue>, ApiError> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     const BATCH: usize = 16;
-    let ids: Vec<(String, Option<lounge_revtree::Rev>)> = rows
+    let ids: Vec<(String, Option<fairdb_revtree::Rev>)> = rows
         .iter()
         .filter_map(|r| r.get("_id").and_then(JValue::as_str).map(|i| (i.to_string(), None)))
         .collect();
-    let o = lounge_db::OpenOptions {
+    let o = fairdb_db::OpenOptions {
         max_inline: ctx.req.max_inline,
         ..Default::default()
     };
@@ -1147,7 +1147,7 @@ fn open_all(
                         for d in ctx.h.db.open_docs(b, o)? {
                             match d {
                                 Ok(doc) => docs.push(JValue::Object(doc)),
-                                Err(lounge_db::Error::NotFound(_)) => {}
+                                Err(fairdb_db::Error::NotFound(_)) => {}
                                 Err(e) => return Err(e.into()),
                             }
                         }
@@ -1437,7 +1437,7 @@ pub fn explain(couch: &Couch, h: &DbHandle, req: &Req) -> ApiResult {
 /// (`"aggregations": {"name": {"pipeline": [...], "vars": {...}}}`), with `vars` for its `$$`
 /// variables (the request's over the design document's).
 pub fn named_aggregate(couch: &Couch, h: &DbHandle, ddoc: &str, name: &str, req: &Req) -> ApiResult {
-    let d = h.db.open_doc(ddoc, &lounge_db::OpenOptions::default())?;
+    let d = h.db.open_doc(ddoc, &fairdb_db::OpenOptions::default())?;
     let def = d
         .get("aggregations")
         .and_then(|a| a.get(name))

@@ -1,21 +1,21 @@
 # Clustering (Phase 8): design
 
 Status: steps 1-4 (below) are built: databases of several shards, spread over several
-nodes, with copies of each shard kept the same by internal replication (`lounge-fabric`,
+nodes, with copies of each shard kept the same by internal replication (`fairdb-fabric`,
 `PUT /db?q=N&n=M`, `[cluster] q`, `n`, `nodes`), copies moved by editing the shard map, and
 ranges split by `/_reshard` jobs. This note picks up where plan.md's Phase 8 leaves
 off and ties each part to what exists in the code now. CouchDB's own modules are named
-where LoungeDB follows them (`mem3`, `fabric`, `rexi`).
+where FairDB follows them (`mem3`, `fabric`, `rexi`).
 
 ## Goals and limits
 
-- Several LoungeDB nodes serve one set of databases. Each database is split into `q`
+- Several FairDB nodes serve one set of databases. Each database is split into `q`
   shards, and each shard is kept on `n` nodes. A client can talk to any node and sees the
   same HTTP API as on one node, including `_changes`, views, `_find` and replication.
 - A node that is down, or a partition, does not stop reads and writes while a quorum of
   copies is reachable. Copies converge afterwards.
 - **Not a goal: joining a CouchDB cluster.** CouchDB nodes talk Erlang distribution to each
-  other. LoungeDB and CouchDB clusters still replicate with each other over HTTP, as they
+  other. FairDB and CouchDB clusters still replicate with each other over HTTP, as they
   already do (`compat/run-interop.sh`).
 - Single-node behaviour stays exactly as it is. A database with `q=1` on one node is the
   database of today.
@@ -25,10 +25,10 @@ where LoungeDB follows them (`mem3`, `fabric`, `rexi`).
 **Shards.** A database has `q` ranges of the 32-bit hash space: `[0, 2^32/q)` and so on, the
 last one ending at `ffffffff`, as `mem3_util:make_key_ranges/1` makes them. A document goes
 to the range holding `crc32(doc id)` (`mem3_hash:crc32/1`). `_local` documents hash the same
-way. A shard is an ordinary `lounge_db::Database` file:
+way. A shard is an ordinary `fairdb_db::Database` file:
 `<data>/shards/<lo>-<hi>/<db>.<suffix>.redb`. `<suffix>` is the creation time, as CouchDB's
 `shard_suffix`, so a database made again under the same name never meets old files. Each
-shard's indexes sit beside it (`.<file>_design/`, as `lounge_views::files` already does).
+shard's indexes sit beside it (`.<file>_design/`, as `fairdb_views::files` already does).
 
 **Shard map.** This is the `_dbs` database, replicated to every node. It holds one document
 per database, in CouchDB's form: `by_node` (node → ranges), `by_range` (range → nodes),
@@ -46,7 +46,7 @@ them, and `placement` (zones) comes last.
 ## How nodes talk
 
 **As built (step 2): one internal endpoint, `POST /_cluster/rpc/<op>`, one operation per
-shard method** (`lounge_fabric::remote`, `lounge_views::remote`), BJData both ways, signed
+shard method** (`fairdb_fabric::remote`, `fairdb_views::remote`), BJData both ways, signed
 with HMAC-SHA256 of `[cluster] secret`. The plan below was to reuse the public endpoints;
 the coordinator turned out to need operations they do not offer as they are (unfinalized
 reductions, raw scans, feeds with full revision trees, writes with their validator), so the
@@ -81,7 +81,7 @@ it. Per operation:
 |---|---|---|---|
 | doc GET | the `n` copies of its range | `r` (default quorum, `n/2+1`) agree, or all have answered | newest by revision tree; differing copies get a read repair (write the missing revisions with `new_edits=false`) |
 | doc PUT/DELETE, `_bulk_docs` | `n` copies per document's range | `w` have written | 201 at `w`, 202 when fewer answered before the timeout, as `fabric_doc_update` |
-| `_all_docs`, views | one copy per range | every range answered | k-way merge in key order (ids: raw bytes; views: `lounge_collate` sort keys, already memcmp-ordered); `skip`/`limit` applied after the merge |
+| `_all_docs`, views | one copy per range | every range answered | k-way merge in key order (ids: raw bytes; views: `fairdb_collate` sort keys, already memcmp-ordered); `skip`/`limit` applied after the merge |
 | reduce | one copy per range | every range answered | each range reduces its part; the coordinator rereduces (built-ins in Rust, JS via `rereduce`) |
 | `_changes` | one copy per range | streams | rows interleaved as they come; the sequence is a vector (below) |
 | `_find` | one copy per range | every range answered | merge by the sort, or unsorted; the bookmark holds a position per range |
@@ -91,7 +91,7 @@ it. Per operation:
 live node in `by_range` order. If a copy fails mid-stream, the coordinator restarts that
 range on another copy from the last key or sequence it passed on, as `fabric_streams` does.
 
-**Sequences.** `lounge_changes::format_seq` already writes a versioned opaque part
+**Sequences.** `fairdb_changes::format_seq` already writes a versioned opaque part
 (`"<n>-" + base64url([1, n])`). Version 2 carries `[(node, range, seq)]`, the same
 information as `fabric_view_changes:pack_seqs/1`. The numeric prefix is the sum of the
 `seq`s, so clients that read it as a number still see it grow. Reading a version-2 sequence
@@ -130,15 +130,15 @@ Copies of a range converge in two ways:
 1. **Done.** Shard routing on one node: `q` local shards per database, a coordinator doing
    the merges, version-2 sequences. Single-node tests and the Elixir suite must still pass
    with `q=4`; merges are where most bugs will be, and they are testable without a network.
-   - `lounge-fabric::Db`: routing by `crc32(id)`, batches split and answered in order,
+   - `fairdb-fabric::Db`: routing by `crc32(id)`, batches split and answered in order,
      `_all_docs`/`_local_docs` merged, `_changes` shard by shard with `SeqVec` resume points.
-   - `lounge-views::shards`: map rows merged in index order, reductions rereduced across
+   - `fairdb-views::shards`: map rows merged in index order, reductions rereduced across
      shards (`_first`/`_last` break ties by doc id, as `couch_query_servers` does).
    - The shard map is `_dbs` (CouchDB's document form); files are
      `shards/<lo>-<hi>/<db>.<suffix>.redb`; system databases keep one shard.
    - Differential property tests compare databases of 1, 3 and 4 shards (documents,
      `_all_docs`, feeds read in pages, every view query and reduce).
-   - With `q=4` (`LOUNGEDB_Q=4`, `Q=4 compat/run-*.sh`): every Rust test, the Elixir suite
+   - With `q=4` (`FAIRDB_Q=4`, `Q=4 compat/run-*.sh`): every Rust test, the Elixir suite
      (517 of 524, the same as one shard) and all of PouchDB's suites pass.
    - Left for later: a view's `update_seq` is the shards' sum, not a vector.
 2. **Done (one copy of each shard).** `_dbs` on every node and the internal transport:
@@ -213,5 +213,5 @@ Copies of a range converge in two ways:
 - **Quorum timeouts versus slow nodes:** answering 202 too often confuses clients. Use
   CouchDB's `[fabric] request_timeout` defaults and expose per-node latency in `_stats`.
 - **Merged views** must use the same collation everywhere. Every node gets the same
-  `lounge_collate` version, and indexes record their collator (they already do), so a mixed
+  `fairdb_collate` version, and indexes record their collator (they already do), so a mixed
   cluster refuses to merge views made with different ones.

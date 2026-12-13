@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""Replication between a real CouchDB and loungedb, run by CouchDB's own replicator.
+"""Replication between a real CouchDB and fairdb, run by CouchDB's own replicator.
 
-    compat/interop.py COUCH_URL LOUNGE_URL [LOUNGE_URL_AS_SEEN_BY_COUCH [COUCH_URL_AS_SEEN_BY_LOUNGE]]
+    compat/interop.py COUCH_URL FAIRDB_URL [FAIRDB_URL_AS_SEEN_BY_COUCH [COUCH_URL_AS_SEEN_BY_FAIRDB]]
 
 URLs carry credentials, e.g. http://adm:pass@127.0.0.1:15984. The third URL is how the CouchDB
-server reaches loungedb (from inside a container, say); it defaults to LOUNGE_URL.
+server reaches fairdb (from inside a container, say); it defaults to FAIRDB_URL.
 
 1. Fills a CouchDB database with plain, updated, deleted and conflicted documents, a design
    document, and ids that need escaping.
-2. CouchDB pushes it to loungedb (POST /_replicate on CouchDB, create_target).
+2. CouchDB pushes it to fairdb (POST /_replicate on CouchDB, create_target).
 3. Both sides must hold the same documents, revisions, conflicts and deletions.
-4. Documents are then edited, added, deleted and put in conflict on loungedb, and CouchDB pulls
+4. Documents are then edited, added, deleted and put in conflict on fairdb, and CouchDB pulls
    them back. The two sides must agree again.
 5. A second replication in each direction must find nothing to do.
-6. loungedb's own replicator then pulls the CouchDB database and pushes its own back to new
+6. fairdb's own replicator then pulls the CouchDB database and pushes its own back to new
    CouchDB databases; again both sides must agree, and a second run must find nothing to do.
 """
 
@@ -110,7 +110,7 @@ def compare(a, b, what):
     print(f"  MISMATCH: {what}")
     for k in sorted(set(a) | set(b)):
         if a.get(k) != b.get(k):
-            print(f"    {k}:\n      couch:  {a.get(k)}\n      lounge: {b.get(k)}")
+            print(f"    {k}:\n      couch:  {a.get(k)}\n      fairdb: {b.get(k)}")
     return False
 
 
@@ -132,15 +132,15 @@ def main():
     if len(sys.argv) < 3:
         print(__doc__)
         return 2
-    couch_url, lounge_url = sys.argv[1], sys.argv[2]
-    lounge_from_couch = sys.argv[3] if len(sys.argv) > 3 else lounge_url
-    couch_from_lounge = sys.argv[4] if len(sys.argv) > 4 else couch_url
-    couch, lounge = Server(couch_url), Server(lounge_url)
+    couch_url, fairdb_url = sys.argv[1], sys.argv[2]
+    fairdb_from_couch = sys.argv[3] if len(sys.argv) > 3 else fairdb_url
+    couch_from_fairdb = sys.argv[4] if len(sys.argv) > 4 else couch_url
+    couch, fairdb = Server(couch_url), Server(fairdb_url)
     # how the CouchDB server reaches itself, with the same credentials
     cp = urllib.parse.urlsplit(couch_url)
     local = f"http://{cp.username}:{cp.password}@127.0.0.1:5984" if cp.username else "http://127.0.0.1:5984"
-    print("couch: ", couch.get("/")["version"], " lounge:", lounge.get("/")["vendor"])
-    for s, db in ((couch, "interop_src"), (lounge, "interop_dst"), (lounge, "interop_lpull"), (couch, "interop_lpush")):
+    print("couch: ", couch.get("/")["version"], " fairdb:", fairdb.get("/")["vendor"])
+    for s, db in ((couch, "interop_src"), (fairdb, "interop_dst"), (fairdb, "interop_lpull"), (couch, "interop_lpush")):
         s.req("DELETE", f"/{db}", ok=(200, 404))
     couch.put("/interop_src", None)
 
@@ -187,54 +187,54 @@ def main():
         },
     )
 
-    # 2. CouchDB pushes to loungedb
-    written, failures, _ = replicate(couch, f"{local}/interop_src", f"{lounge_from_couch}/interop_dst", create_target=True)
+    # 2. CouchDB pushes to fairdb
+    written, failures, _ = replicate(couch, f"{local}/interop_src", f"{fairdb_from_couch}/interop_dst", create_target=True)
     pushed = written
-    print(f"push couch -> lounge: {written} written, {failures} failures")
+    print(f"push couch -> fairdb: {written} written, {failures} failures")
     ok = failures == 0
-    ok &= compare(snapshot(couch, "interop_src"), snapshot(lounge, "interop_dst"), "after push")
+    ok &= compare(snapshot(couch, "interop_src"), snapshot(fairdb, "interop_dst"), "after push")
 
-    # 4. edits on loungedb, then CouchDB pulls them
-    d = lounge.get("/interop_dst/plain1")
-    lounge.put(f"/interop_dst/plain1?rev={d['_rev']}", {"n": 100, "edited_on": "lounge"})
-    d = lounge.get("/interop_dst/plain2")
-    lounge.req("DELETE", f"/interop_dst/plain2?rev={d['_rev']}")
-    lounge.put("/interop_dst/new_on_lounge", {"made": "here", "_attachments": {"l.txt": {"content_type": "text/plain", "data": base64.b64encode(b"from lounge").decode()}}})
-    d = lounge.get("/interop_dst/withatts")
-    lounge.req("DELETE", f"/interop_dst/withatts/blob.bin?rev={d['_rev']}")
-    d = lounge.get("/interop_dst/jdata_big")
+    # 4. edits on fairdb, then CouchDB pulls them
+    d = fairdb.get("/interop_dst/plain1")
+    fairdb.put(f"/interop_dst/plain1?rev={d['_rev']}", {"n": 100, "edited_on": "fairdb"})
+    d = fairdb.get("/interop_dst/plain2")
+    fairdb.req("DELETE", f"/interop_dst/plain2?rev={d['_rev']}")
+    fairdb.put("/interop_dst/new_on_fairdb", {"made": "here", "_attachments": {"l.txt": {"content_type": "text/plain", "data": base64.b64encode(b"from fairdb").decode()}}})
+    d = fairdb.get("/interop_dst/withatts")
+    fairdb.req("DELETE", f"/interop_dst/withatts/blob.bin?rev={d['_rev']}")
+    d = fairdb.get("/interop_dst/jdata_big")
     d["vol"]["_ArrayZipData_"][5] = base64.b64encode(os.urandom(256 * 1024)).decode()
-    lounge.put(f"/interop_dst/jdata_big?rev={d['_rev']}", d)
-    d = lounge.get("/interop_dst/onlyone")
-    lounge.put(f"/interop_dst/onlyone?rev={d['_rev']}", {"edited": True, "_attachments": {"a.json": {"stub": True}, "b.bin": {"data": base64.b64encode(b"\x00\x01").decode()}}})
-    lounge.post("/interop_dst/_bulk_docs", {"new_edits": False, "docs": [{"_id": "plain3", "_rev": "2-" + "f" * 32, "fork": True}]})
-    written, failures, _ = replicate(couch, f"{lounge_from_couch}/interop_dst", f"{local}/interop_src")
+    fairdb.put(f"/interop_dst/jdata_big?rev={d['_rev']}", d)
+    d = fairdb.get("/interop_dst/onlyone")
+    fairdb.put(f"/interop_dst/onlyone?rev={d['_rev']}", {"edited": True, "_attachments": {"a.json": {"stub": True}, "b.bin": {"data": base64.b64encode(b"\x00\x01").decode()}}})
+    fairdb.post("/interop_dst/_bulk_docs", {"new_edits": False, "docs": [{"_id": "plain3", "_rev": "2-" + "f" * 32, "fork": True}]})
+    written, failures, _ = replicate(couch, f"{fairdb_from_couch}/interop_dst", f"{local}/interop_src")
     pulled = written
-    print(f"pull lounge -> couch: {written} written, {failures} failures")
+    print(f"pull fairdb -> couch: {written} written, {failures} failures")
     ok &= failures == 0
-    ok &= compare(snapshot(couch, "interop_src"), snapshot(lounge, "interop_dst"), "after pull")
+    ok &= compare(snapshot(couch, "interop_src"), snapshot(fairdb, "interop_dst"), "after pull")
 
     # 5. nothing left to do either way
     # (CouchDB 3 carries docs_written over from the checkpoint: compare with the first round)
-    w1, _, nc1 = replicate(couch, f"{local}/interop_src", f"{lounge_from_couch}/interop_dst")
-    w2, _, nc2 = replicate(couch, f"{lounge_from_couch}/interop_dst", f"{local}/interop_src")
+    w1, _, nc1 = replicate(couch, f"{local}/interop_src", f"{fairdb_from_couch}/interop_dst")
+    w2, _, nc2 = replicate(couch, f"{fairdb_from_couch}/interop_dst", f"{local}/interop_src")
     new1 = 0 if nc1 else w1 - pushed
     new2 = 0 if nc2 else w2 - pulled
     print(f"second round: {new1} and {new2} more written")
     ok &= new1 == 0 and new2 == 0
 
-    # 6. loungedb's replicator, both ways
-    written, failures, _ = replicate(lounge, f"{couch_from_lounge}/interop_src", "interop_lpull", create_target=True)
-    print(f"lounge pulls from couch: {written} written, {failures} failures")
+    # 6. fairdb's replicator, both ways
+    written, failures, _ = replicate(fairdb, f"{couch_from_fairdb}/interop_src", "interop_lpull", create_target=True)
+    print(f"fairdb pulls from couch: {written} written, {failures} failures")
     ok &= failures == 0
-    ok &= compare(snapshot(couch, "interop_src"), snapshot(lounge, "interop_lpull"), "after lounge pull")
-    written, failures, _ = replicate(lounge, "interop_dst", f"{couch_from_lounge}/interop_lpush", create_target=True)
-    print(f"lounge pushes to couch: {written} written, {failures} failures")
+    ok &= compare(snapshot(couch, "interop_src"), snapshot(fairdb, "interop_lpull"), "after fairdb pull")
+    written, failures, _ = replicate(fairdb, "interop_dst", f"{couch_from_fairdb}/interop_lpush", create_target=True)
+    print(f"fairdb pushes to couch: {written} written, {failures} failures")
     ok &= failures == 0
-    ok &= compare(snapshot(couch, "interop_lpush"), snapshot(lounge, "interop_dst"), "after lounge push")
-    w1, _, _ = replicate(lounge, f"{couch_from_lounge}/interop_src", "interop_lpull", create_target=True)
-    w2, _, _ = replicate(lounge, "interop_dst", f"{couch_from_lounge}/interop_lpush", create_target=True)
-    print(f"lounge second round: {w1} and {w2} written")
+    ok &= compare(snapshot(couch, "interop_lpush"), snapshot(fairdb, "interop_dst"), "after fairdb push")
+    w1, _, _ = replicate(fairdb, f"{couch_from_fairdb}/interop_src", "interop_lpull", create_target=True)
+    w2, _, _ = replicate(fairdb, "interop_dst", f"{couch_from_fairdb}/interop_lpush", create_target=True)
+    print(f"fairdb second round: {w1} and {w2} written")
     ok &= w1 == 0 and w2 == 0
     print("INTEROP OK" if ok else "INTEROP FAILED")
     return 0 if ok else 1

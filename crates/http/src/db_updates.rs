@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::sync::{Condvar, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
-use lounge_db::{Doc, Revs};
+use fairdb_db::{Doc, Revs};
 
 use crate::couch::Couch;
 

@@ -1,5 +1,5 @@
 [package]
-name = "lounge-fabric"
+name = "fairdb-fabric"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,12 +8,12 @@ authors.workspace = true
 description = "A database of several shards, as CouchDB's mem3 and fabric split and merge them"
 
 [dependencies]
-lounge-db.workspace = true
-lounge-blobstore.workspace = true
-lounge-jvalue.workspace = true
-lounge-revtree.workspace = true
-lounge-changes.workspace = true
-lounge-bjdata.workspace = true
+fairdb-db.workspace = true
+fairdb-blobstore.workspace = true
+fairdb-jvalue.workspace = true
+fairdb-revtree.workspace = true
+fairdb-changes.workspace = true
+fairdb-bjdata.workspace = true
 crc32fast = "1"
 
 [dev-dependencies]

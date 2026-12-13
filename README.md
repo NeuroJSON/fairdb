@@ -1,18 +1,18 @@
-![LoungeDB](https://neurojson.org/wiki/upload/neurojson_banner_long.png)
+![FairDB](https://neurojson.org/wiki/upload/neurojson_banner_long.png)
 
-# LoungeDB: a CouchDB-compatible document database in Rust, with BJData storage and N-D arrays read and written by region
+# FairDB: a CouchDB-compatible document database in Rust, with BJData storage and N-D arrays read and written by region
 
 - **Copyright:** (C) 2026 Qianqian Fang \<q.fang at neu.edu\>
 - **License:** Apache License 2.0; see LICENSE and NOTICE
 - **Version:** 0.1.0
-- **Github:** https://github.com/fangq/loungedb
+- **Github:** https://github.com/NeuroJSON/fairdb
 - **Related:** [NeuroJSON](https://neurojson.org), [BJData](https://neurojson.org/bjdata),
   [JData](https://neurojson.org/jdata), [jdai](https://github.com/NeuroJSON/jdai)
 - **Acknowledgement:** This project is part of the [NeuroJSON project](https://neurojson.org)
   supported by US National Institute of Health (NIH)
   grant [U24-NS124027](https://reporter.nih.gov/project-details/10308329)
 
-[![CI](https://github.com/fangq/loungedb/actions/workflows/ci.yml/badge.svg)](https://github.com/fangq/loungedb/actions/workflows/ci.yml)
+[![CI](https://github.com/NeuroJSON/fairdb/actions/workflows/ci.yml/badge.svg)](https://github.com/NeuroJSON/fairdb/actions/workflows/ci.yml)
 
 ## Table of Contents
 
@@ -48,14 +48,14 @@
 
 ## What's New
 
-### LoungeDB 0.1.0
+### FairDB 0.1.0
 
 - **First release** — one server, written in Rust, that answers CouchDB 3's HTTP API and
   replication protocol: documents and revisions, attachments, `_changes`, views (JavaScript
   map/reduce), Mango (`_find`, `_index`), users and `_security`, validation functions, show,
   list and update functions, the replicator and its scheduler, and clustering (shards, copies
   on several nodes, shard moves and splits). CouchDB's own Elixir test suite passes in full
-  (572 of 572), as do PouchDB's suites; CouchDB 3 and LoungeDB replicate with each other both
+  (572 of 572), as do PouchDB's suites; CouchDB 3 and FairDB replicate with each other both
   ways; Fauxton, CouchDB's web interface, runs on it unchanged.
 - **BJData storage** — documents are stored as [BJData](https://neurojson.org/bjdata), the
   binary JSON of the NeuroJSON project, and documents can be written and read as BJData
@@ -86,18 +86,21 @@
 
 ## Introduction
 
-LoungeDB is a document database that serves the HTTP API of
+FairDB is a document database that serves the HTTP API of
 [Apache CouchDB](https://couchdb.apache.org) 3, so that the tools made for CouchDB work with it
 unchanged: curl, PouchDB, nano, Fauxton, CouchDB's own replicator, and the NeuroJSON tools
 ([jsonlab](https://github.com/NeuroJSON/jsonlab), [jdai](https://github.com/NeuroJSON/jdai))
 that read and write CouchDB databases. It is written from scratch in Rust: one binary, no
 Erlang runtime, no other service to run.
 
-It was made for data like [NeuroJSON](https://neurojson.org)'s: JSON documents that carry
+The name stands for the [FAIR principles](https://www.go-fair.org/fair-principles/) of
+scientific data management: Findable, Accessible, Interoperable and Reusable.
+
+FairDB was made for data like [NeuroJSON](https://neurojson.org)'s: JSON documents that carry
 large N-D arrays (MRI volumes, meshes, time series) as JData annotations. CouchDB stores such
 an array as base64 text inside the document, or as an opaque attachment; either way, reading a
 slice means reading the whole thing, and changing a voxel means writing the whole thing again.
-LoungeDB understands the arrays. A volume sent as a chunked JData array, for instance
+FairDB understands the arrays. A volume sent as a chunked JData array, for instance
 
 ```json
 {"subject": "sub-01",
@@ -111,7 +114,7 @@ decodes the 8 tiles it meets; writing one changes those tiles and shares the oth
 previous revision. The document reads back exactly as it was written, as JSON or as BJData, so
 that clients that know nothing of tiles see an ordinary CouchDB document.
 
-What CouchDB does, LoungeDB does the same way, down to its error messages, its revision
+What CouchDB does, FairDB does the same way, down to its error messages, its revision
 trees and its collation, and this is checked against CouchDB's and
 PouchDB's own test suites, against a running CouchDB 3, and through Fauxton (see
 [Testing](#testing)).
@@ -167,7 +170,7 @@ PouchDB's own test suites, against a running CouchDB 3, and through Fauxton (see
   before. Over the OpenNeuro digests: a `_find`/`_aggregate` over one field of every digest
   9× faster, `_jpath` 5×, for 26% more disk than one piece per body.
 - **Fast view builds over large documents**: map functions run on several threads (up to
-  8, or `LOUNGEDB_VIEW_THREADS`, shared by all view updates at once, and fewer for small
+  8, or `FAIRDB_VIEW_THREADS`, shared by all view updates at once, and fewer for small
   updates). A large document's members are parsed only when a map
   reads them, as JSON written straight from the stored bytes. Over 2.67 GB of OpenNeuro
   digests a one-field view builds in 0.4-1.2 s, against 31 s before and 27 s in CouchDB
@@ -182,7 +185,7 @@ PouchDB's own test suites, against a running CouchDB 3, and through Fauxton (see
   inside the server instead of a separate Java service. Over the OpenNeuro digests an index
   builds in 1.1 s and answers in under 4 ms. Mango `text` and `nouveau` indexes and `$text`
   work too, and a view's rows can be searched by their keys and values
-  (`/{db}/_design/{ddoc}/_view/{view}/_search`, LoungeDB): the 1.2 million rows of a
+  (`/{db}/_design/{ddoc}/_view/{view}/_search`, FairDB): the 1.2 million rows of a
   `_datalinks` view index in 11 s, then answer in milliseconds
   ([Full-text search](#full-text-search)).
 - **Writing part of a document**: `PATCH /{db}/{doc}` with a JSON Patch (RFC 6902, plus an
@@ -240,7 +243,7 @@ PouchDB's own test suites, against a running CouchDB 3, and through Fauxton (see
 
 ## API beyond CouchDB
 
-Everything CouchDB serves, LoungeDB serves the same way; these are the additions. `{db}`,
+Everything CouchDB serves, FairDB serves the same way; these are the additions. `{db}`,
 `{doc}` and `{ddoc}` as in CouchDB's API (`{ddoc}` without `_design/`); `{path}` a JSON-Mmap
 path (`$.a.b[2]`) or a folder path (`sub-01/anat/`) as the row says.
 
@@ -268,7 +271,7 @@ path (`$.a.b[2]`) or a folder path (`sub-01/anat/`) as the row says.
 | `"map": "_datalinks"` in a view | the built-in `_DataLink_` index (same rows as NeuroJSON's `view_links.js`) | [`_DataLink_` URLs](#indexing-_datalink_-urls) |
 
 `_search`, `_nouveau`, Mango `text`/`nouveau` indexes and `$text` are CouchDB's API, served
-inside LoungeDB with no separate search service.
+inside FairDB with no separate search service.
 
 **Access and organization**
 
@@ -297,7 +300,7 @@ inside LoungeDB with no separate search service.
 | `POST /{db}/{doc}/_snapshot` | an immutable, checkable version of a dataset and its file list | [Snapshots](#snapshots) |
 | `GET /{db}/{doc}/_snapshots/{v}[/files.tsv\|/SHA256SUMS\|/_raw/...\|/_bundle\|/_verify]` | a snapshot, its files and its check | [Snapshots](#snapshots) |
 | `GET /_snapshots/_pinned` | the store objects that snapshots keep (server admins) | [Snapshots](#snapshots) |
-| `large=true` | a response past `[loungedb] max_inline_bytes` anyway | [Large responses](#large-responses) |
+| `large=true` | a response past `[fairdb] max_inline_bytes` anyway | [Large responses](#large-responses) |
 
 **Integration**
 
@@ -310,33 +313,33 @@ inside LoungeDB with no separate search service.
 
 ### Packages
 
-Each [release](https://github.com/fangq/loungedb/releases) has packages with Fauxton,
+Each [release](https://github.com/NeuroJSON/fairdb/releases) has packages with Fauxton,
 CouchDB's web interface, included:
 
 | system | file | installs |
 |---|---|---|
-| Debian, Ubuntu (x86_64, arm64) | `loungedb_VERSION_amd64.deb`, `..._arm64.deb` | `sudo apt install ./loungedb_*.deb` |
-| RHEL, Rocky, Alma, Fedora | `loungedb-VERSION-1.x86_64.rpm`, `...aarch64.rpm` | `sudo dnf install ./loungedb-*.rpm` |
-| any Linux (glibc 2.28 or later) | `loungedb-VERSION-linux-ARCH.tar.gz` | unpack; `bin/loungedb --data ./data` |
-| macOS 11 or later (Apple silicon and Intel) | `loungedb-VERSION-macos-universal.pkg`, `.tar.gz` | open the `.pkg` |
-| Windows 10 or later (x64) | `loungedb-VERSION-windows-x86_64-setup.exe`, `.zip` | run the installer |
+| Debian, Ubuntu (x86_64, arm64) | `fairdb_VERSION_amd64.deb`, `..._arm64.deb` | `sudo apt install ./fairdb_*.deb` |
+| RHEL, Rocky, Alma, Fedora | `fairdb-VERSION-1.x86_64.rpm`, `...aarch64.rpm` | `sudo dnf install ./fairdb-*.rpm` |
+| any Linux (glibc 2.28 or later) | `fairdb-VERSION-linux-ARCH.tar.gz` | unpack; `bin/fairdb --data ./data` |
+| macOS 11 or later (Apple silicon and Intel) | `fairdb-VERSION-macos-universal.pkg`, `.tar.gz` | open the `.pkg` |
+| Windows 10 or later (x64) | `fairdb-VERSION-windows-x86_64-setup.exe`, `.zip` | run the installer |
 
-- **Linux packages** install `/usr/bin/loungedb`, the settings `/etc/loungedb/loungedb.ini`
-  (kept on upgrades), the data directory `/var/lib/loungedb` (kept on removal), a
-  `loungedb` system account and a systemd service, which is not started until you say so:
-  `sudo systemctl enable --now loungedb`. Logs: `journalctl -u loungedb`.
-- **macOS**: the `.pkg` installs `/usr/local/bin/loungedb`, the settings
-  `/usr/local/etc/loungedb/loungedb.ini`, the data directory `/usr/local/var/loungedb` and a
+- **Linux packages** install `/usr/bin/fairdb`, the settings `/etc/fairdb/fairdb.ini`
+  (kept on upgrades), the data directory `/var/lib/fairdb` (kept on removal), a
+  `fairdb` system account and a systemd service, which is not started until you say so:
+  `sudo systemctl enable --now fairdb`. Logs: `journalctl -u fairdb`.
+- **macOS**: the `.pkg` installs `/usr/local/bin/fairdb`, the settings
+  `/usr/local/etc/fairdb/fairdb.ini`, the data directory `/usr/local/var/fairdb` and a
   launchd service (run as the system's `daemon` user), not started:
-  `sudo launchctl bootstrap system /Library/LaunchDaemons/org.neurojson.loungedb.plist`
-  (`bootout system/org.neurojson.loungedb` stops it). Logs: `/usr/local/var/log/loungedb.log`.
+  `sudo launchctl bootstrap system /Library/LaunchDaemons/org.neurojson.fairdb.plist`
+  (`bootout system/org.neurojson.fairdb` stops it). Logs: `/usr/local/var/log/fairdb.log`.
   The packages are not signed by Apple yet: open the `.pkg` with right-click, Open (or
   allow it under System Settings, Privacy & Security); for the `.tar.gz`, run
-  `xattr -dr com.apple.quarantine loungedb-*` first.
+  `xattr -dr com.apple.quarantine fairdb-*` first.
 - **Windows**: the installer needs no administrator rights (it can also install for all
   users). Start menu shortcuts start the server in a console window (close it to stop) and
-  open Fauxton; options add `loungedb` to the PATH and start the server at login. Data goes
-  to `%LOCALAPPDATA%\LoungeDB\data`, and is kept when LoungeDB is uninstalled. The installer
+  open Fauxton; options add `fairdb` to the PATH and start the server at login. Data goes
+  to `%LOCALAPPDATA%\FairDB\data`, and is kept when FairDB is uninstalled. The installer
   is not signed yet: Windows may ask you to confirm ("More info", "Run anyway").
 
 Each starts the server on `http://127.0.0.1:5984/`. Open `http://127.0.0.1:5984/_utils/` and
@@ -346,26 +349,26 @@ directory); to serve other machines, set `bind_address` in the settings file and
 
 ### From source
 
-LoungeDB needs Rust 1.90 or newer (from [rustup](https://rustup.rs) or your system).
+FairDB needs Rust 1.90 or newer (from [rustup](https://rustup.rs) or your system).
 
 ```shell
-git clone https://github.com/fangq/loungedb.git
-cd loungedb
+git clone https://github.com/NeuroJSON/fairdb.git
+cd fairdb
 cargo build --release
-./target/release/loungedb --data ./data --admin admin:secret
+./target/release/fairdb --data ./data --admin admin:secret
 ```
 
 It then serves `http://127.0.0.1:5984/`. The options:
 
 ```text
-loungedb [--config FILE.ini]... [--data DIR] [--bind ADDR] [--admin NAME:PASSWORD]... [--log] [--admin-party]
+fairdb [--config FILE.ini]... [--data DIR] [--bind ADDR] [--admin NAME:PASSWORD]... [--log] [--admin-party]
 ```
 
 | option | default | what |
 |---|---|---|
 | `--data DIR` | `./data` | where the databases are kept |
 | `--bind ADDR` | `127.0.0.1:5984` | address and port to listen on |
-| `--admin NAME:PASSWORD` | none | a server admin (repeat for more; also `LOUNGEDB_ADMINS=a:pw,b:pw`, or `[admins]` in an ini file). Without any, every request is an admin's (an "admin party", as in early CouchDB): the server allows that only on a loopback address such as the default |
+| `--admin NAME:PASSWORD` | none | a server admin (repeat for more; also `FAIRDB_ADMINS=a:pw,b:pw`, or `[admins]` in an ini file). Without any, every request is an admin's (an "admin party", as in early CouchDB): the server allows that only on a loopback address such as the default |
 | `--admin-party` | off | run without an admin on any address (everyone who can reach the server is an admin) |
 | `--config FILE.ini` | none | CouchDB-style ini files, read in order (see [Configuration](#configuration)) |
 | `--log` | off | log every request |
@@ -455,13 +458,13 @@ curl -N "$H/scans/_changes?feed=continuous&heartbeat=10000" -H 'Accept: applicat
 
 A continuous feed sends one BJData object per change, one after another, then
 `{last_seq, pending}`. Its heartbeat is `N`, BJData's no-op marker, which readers skip
-(lounge-bjdata's `decode_all` reads such a stream). A longpoll feed is one
+(fairdb-bjdata's `decode_all` reads such a stream). A longpoll feed is one
 object, as normal. `feed=eventsource` stays text.
 
 ## Access levels
 
 CouchDB's `_security` names a database's admins and members, and members both read and
-write. LoungeDB adds read-only access, so these common settings need no validation function:
+write. FairDB adds read-only access, so these common settings need no validation function:
 
 | level | who reads | who writes |
 |---|---|---|
@@ -524,7 +527,7 @@ curl -X PUT http://adm:pass@127.0.0.1:5984/openneuro/ds009999 \
 ## Indexing `_DataLink_` URLs
 
 NeuroJSON's link index (pyjdata's `qq/view_links.js`) walks each document for `_DataLink_`
-URLs. LoungeDB runs it in Rust when a view's map is `"_datalinks"` or that function's
+URLs. FairDB runs it in Rust when a view's map is `"_datalinks"` or that function's
 source, unchanged, so a design document written for CouchDB keeps working on both:
 
 ```sh
@@ -698,7 +701,7 @@ A client changes one member of a large document without sending the document bac
 Couchbase's sub-document operations do, with the web's standard formats:
 
 ```sh
-# JSON Patch (RFC 6902): add, remove, replace, move, copy, test; and incr (LoungeDB)
+# JSON Patch (RFC 6902): add, remove, replace, move, copy, test; and incr (FairDB)
 curl -X PATCH 'http://adm:pass@127.0.0.1:5984/openneuro/ds000001?rev=3-...' \
      -H 'Content-Type: application/json-patch+json' \
      -d '[{"op": "test", "path": "/status", "value": "draft"},
@@ -752,7 +755,7 @@ Each matching change is sent, in batches, as `POST` with
   seconds) is tried again after 1 s, then 2, 4, ... up to 10 minutes, and later changes wait.
   `since`: `"now"` (the default) starts with the changes after the hook is first seen, `0`
   from the database's first.
-- **Trust**: `headers` are sent as given. With `secret`, `X-LoungeDB-Signature:
+- **Trust**: `headers` are sent as given. With `secret`, `X-FairDB-Signature:
   sha256=<hex>` carries the body's HMAC with `[hooks] secret.<name>`, from the server's
   configuration rather than the design document (which readers see).
   `[hooks] allowed_hosts` (`host`, `*.domain`, `*`) limits where hooks may send.
@@ -869,7 +872,7 @@ curl -X POST http://adm:pass@127.0.0.1:5984/openneuro/_aggregate/_explain -H 'Co
 
 ## Document times
 
-LoungeDB records when each revision is written. A document's `_times` gives when it was
+FairDB records when each revision is written. A document's `_times` gives when it was
 created and when the revision read was written. It is never stored in the body, so clients
 that don't ask never see it:
 
@@ -896,18 +899,18 @@ combines with `since`, `limit`, `descending`, filters and `feed=continuous`.
 - `modified` is the time this revision was written.
 - A change's `time` is when it was written on this server. Times never go backwards, even if
   the system clock does, so they follow the update sequence.
-- Replication between LoungeDB databases keeps the original `created` and `modified` times.
+- Replication between FairDB databases keeps the original `created` and `modified` times.
   The replicator asks for `_times` only when the database info of both ends lists the
-  `times` feature (`"loungedb": {"features": ["times"]}`). Revisions that come from CouchDB,
+  `times` feature (`"fairdb": {"features": ["times"]}`). Revisions that come from CouchDB,
   or that CouchDB's replicator copies, are timed when they arrive.
 - A `_times` member sent with a new edit is ignored. One sent with a replicated revision
   (`new_edits=false`) is kept.
-- Revisions written by a LoungeDB version older than this have no times (`null`).
+- Revisions written by a FairDB version older than this have no times (`null`).
 
 ## Folders
 
-Document ids can be paths. CouchDB already allows `/` in ids, and because LoungeDB sorts ids
-by their bytes, a folder's documents form one contiguous range of ids. LoungeDB uses that range to
+Document ids can be paths. CouchDB already allows `/` in ids, and because FairDB sorts ids
+by their bytes, a folder's documents form one contiguous range of ids. FairDB uses that range to
 treat a database as a tree:
 
 ```sh
@@ -962,7 +965,7 @@ curl "$H/atlas/_tree/study1/?depth=2&limit=100&include_docs=true"
 ### Folders of attachments
 
 Attachment names can be paths too: `PUT /{db}/scan/func/run-1/bold.nii.gz` stores the
-attachment `func/run-1/bold.nii.gz`, as in CouchDB. LoungeDB treats them as a tree inside
+attachment `func/run-1/bold.nii.gz`, as in CouchDB. FairDB treats them as a tree inside
 the document:
 
 ```sh
@@ -1006,15 +1009,15 @@ A digest may also carry its full file list as an attachment, `manifest.tsv`, wit
 `<algo>:<hex> TAB <size> TAB <path>` line per file. That covers files that have no link, such
 as tables converted inline.
 
-LoungeDB indexes these per document and serves the files from a content-addressed store
+FairDB indexes these per document and serves the files from a content-addressed store
 outside the database. The store is read, never written, and nothing is copied into the
 database:
 
 ```ini
-[loungedb]
+[fairdb]
 cas = sha256:/data/store/objects, md5:/data/cas-md5/objects   ; <root>/<h0:2>/<h2:4>/<hex>
 [raw_fallback]
-openneuro = https://s3.amazonaws.com/openneuro.org/{doc}/{file}   ; or [loungedb] raw_fallback
+openneuro = https://s3.amazonaws.com/openneuro.org/{doc}/{file}   ; or [fairdb] raw_fallback
 ```
 
 ```sh
@@ -1022,7 +1025,7 @@ curl "$H/openneuro/ds000001/_raw/sub-01/anat/sub-01_T1w.nii.gz"              # t
 curl "$H/openneuro/ds000001/_raw/sub-01/anat/sub-01_T1w.nii.gz?enc=_zlib.bnii" # its JData encoding
 curl -r 0-351 "$H/openneuro/ds000001/_raw/sub-01/anat/sub-01_T1w.nii.gz"     # a byte range
 curl "$H/openneuro/ds000001/_raw/sub-01/?local=true"   # files under a folder: path, hashes, size, encodings, stored here?
-curl "$H/_cas/sha256:<hex>"                            # by hash (server admins, or [loungedb] cas_public = true)
+curl "$H/_cas/sha256:<hex>"                            # by hash (server admins, or [fairdb] cas_public = true)
 curl "$H/io/cas.cgi?db=openneuro&doc=ds000001&hash=...&file=..."   # the links as written
 ```
 
@@ -1052,7 +1055,7 @@ curl "$H/io/cas.cgi?db=openneuro&doc=ds000001&hash=...&file=..."   # the links a
   #    X-JData-Type: int16    X-JData-Size: 1,1,1,300    X-Region-Decoded: 1/20; read=1980258
   ```
 
-  - **How the file is read.** LoungeDB reads the file's structure, but only notes where
+  - **How the file is read.** FairDB reads the file's structure, but only notes where
     the large payloads are. Then it decodes no more than the region needs:
     - with `_ArrayChunks_`, the tiles the region meets;
     - with one zlib payload and `_ArrayZipOffsets_` (the block index pyjdata's
@@ -1106,7 +1109,7 @@ curl "$H/openneuro/ds000001/_snapshots/1.0.2/_bundle?include=**/*.tsv" -o tables
 - **`format: manifest`** (JSON) lists each file's path, size, hashes, URL and whether the
   store has it.
 - **`format: aria2`** is an input file for `aria2c -i`, with each file's URL, output path and
-  checksum. URLs use the request's host, or `[loungedb] public_url`.
+  checksum. URLs use the request's host, or `[fairdb] public_url`.
 - **Access and counts:** bundles follow the database's access, and are counted
   (`bundles` per database, `bundled` per file).
 
@@ -1137,7 +1140,7 @@ curl "$H/openneuro/ds000001/_snapshots/1.0.2/_verify?deep=true"
     (`_zlib.bnii=sha256:…`);
   - `SHA256SUMS`: the checksums of those two files.
 - **The identifier** is the SHA-256 of `SHA256SUMS`. It fixes the document's bytes and,
-  through `files.tsv`, every file's. Checking it needs nothing from LoungeDB:
+  through `files.tsv`, every file's. Checking it needs nothing from FairDB:
   `sha256sum -c SHA256SUMS && sha256sum SHA256SUMS`.
 - **The original's hash is required.** Every listed file must have one, from a link's
   `hash` or a `manifest.tsv` line. Otherwise the snapshot is refused, since a file without
@@ -1182,7 +1185,7 @@ curl "$H/openneuro/ds000001/_snapshots/1.0.2/_verify?deep=true"
 ### Large responses
 
 Datasets behind these documents can be many gigabytes. To keep a request from carrying all of
-it by accident, a document's response may hold at most `[loungedb] max_inline_bytes` (default
+it by accident, a document's response may hold at most `[fairdb] max_inline_bytes` (default
 64 MiB, `0` for no limit) of attachment data and N-D array data stored apart. The limit
 applies to:
 - `GET /{db}/{doc}` with `attachments=true` (JSON or multipart), and to documents holding
@@ -1195,18 +1198,18 @@ A document over the limit is answered with `413 response_too_large`. The reason 
 ways to read it in parts:
 
 ```json
-{"error":"response_too_large","reason":"v carries 6000 bytes of attachment and array data, more than the 4000 allowed ([loungedb] max_inline_bytes): read attachments one by one (/{db}/{doc}/{name}), arrays by region (_region, _jpath), files with _raw or _bundle; or ask with large=true"}
+{"error":"response_too_large","reason":"v carries 6000 bytes of attachment and array data, more than the 4000 allowed ([fairdb] max_inline_bytes): read attachments one by one (/{db}/{doc}/{name}), arrays by region (_region, _jpath), files with _raw or _bundle; or ask with large=true"}
 ```
 
 - **Asking for more.** `large=true` asks for the whole document anyway.
 - **Replicators** are not held to the limit, since they need the data. That covers CouchDB's
-  replicator, LoungeDB's own, `open_revs`, and `_bulk_get` with `revs=true`.
+  replicator, FairDB's own, `open_revs`, and `_bulk_get` with `revs=true`.
 - **In `_bulk_get`**, only the document over the limit gets the error.
 - **Not limited:** stubs (a plain `GET` lists attachments without their data), single
   attachments, `_raw` files, `_region` and `_jpath`.
 - **Cheap to check.** The check uses the lengths stored for each attachment and array, so
   nothing large is read to decide.
-- **Bundles.** A `_bundle` zip may hold at most `[loungedb] max_bundle_bytes` (default
+- **Bundles.** A `_bundle` zip may hold at most `[fairdb] max_bundle_bytes` (default
   4 GiB, `0` for no limit), unless it is asked for with `large=true`. Its `manifest` and
   `aria2` lists are not limited.
 
@@ -1245,7 +1248,7 @@ curl "$H/atlas/_sizes?top=20"            # the largest documents (folder= for on
 
 ## Usage counts
 
-LoungeDB counts how each database is used:
+FairDB counts how each database is used:
 
 | scope | counts |
 |---|---|
@@ -1256,7 +1259,7 @@ LoungeDB counts how each database is used:
 Replicators' traffic is counted under `replicated_*` names instead, such as
 `replicated_doc_reads` and `replicated_doc_writes`. That way a mirror copying a database
 doesn't inflate its download counts. A request counts as replication when it comes from a
-replicator (CouchDB's user agent, or LoungeDB's own replicator), asks for `open_revs`, uses
+replicator (CouchDB's user agent, or FairDB's own replicator), asks for `open_revs`, uses
 `_bulk_get` with `revs=true`, or writes with `new_edits=false`. Only successful requests are
 counted.
 
@@ -1275,22 +1278,22 @@ Who can see the counts is a database setting: `readers` (the default: anyone who
 the database), `public` (anyone, even when the database itself is closed), or `admins`. Set
 it with `PUT /{db}/_access {"stats": "public"}`, together with a level or on its own, or on
 the `/_access` page. Server admins also get every database's totals in
-`/_node/_local/_prometheus`, as `loungedb_db_usage_total{db, metric}`.
+`/_node/_local/_prometheus`, as `fairdb_db_usage_total{db, metric}`.
 
-Counts are gathered in memory and written every 5 seconds to `.loungedb/usage.redb` in the
+Counts are gathered in memory and written every 5 seconds to `.fairdb/usage.redb` in the
 data directory. They're never written to the database files, they aren't replicated, and
 deleting a database deletes its counts. A crash loses at most the last few seconds of counts.
 Each node of a cluster counts the requests it answers.
 
-Daily counts are kept for `[loungedb] usage_days` days (default 400; `0` keeps them all).
-Totals are kept forever. `[loungedb] usage_stats = false` turns counting off. Counting costs
+Daily counts are kept for `[fairdb] usage_days` days (default 400; `0` keeps them all).
+Totals are kept forever. `[fairdb] usage_stats = false` turns counting off. Counting costs
 1–4% of throughput on the fastest requests (small document and attachment reads at about
 400,000 per second), and nothing measurable on writes
 ([measurements](docs/performance.md#usage-counting)).
 
 ## Configuration
 
-LoungeDB reads CouchDB's ini files (`--config default.ini --config local.ini`, later files
+FairDB reads CouchDB's ini files (`--config default.ini --config local.ini`, later files
 winning), and its settings can be read and changed at runtime through
 `/_node/_local/_config`, as CouchDB's. Changes made there are saved in `<data dir>/local.ini`
 (readable by its owner only, as it holds admins' password hashes), which is read at startup
@@ -1341,8 +1344,8 @@ settings (`priority`, `min_priority`, `max_priority`, `min_size`, `max_size`, `m
 
 ### HTTPS behind a reverse proxy
 
-LoungeDB speaks plain HTTP. To serve other machines, put a reverse proxy that terminates
-TLS in front of it, and keep LoungeDB on `127.0.0.1`. With nginx:
+FairDB speaks plain HTTP. To serve other machines, put a reverse proxy that terminates
+TLS in front of it, and keep FairDB on `127.0.0.1`. With nginx:
 
 ```nginx
 server {
@@ -1376,7 +1379,7 @@ db.example.org {
 
 ### Backups
 
-- **Replication**, while the server runs: replicate each database to another LoungeDB or
+- **Replication**, while the server runs: replicate each database to another FairDB or
   CouchDB server (`POST /_replicate` with `"create_target": true`, or a continuous
   `_replicator` document). Documents, revisions, attachments and design documents are
   copied; `_security` and `_local` documents are not, and indexes are built again there.
@@ -1405,23 +1408,23 @@ db.example.org {
 **Checked by CouchDB's and PouchDB's own tests.** CouchDB's HTTP integration suite
 (`test/elixir`, 572 tests) passes in full on databases of one shard, of four, and on the first
 of three nodes of a cluster. PouchDB's suites pass as they pass against CouchDB (integration
-1933, find 340, mapreduce 209). CouchDB 3.5.3's replicator and LoungeDB's replicate with each
+1933, find 340, mapreduce 209). CouchDB 3.5.3's replicator and FairDB's replicate with each
 other both ways, revisions, conflicts and deletions included. A headless browser walks
 Fauxton's pages and edits through them. The status of every endpoint is in
 [docs/compat-matrix.md](docs/compat-matrix.md).
 
 **Not implemented:** partitioned databases, rewrite functions (deprecated in CouchDB), `_temp_view`, and views,
-filters or lists in Erlang or CoffeeScript. A LoungeDB node cannot join a CouchDB cluster
+filters or lists in Erlang or CoffeeScript. A FairDB node cannot join a CouchDB cluster
 (the two replicate over HTTP instead).
 
 **Known differences:**
 
-- Sequences have CouchDB's `N-opaque` form, but the opaque part is LoungeDB's own; clients
+- Sequences have CouchDB's `N-opaque` form, but the opaque part is FairDB's own; clients
   that treat sequences as opaque, as the API asks, see no difference.
-- Revision ids of edits made here are md5 hashes of LoungeDB's own encoding, not of Erlang
-  terms: the same edit made on CouchDB and on LoungeDB gets different ids. Replicated
+- Revision ids of edits made here are md5 hashes of FairDB's own encoding, not of Erlang
+  terms: the same edit made on CouchDB and on FairDB gets different ids. Replicated
   revisions keep theirs.
-- Digests of attachments of compressible types are md5 hashes of LoungeDB's gzip output
+- Digests of attachments of compressible types are md5 hashes of FairDB's gzip output
   (CouchDB's differ between zlib versions the same way). A request for several byte ranges
   gets the whole attachment.
 - Resharding: split jobs do not survive a restart, ranges are not merged back, and a
@@ -1431,7 +1434,7 @@ filters or lists in Erlang or CoffeeScript. A LoungeDB node cannot join a CouchD
 ## Performance
 
 `compat/run-h2h.sh` runs the same HTTP requests against CouchDB 3.5.3 (the `couchdb:3`
-Docker image) and LoungeDB: both in that image, on the same 4 CPU cores, with the same
+Docker image) and FairDB: both in that image, on the same 4 CPU cores, with the same
 settings (one shard, quiet logs), one at a time, with the client in a third container on
 other cores. The figures are the best of 3 rounds (the rows marked * are from one round after
 later changes), on an AMD Ryzen 7 9800X3D also running another job (expect ±10%; single-document writes, bound by the disk's sync time, vary more).
@@ -1439,7 +1442,7 @@ later changes), on an AMD Ryzen 7 9800X3D also running another job (expect ±10%
 **Small documents** (20,000 of about 300 bytes, a JavaScript view with `_stats`, a Mango
 index on one field); requests per second, the higher the better:
 
-| test | clients | CouchDB 3.5.3 | LoungeDB | LoungeDB ÷ CouchDB |
+| test | clients | CouchDB 3.5.3 | FairDB | FairDB ÷ CouchDB |
 |---|---:|---:|---:|---:|
 | GET one document | 1 | 4,135 | 41,786 | 10× |
 | GET one document | 16 | 21,365 | 333,629 | 16× |
@@ -1459,10 +1462,10 @@ index on one field); requests per second, the higher the better:
 
 **An 8 MiB volume** (128³ float32, a smooth field with noise), stored as CouchDB users
 store one: a JSON list (16 MB of text), one binary attachment, or 64 attachments of 32³ tiles;
-and on LoungeDB also as a chunked JData array (32³ tiles, zstd, byte-shuffled), sent as BJData
+and on FairDB also as a chunked JData array (32³ tiles, zstd, byte-shuffled), sent as BJData
 or as JSON, and as a plain BJData typed array. One client; milliseconds, the lower the better:
 
-| test | CouchDB 3.5.3 | LoungeDB |
+| test | CouchDB 3.5.3 | FairDB |
 |---|---:|---:|
 | upload: JSON list | 562 | 434 |
 | upload: one attachment* | 39 | 28 |
@@ -1489,7 +1492,7 @@ or as JSON, and as a plain BJData typed array. One client; milliseconds, the low
 
 **Disk** (files on disk, with the data in use in brackets; MiB):
 
-| data | CouchDB 3.5.3 | LoungeDB |
+| data | CouchDB 3.5.3 | FairDB |
 |---|---:|---:|
 | 20,000 small documents, view and index | 7.4 (7.3) | 8.5 (6.1); compacted 6.2 |
 | 3 volumes as JSON lists | 25.1 (25.1) | 16.0 (15.8) |
@@ -1499,7 +1502,7 @@ or as JSON, and as a plain BJData typed array. One client; milliseconds, the low
 | 3 volumes as one attachment each, after 20 changes of a 16³ block | 170.1 (24.2) | 44.6 (15.7) |
 | ... compacted | 24.1 (24.0) | 15.8 (15.7) |
 
-LoungeDB compresses what it stores and keeps its files within a few percent of their data
+FairDB compresses what it stores and keeps its files within a few percent of their data
 (see [Design](#design)); an update writes the changed chunks of an attachment only. Both
 servers compact back to their data in use. (Disk figures from a one-round run after the
 3-round one; the update figures differ between the two by the number of updates.)
@@ -1507,7 +1510,7 @@ servers compact back to their data in use. (Disk figures from a one-round run af
 **What this means.**
 
 - **The server makes most of the difference, not the format.** With the same data stored
-  the same way (JSON documents, attachments), LoungeDB answers document reads, listings and
+  the same way (JSON documents, attachments), FairDB answers document reads, listings and
   view queries 10-25 times faster, reduces and Mango queries 60-120 times faster, writes
   single documents 3.4 times as fast (one client or 16) and in bulk about twice as fast, and
   moves large documents and attachments 1.4-3 times faster.
@@ -1517,7 +1520,7 @@ servers compact back to their data in use. (Disk figures from a one-round run af
   part costs.
 - **Against CouchDB at its best with arrays** (the client tiles the volume into attachments
   itself), `_region` is still 7-8 times faster, and the server does the tiling.
-- **For small documents BJData is not faster than JSON**: LoungeDB writes JSON straight from
+- **For small documents BJData is not faster than JSON**: FairDB writes JSON straight from
   the stored BJData, without building the document (see [JSON or BJData](#json-or-bjdata)).
 - **Where it costs more:** changing a block through `_region` costs more than PUTting the one
   tile attachment it falls in (5.6 against 2.1 ms: the tile is decoded and encoded again, and
@@ -1527,9 +1530,9 @@ servers compact back to their data in use. (Disk figures from a one-round run af
 ### JSON or BJData
 
 The same requests answered as JSON and as BJData (`Accept: application/bjdata`), from
-`cargo run --release -p lounge-http --example formats`: server and client in one process,
+`cargo run --release -p fairdb-http --example formats`: server and client in one process,
 HTTP on loopback, 8 cores. *Decode* is the client's time to parse the response (serde_json
-into a `serde_json::Value`, lounge-bjdata into a `JValue`); JSON / BJData in each cell:
+into a `serde_json::Value`, fairdb-bjdata into a `JValue`); JSON / BJData in each cell:
 
 | request | response | 1 client, p50 (ms) | 16 clients (req/s) | decode |
 |---|---:|---:|---:|---:|
@@ -1567,32 +1570,32 @@ way; 10,000 floats 3.2 / 2.2 ms; the 64³ typed array 37 / 6.2 ms; the JData vol
   the server's memory peaking at 270 and 230 MB. Before, the JSON answer was built whole and
   needed more than 6 GB.
 
-More on what was measured, and on LoungeDB's own benchmarks, in
+More on what was measured, and on FairDB's own benchmarks, in
 [docs/performance.md](docs/performance.md).
 
 ## Design
 
-LoungeDB is a Cargo workspace of small crates, each with its own tests:
+FairDB is a Cargo workspace of small crates, each with its own tests:
 
 | crate | what |
 |---|---|
-| `lounge-jvalue` | the document model: JSON values and typed N-D arrays |
-| `lounge-bjdata` | BJData Draft 4 reader and writer (a port of jdai's), lazy member access |
-| `lounge-jdata` | JData codecs (zlib, gzip, zstd, lz4, byte shuffling), N-D tile grids, regions |
-| `lounge-revtree` | revision trees (a port of CouchDB's `couch_key_tree`), revision ids |
-| `lounge-collate` | CouchDB's collation (ICU UCA, and raw) as byte-sortable keys |
-| `lounge-storage` | the key-value layer over [redb](https://github.com/cberner/redb): snapshots, group commit, the value log, compaction |
-| `lounge-blobstore` | content-addressed, chunked, compressed blobs (attachments, array tiles) |
-| `lounge-db` | a database: updates, revisions, attachments, JData payloads, purge, compaction |
-| `lounge-changes` | sequences and update notification |
-| `lounge-js` | the QuickJS sandbox: map, reduce, filters, validation, show/list/update |
-| `lounge-views` | map/reduce indexes, one file per design document |
-| `lounge-mango` | Mango selectors and index selection |
-| `lounge-auth` | users, password hashes, sessions, JWT, `_security` |
-| `lounge-replicator` | the replication protocol as a client, and its scheduler |
-| `lounge-fabric` | shards, copies on several nodes, quorums, merged results |
-| `lounge-http` | CouchDB's HTTP API (axum), clustering, automatic compaction |
-| `loungedb` | the server |
+| `fairdb-jvalue` | the document model: JSON values and typed N-D arrays |
+| `fairdb-bjdata` | BJData Draft 4 reader and writer (a port of jdai's), lazy member access |
+| `fairdb-jdata` | JData codecs (zlib, gzip, zstd, lz4, byte shuffling), N-D tile grids, regions |
+| `fairdb-revtree` | revision trees (a port of CouchDB's `couch_key_tree`), revision ids |
+| `fairdb-collate` | CouchDB's collation (ICU UCA, and raw) as byte-sortable keys |
+| `fairdb-storage` | the key-value layer over [redb](https://github.com/cberner/redb): snapshots, group commit, the value log, compaction |
+| `fairdb-blobstore` | content-addressed, chunked, compressed blobs (attachments, array tiles) |
+| `fairdb-db` | a database: updates, revisions, attachments, JData payloads, purge, compaction |
+| `fairdb-changes` | sequences and update notification |
+| `fairdb-js` | the QuickJS sandbox: map, reduce, filters, validation, show/list/update |
+| `fairdb-views` | map/reduce indexes, one file per design document |
+| `fairdb-mango` | Mango selectors and index selection |
+| `fairdb-auth` | users, password hashes, sessions, JWT, `_security` |
+| `fairdb-replicator` | the replication protocol as a client, and its scheduler |
+| `fairdb-fabric` | shards, copies on several nodes, quorums, merged results |
+| `fairdb-http` | CouchDB's HTTP API (axum), clustering, automatic compaction |
+| `fairdb` | the server |
 
 **Storage.** Each database (or shard) is one [redb](https://github.com/cberner/redb) file, an
 ACID B-tree with snapshot reads, plus an append-only value log beside it
@@ -1625,7 +1628,7 @@ More in [docs/plan.md](docs/plan.md) (the design and its phases),
 ```shell
 make lint test                      # clippy, and the workspace's tests
 make coverage                       # line coverage (95%)
-compat/run-elixir.sh                # CouchDB's Elixir suite against LoungeDB
+compat/run-elixir.sh                # CouchDB's Elixir suite against FairDB
 Q=4 compat/run-elixir.sh            # ... on databases of 4 shards
 CLUSTER=3 Q=6 compat/run-elixir.sh  # ... on a cluster of 3 nodes
 compat/run-pouchdb.sh               # PouchDB's suites
@@ -1634,7 +1637,7 @@ compat/run-fauxton.sh               # a headless browser through Fauxton's pages
 compat/run-cluster-faults.sh        # a node stopped and started again under writes
 compat/run-h2h.sh                   # the benchmark against CouchDB above
 compat/run-fuzz.sh                  # fuzzing (min: keep the corpus that cargo test replays)
-CRASH_ROUNDS=200 CRASH_DOCS=200 cargo test -p loungedb --test crash  # kill -9 under writes
+CRASH_ROUNDS=200 CRASH_DOCS=200 cargo test -p fairdb --test crash  # kill -9 under writes
 ```
 
 The crash test (`crates/server/tests/crash.rs`, 4 rounds in `make test`, 100 every night in
@@ -1644,7 +1647,7 @@ acknowledged write must be there, and `_all_docs`, `_changes`, a view, a Mango i
 text index must agree.
 
 The fault tests (`crates/db/tests/faults.rs`, `crates/views/tests/faults.rs`) make the disk
-fail on purpose (`lounge_storage::faults`: writes, syncs, resizes and reads of chosen files,
+fail on purpose (`fairdb_storage::faults`: writes, syncs, resizes and reads of chosen files,
 as a full disk does): the request under way gets an error, nothing panics, acknowledged writes
 stay, and once the disk works again the database, its indexes and the usage counts open
 their files again and go on by themselves, without a restart.
@@ -1654,11 +1657,11 @@ The `compat` scripts run in Docker; the Elixir suite comes from a checkout of Co
 
 ## Contribution and Feedback
 
-LoungeDB is an open-source project: you can use it, change it, and send your changes back so
+FairDB is an open-source project: you can use it, change it, and send your changes back so
 that everyone can enjoy the improvement. Get the source with
 
 ```shell
-git clone https://github.com/fangq/loungedb.git loungedb
+git clone https://github.com/NeuroJSON/fairdb.git fairdb
 ```
 
 make your changes, and submit them as a pull request on GitHub. Before committing, run
@@ -1667,7 +1670,7 @@ formatting before each commit. Questions and suggestions are welcome as GitHub i
 
 ## Acknowledgement
 
-LoungeDB follows [Apache CouchDB](https://couchdb.apache.org) (Apache License 2.0): its
+FairDB follows [Apache CouchDB](https://couchdb.apache.org) (Apache License 2.0): its
 revision trees are ported from `couch_key_tree`, its query server runs CouchDB's `render.js`
 and `mimeparse.js` unchanged, and its behaviour is checked against CouchDB's own tests. Its
 BJData reader and writer are a port of [jdai](https://github.com/NeuroJSON/jdai)'s. It builds

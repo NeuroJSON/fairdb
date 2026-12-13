@@ -5,7 +5,7 @@
 //! (uint64 beyond int64) and floats as `D`, as jdai writes JSON-parsed numbers. With
 //! `compact_ints`, integers take the smallest type in jsonlab's order `U i u I m l M L`.
 
-use lounge_jvalue::{DType, JValue, NdArray, Order};
+use fairdb_jvalue::{DType, JValue, NdArray, Order};
 
 use crate::Error;
 

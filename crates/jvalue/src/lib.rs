@@ -1,4 +1,4 @@
-//! lounge-jvalue: the in-memory document model shared by every loungedb crate.
+//! fairdb-jvalue: the in-memory document model shared by every fairdb crate.
 //!
 //! It mirrors jdai's `Value` (`jdi/include/jdai/value.hpp`): JSON values plus typed N-D arrays,
 //! BJData high-precision numbers (`H`) and extension values (`E`). Objects keep insertion order.

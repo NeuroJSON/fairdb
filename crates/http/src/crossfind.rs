@@ -1,4 +1,4 @@
-//! `POST /_find` (LoungeDB): one Mango query over many databases, or a view `_find` over the
+//! `POST /_find` (FairDB): one Mango query over many databases, or a view `_find` over the
 //! view of the same name in each.
 //!
 //! `dbs` lists names and patterns (`*` any run of characters, `?` one); none means every
@@ -16,7 +16,7 @@ use std::cmp::Ordering;
 use axum::http::Method;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use lounge_jvalue::{JValue, Object};
+use fairdb_jvalue::{JValue, Object};
 
 use crate::access;
 use crate::couch::Couch;
@@ -215,10 +215,10 @@ pub fn cross_find(couch: &Couch, req: &Req) -> ApiResult {
         Some(JValue::Array(a)) => a
             .iter()
             .map(|x| match x {
-                JValue::Str(f) => Ok((lounge_mango::split_field(f), false)),
+                JValue::Str(f) => Ok((fairdb_mango::split_field(f), false)),
                 JValue::Object(o) if o.len() == 1 => {
                     let (f, d) = o.iter().next().expect("one");
-                    Ok((lounge_mango::split_field(f), d.as_str() == Some("desc")))
+                    Ok((fairdb_mango::split_field(f), d.as_str() == Some("desc")))
                 }
                 _ => Err(bad("sort must be a list of fields or {field: direction}")),
             })
@@ -304,12 +304,12 @@ pub fn cross_find(couch: &Couch, req: &Req) -> ApiResult {
         // the fields sorted on: of the document (a _find), or of the row (a view's)
         let field = |r: &JValue, path: &[String]| -> Option<JValue> {
             let base = if view.is_some() { Some(r) } else { r.get("doc") };
-            base.and_then(|b| lounge_mango::get(b, path)).cloned()
+            base.and_then(|b| fairdb_mango::get(b, path)).cloned()
         };
         rows.sort_by(|a, b| {
             for (path, desc) in &sort {
                 let o = match (field(a, path), field(b, path)) {
-                    (Some(x), Some(y)) => lounge_collate::compare(&x, &y),
+                    (Some(x), Some(y)) => fairdb_collate::compare(&x, &y),
                     (None, Some(_)) => Ordering::Less,
                     (Some(_), None) => Ordering::Greater,
                     (None, None) => Ordering::Equal,

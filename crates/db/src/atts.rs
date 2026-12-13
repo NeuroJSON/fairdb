@@ -5,9 +5,9 @@ use std::io::Read;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use lounge_blobstore::BlobId;
-use lounge_jvalue::{JValue, Object};
-use lounge_storage::Write;
+use fairdb_blobstore::BlobId;
+use fairdb_jvalue::{JValue, Object};
+use fairdb_storage::Write;
 use md5::{Digest, Md5};
 
 use crate::info::{put_varint, ByteReader};
@@ -49,7 +49,7 @@ fn segmented(plain: &[u8]) -> Option<Vec<u8>> {
     let n = r.varint().ok()? as usize;
     let fa = r.at;
     let fields = plain.get(fa..fa + n)?;
-    let members = lounge_bjdata::object_members(fields, &lounge_bjdata::ReadOptions::default())?;
+    let members = fairdb_bjdata::object_members(fields, &fairdb_bjdata::ReadOptions::default())?;
     // cuts around each large value, and between runs of smaller ones every chunk
     let mut cuts = vec![0usize];
     let mut chunk_start = 0usize;
@@ -298,22 +298,22 @@ impl<'a> RawFields<'a> {
         }
     }
 
-    /// The value at a path ([`lounge_bjdata::get_path`]), reading only the member it starts
+    /// The value at a path ([`fairdb_bjdata::get_path`]), reading only the member it starts
     /// in when the body allows.
     pub fn get_path(
         &self,
-        path: &[lounge_bjdata::Step<'_>],
-        o: &lounge_bjdata::ReadOptions,
+        path: &[fairdb_bjdata::Step<'_>],
+        o: &fairdb_bjdata::ReadOptions,
     ) -> Result<Option<JValue>, Error> {
-        let corrupt = |e: lounge_bjdata::Error| Error::Corrupt(e.to_string());
+        let corrupt = |e: fairdb_bjdata::Error| Error::Corrupt(e.to_string());
         match (&self.kind, path.split_first()) {
-            (RawKind::Segmented(b, s), Some((lounge_bjdata::Step::Key(k), rest))) if self.full.get().is_none() => {
+            (RawKind::Segmented(b, s), Some((fairdb_bjdata::Step::Key(k), rest))) if self.full.get().is_none() => {
                 match s.member(b, k)? {
                     None => Ok(None),
-                    Some(v) => lounge_bjdata::get_path(&v, rest, o).map_err(corrupt),
+                    Some(v) => fairdb_bjdata::get_path(&v, rest, o).map_err(corrupt),
                 }
             }
-            _ => lounge_bjdata::get_path(self.bytes()?, path, o).map_err(corrupt),
+            _ => fairdb_bjdata::get_path(self.bytes()?, path, o).map_err(corrupt),
         }
     }
 
@@ -602,16 +602,16 @@ pub fn resolve(
                 };
                 // the digest computed while the blob is stored
                 let (digest, blob) = match digest {
-                    Some(d) => (d, lounge_blobstore::put(w, &stored).map_err(Error::from)?),
-                    None if stored.len() > lounge_blobstore::CHUNK => std::thread::scope(|s| {
+                    Some(d) => (d, fairdb_blobstore::put(w, &stored).map_err(Error::from)?),
+                    None if stored.len() > fairdb_blobstore::CHUNK => std::thread::scope(|s| {
                         let md5 = s.spawn(|| -> [u8; 16] { Md5::digest(&stored).into() });
-                        let blob = lounge_blobstore::put(w, &stored);
+                        let blob = fairdb_blobstore::put(w, &stored);
                         let d = md5.join().expect("hashing does not panic");
                         blob.map(|b| (d, b)).map_err(Error::from)
                     })?,
                     None => (
                         Md5::digest(&stored).into(),
-                        lounge_blobstore::put(w, &stored).map_err(Error::from)?,
+                        fairdb_blobstore::put(w, &stored).map_err(Error::from)?,
                     ),
                 };
                 StoredAtt {
@@ -685,9 +685,9 @@ impl StoredBody {
     /// attachment is gzip-encoded (each attachment then ends with a flag byte, 1 for gzip, and
     /// the encoded length). Bodies without encoded attachments keep version 2's bytes.
     pub fn encode_plain(&self) -> Result<Vec<u8>, Error> {
-        let fields = lounge_bjdata::encode(
+        let fields = fairdb_bjdata::encode(
             &JValue::Object(self.fields.clone()),
-            &lounge_bjdata::WriteOptions::storage(),
+            &fairdb_bjdata::WriteOptions::storage(),
         )
         .map_err(|e| Error::Corrupt(e.to_string()))?;
         let v4 = self.atts.iter().any(|a| a.gzip);
@@ -786,7 +786,7 @@ impl StoredBody {
 
     pub fn decode(b: &[u8]) -> Result<StoredBody, Error> {
         let (fields, atts) = StoredBody::split(b)?;
-        let fields = match lounge_bjdata::decode(&fields) {
+        let fields = match fairdb_bjdata::decode(&fields) {
             Ok(JValue::Object(o)) => o,
             Ok(_) => return Err(Error::Corrupt("a stored body that is not an object".into())),
             Err(e) => return Err(Error::Corrupt(e.to_string())),
@@ -918,8 +918,8 @@ mod tests {
         assert!(StoredBody::fields_without_atts(&stored).unwrap().is_none());
         // a member read alone gives what the whole fields give
         let raw = RawFields::from_body(&stored).unwrap();
-        let o = lounge_bjdata::ReadOptions::default();
-        use lounge_bjdata::Step::{Index, Key};
+        let o = fairdb_bjdata::ReadOptions::default();
+        use fairdb_bjdata::Step::{Index, Key};
         for path in [
             vec![Key("dataset_description.json"), Key("License")],
             vec![Key("files"), Index(2999), Key("file")],
@@ -928,7 +928,7 @@ mod tests {
         ] {
             assert_eq!(
                 raw.get_path(&path, &o).unwrap(),
-                lounge_bjdata::get_path(&plain_fields, &path, &o).unwrap()
+                fairdb_bjdata::get_path(&plain_fields, &path, &o).unwrap()
             );
         }
         assert_eq!(raw.bytes().unwrap(), plain_fields.as_slice());

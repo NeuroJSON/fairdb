@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use lounge_js::{Error, Js};
+use fairdb_js::{Error, Js};
 use serde_json::json;
 
 #[test]
@@ -165,7 +165,7 @@ fn shows_and_lists_as_render_js_runs_them() {
     let err = js
         .show(prov, "null", r#"{"headers":{"Accept":"text/monkeys"},"path":[]}"#)
         .unwrap_err();
-    assert!(matches!(err, lounge_js::Error::Thrown(e, _) if e == "not_acceptable"));
+    assert!(matches!(err, fairdb_js::Error::Thrown(e, _) if e == "not_acceptable"));
     // a missing document on a document's path is not found
     let err = js
         .show(
@@ -174,7 +174,7 @@ fn shows_and_lists_as_render_js_runs_them() {
             r#"{"headers":{},"path":["db","_design","d","_show","s","id"]}"#,
         )
         .unwrap_err();
-    assert!(matches!(err, lounge_js::Error::Thrown(e, _) if e == "not_found"));
+    assert!(matches!(err, fairdb_js::Error::Thrown(e, _) if e == "not_found"));
     // a list: rows by getRow, text by send and return; a start() after getRow() but before
     // any text still sets the response
     let list = js
@@ -198,7 +198,7 @@ fn shows_and_lists_as_render_js_runs_them() {
     );
 }
 
-fn plain_throw(js: &Js) -> lounge_js::FnId {
+fn plain_throw(js: &Js) -> fairdb_js::FnId {
     js.compile("function(doc, req) { return doc.name; }").unwrap()
 }
 
@@ -206,7 +206,7 @@ fn plain_throw(js: &Js) -> lounge_js::FnId {
 /// a whole one (keys, stringify, `in`, sealed).
 #[test]
 fn lazy_documents() {
-    use lounge_js::{Js, Member};
+    use fairdb_js::{Js, Member};
     use std::cell::Cell;
     use std::rc::Rc;
     let js = Js::with_defaults().unwrap();
@@ -278,7 +278,7 @@ fn lazy_documents() {
 
 #[test]
 fn search_index_functions() {
-    let js = lounge_js::Js::with_defaults().unwrap();
+    let js = fairdb_js::Js::with_defaults().unwrap();
     let f = js
         .compile("function(doc){ index('item', doc.item, {facet: true}); index('price', doc.price); }")
         .unwrap();

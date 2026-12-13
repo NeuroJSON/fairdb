@@ -16,10 +16,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use lounge_db::{ChangesStyle, Database, OpenOptions};
-use lounge_js::Js;
-use lounge_jvalue::{JValue, Object};
-use lounge_views::{Adapt, Workers, LAZY_MIN};
+use fairdb_db::{ChangesStyle, Database, OpenOptions};
+use fairdb_js::Js;
+use fairdb_jvalue::{JValue, Object};
+use fairdb_views::{Adapt, Workers, LAZY_MIN};
 use md5::{Digest, Md5};
 use tantivy::schema::{
     BytesOptions, Field, IndexRecordOption, JsonObjectOptions, OwnedValue, Schema, TextFieldIndexing, FAST, STORED,
@@ -172,19 +172,19 @@ pub struct ViewSource {
     /// The view's number in its design document.
     pub n: usize,
     /// The design document's views: the rows are read from their index.
-    pub index: lounge_views::ViewIndex,
+    pub index: fairdb_views::ViewIndex,
 }
 
 impl SearchDef {
     /// The search index of a view's rows.
     pub fn for_view(ddoc_id: &str, ddoc: &Object, view: &str) -> Result<SearchDef, Error> {
-        let ix = lounge_views::ViewIndex::from_ddoc(ddoc_id, ddoc)
+        let ix = fairdb_views::ViewIndex::from_ddoc(ddoc_id, ddoc)
             .map_err(|e| Error::BadRequest(e.to_string()))?
             .ok_or_else(|| Error::NotFound(format!("{ddoc_id} has no views")))?;
         let (_, v) = ix
             .view(view)
             .ok_or_else(|| Error::NotFound(format!("missing_named_view: {view}")))?;
-        if matches!(v.map, lounge_views::Map::Fields(..)) {
+        if matches!(v.map, fairdb_views::Map::Fields(..)) {
             return Err(Error::BadRequest("a Mango json index's view cannot be searched".into()));
         }
         let mut sig_src = Object::new();
@@ -197,7 +197,7 @@ impl SearchDef {
             ddoc_id: ddoc_id.to_string(),
             name: format!("_view/{view}"),
             src: match &v.map {
-                lounge_views::Map::Js(s) => s.clone(),
+                fairdb_views::Map::Js(s) => s.clone(),
                 _ => String::new(),
             },
             analyzers: Analyzers::from_search(None)?,
@@ -213,7 +213,7 @@ impl SearchDef {
     }
 }
 
-fn view_error(e: lounge_views::Error) -> Error {
+fn view_error(e: fairdb_views::Error) -> Error {
     Error::Internal(format!("the view: {e}"))
 }
 
@@ -381,7 +381,7 @@ fn registry() -> &'static Registry {
 /// Where a database's search indexes of a flavor are.
 pub fn dir_of(db: &Database, flavor: Flavor) -> Option<PathBuf> {
     db.path().map(|p| {
-        lounge_views::files::index_dir(p).join(match flavor {
+        fairdb_views::files::index_dir(p).join(match flavor {
             Flavor::Search => "search",
             Flavor::Nouveau => "nouveau",
         })
@@ -604,7 +604,7 @@ impl Engine {
     }
 
     /// A context with the index function.
-    fn indexer(&self) -> Result<Option<(Js, lounge_js::FnId)>, Error> {
+    fn indexer(&self) -> Result<Option<(Js, fairdb_js::FnId)>, Error> {
         if self.def.mango.is_some() {
             return Ok(None);
         }
@@ -733,7 +733,7 @@ impl Engine {
     fn entries_of(
         &self,
         db: &Database,
-        ix: Option<&(Js, lounge_js::FnId)>,
+        ix: Option<&(Js, fairdb_js::FnId)>,
         id: &str,
         adapt: &mut Adapt,
     ) -> Result<Option<Vec<Entry>>, Error> {
@@ -748,14 +748,14 @@ impl Engine {
             // filter selector): only their top-level members are read
             if let Some(tops) = mango.top_members() {
                 match db.doc_members(id, &o, 0) {
-                    Err(lounge_db::Error::NotFound(_)) => return Ok(None),
+                    Err(fairdb_db::Error::NotFound(_)) => return Ok(None),
                     Err(e) => return Err(e.into()),
                     Ok(Some(m)) => {
                         let mut doc = Object::new();
                         doc.insert("_id".into(), JValue::Str(id.into()));
                         for (k, r) in &m.members {
                             if tops.contains(k) {
-                                let text = lounge_db::DocMembers::field_json(&m.fields[r.clone()]);
+                                let text = fairdb_db::DocMembers::field_json(&m.fields[r.clone()]);
                                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
                                     doc.insert(k.as_str().into(), JValue::from(v));
                                 }
@@ -768,7 +768,7 @@ impl Engine {
             }
             return match db.open_doc(id, &o) {
                 Ok(d) => Ok(Some(mango.entries(&JValue::Object(d), self.def.flavor))),
-                Err(lounge_db::Error::NotFound(_)) => Ok(None),
+                Err(fairdb_db::Error::NotFound(_)) => Ok(None),
                 Err(e) => Err(e.into()),
             };
         };
@@ -782,12 +782,12 @@ impl Engine {
             Ok(None)
         };
         let out = match members {
-            Err(lounge_db::Error::NotFound(_)) => return Ok(None),
+            Err(fairdb_db::Error::NotFound(_)) => return Ok(None),
             Err(e) => return Err(e.into()),
             Ok(Some(m)) => {
                 js.ensure_memory(m.fields.len().saturating_mul(24));
-                let text = |v: String| -> lounge_js::Member { Box::new(move || v.clone()) };
-                let mut list: Vec<(String, lounge_js::Member)> = Vec::new();
+                let text = |v: String| -> fairdb_js::Member { Box::new(move || v.clone()) };
+                let mut list: Vec<(String, fairdb_js::Member)> = Vec::new();
                 for (k, v) in m.head {
                     list.push((k, text(v)));
                 }
@@ -795,7 +795,7 @@ impl Engine {
                     let fields = m.fields.clone();
                     list.push((
                         k,
-                        Box::new(move || lounge_db::DocMembers::field_json(&fields[r.clone()])),
+                        Box::new(move || fairdb_db::DocMembers::field_json(&fields[r.clone()])),
                     ));
                 }
                 for (k, v) in m.tail {
@@ -809,7 +809,7 @@ impl Engine {
             Ok(None) => {
                 let doc = match db.open_doc(id, &o) {
                     Ok(d) => d,
-                    Err(lounge_db::Error::NotFound(_)) => return Ok(None),
+                    Err(fairdb_db::Error::NotFound(_)) => return Ok(None),
                     Err(e) => return Err(e.into()),
                 };
                 let text = JValue::Object(doc).to_json_string();

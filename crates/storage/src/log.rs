@@ -38,7 +38,7 @@ pub(crate) const MARKER_LEN: usize = 21;
 pub const SPILL_MIN: usize = 4000;
 
 /// The store's own table: the log's state, and the spilled tables' names.
-pub(crate) const STATE: Table = Table::new("lounge_log");
+pub(crate) const STATE: Table = Table::new("fairdb_log");
 const GEN: &[u8] = b"gen";
 const END: &[u8] = b"end";
 /// The generations in use and their ends: (u32, u64) each.

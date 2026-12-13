@@ -1,9 +1,9 @@
 //! _all_docs, changes, open_revs and revs_diff (after CouchDB's all_docs_test.exs,
 //! changes_test.exs and the replicator's use of _revs_diff and open_revs).
 
-use lounge_db::{AllDocsQuery, ChangesStyle, Database, Doc, OpenOptions, OpenRevs, UpdateOptions};
-use lounge_jvalue::JValue;
-use lounge_revtree::Rev;
+use fairdb_db::{AllDocsQuery, ChangesStyle, Database, Doc, OpenOptions, OpenRevs, UpdateOptions};
+use fairdb_jvalue::JValue;
+use fairdb_revtree::Rev;
 
 fn doc(t: &str) -> Doc {
     Doc::from_json(serde_json::from_str::<serde_json::Value>(t).unwrap().into()).unwrap()
@@ -286,8 +286,8 @@ fn revs_diff_and_possible_ancestors() {
 }
 
 mod pending {
-    use lounge_db::{ChangesStyle, Database, Doc, UpdateOptions};
-    use lounge_jvalue::JValue;
+    use fairdb_db::{ChangesStyle, Database, Doc, UpdateOptions};
+    use fairdb_jvalue::JValue;
     use proptest::prelude::*;
 
     fn put(db: &Database, id: &str, delete: bool) {
@@ -339,7 +339,7 @@ mod pending {
 /// A document opened member by member reads back as the whole of it, byte for byte.
 #[test]
 fn documents_member_by_member() {
-    use lounge_db::DocMembers;
+    use fairdb_db::DocMembers;
     let db = Database::in_memory("t").unwrap();
     let big = "x".repeat(70_000);
     let body = serde_json::json!({
@@ -348,14 +348,14 @@ fn documents_member_by_member() {
         "nested": {"a": {"b": {"c": "ünïcödé \u{1F600}"}}}, "empty": {}, "nil": null,
         "_attachments": {"a.txt": {"content_type": "text/plain", "data": "aGVsbG8="}}
     });
-    let d = lounge_db::Doc::from_json(body.into()).unwrap();
+    let d = fairdb_db::Doc::from_json(body.into()).unwrap();
     let rev = db
         .update_docs(vec![d], UpdateOptions::default())
         .unwrap()
         .remove(0)
         .unwrap();
     // a conflict too
-    let c = lounge_db::Doc::from_json(
+    let c = fairdb_db::Doc::from_json(
         serde_json::json!({"_id": "d", "_rev": "1-00000000000000000000000000000000", "s": "other"}).into(),
     )
     .unwrap();
@@ -375,7 +375,7 @@ fn documents_member_by_member() {
             ..Default::default()
         },
     ] {
-        let whole = lounge_jvalue::JValue::Object(db.open_doc("d", &o).unwrap()).to_json_string();
+        let whole = fairdb_jvalue::JValue::Object(db.open_doc("d", &o).unwrap()).to_json_string();
         let m = db.doc_members("d", &o, 1024).unwrap().expect("large enough");
         let mut parts: Vec<String> = Vec::new();
         for (k, v) in &m.head {

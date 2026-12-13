@@ -3,8 +3,8 @@
 
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
+use fairdb_auth::jwt::{parse_required_claims, verify, JwtError, JwtSettings};
 use hmac::{Hmac, Mac};
-use lounge_auth::jwt::{parse_required_claims, verify, JwtError, JwtSettings};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256, Sha384, Sha512};
 

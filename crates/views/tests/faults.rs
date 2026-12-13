@@ -1,15 +1,15 @@
-//! A view index whose file cannot be written (lounge_storage::faults): the query fails, and
+//! A view index whose file cannot be written (fairdb_storage::faults): the query fails, and
 //! once the disk works again the index is opened again and brought up to date by itself.
 //! A test binary of its own: the fault rules are process-wide.
 
-use lounge_db::{Database, Doc, UpdateOptions};
-use lounge_storage::faults::{self, Op};
-use lounge_views::{result_json, ViewIndex, ViewQuery};
+use fairdb_db::{Database, Doc, UpdateOptions};
+use fairdb_storage::faults::{self, Op};
+use fairdb_views::{result_json, ViewIndex, ViewQuery};
 use serde_json::json;
 
 #[test]
 fn an_index_on_a_failing_disk() {
-    let dir = std::env::temp_dir().join(format!("lounge-vfaults-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fairdb-vfaults-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let db = Database::open("v", dir.join("v.redb")).unwrap();
@@ -45,4 +45,4 @@ fn an_index_on_a_failing_disk() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-type JValueObject = lounge_jvalue::JValue;
+type JValueObject = fairdb_jvalue::JValue;

@@ -2,8 +2,8 @@
 
 use axum::body::Body;
 use axum::http::Request;
+use fairdb_http::{router, Couch};
 use http_body_util::BodyExt;
-use lounge_http::{router, Couch};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -407,7 +407,7 @@ fn names_of(v: &Value) -> Vec<String> {
 /// parameters, and indexed fields holding array data (shown from the whole document).
 #[tokio::test]
 async fn find_index_edges() {
-    let app = lounge_http::router(lounge_http::Couch::in_memory());
+    let app = fairdb_http::router(fairdb_http::Couch::in_memory());
     let call = |m: &'static str, p: String, b: Option<serde_json::Value>| {
         let app = app.clone();
         async move {

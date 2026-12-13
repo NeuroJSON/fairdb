@@ -3,7 +3,7 @@
 //! Erlang strings become `&str` keys; the values "foo", "bar", ... become `V::S`, and `[]`
 //! (`?REV_MISSING`) becomes `V::Missing`, which sorts first as `[]` does in Erlang.
 
-use lounge_revtree::keytree::{self, MergeResult, Node, PosKey, RevTree, Tree, TreeValue};
+use fairdb_revtree::keytree::{self, MergeResult, Node, PosKey, RevTree, Tree, TreeValue};
 use MergeResult::*;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]

@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use lounge_db::{Database, Doc, Error, UpdateOptions, Validator};
+use fairdb_db::{Database, Doc, Error, UpdateOptions, Validator};
 
 fn doc(v: serde_json::Value) -> Doc {
     Doc::from_json(v.into()).unwrap()
@@ -14,7 +14,7 @@ const BUMPS: usize = 20;
 
 #[test]
 fn concurrent_updates_all_apply_and_persist() {
-    let dir = std::env::temp_dir().join(format!("lounge-batch-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fairdb-batch-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("b.redb");
     {
@@ -45,7 +45,7 @@ fn concurrent_updates_all_apply_and_persist() {
                                 let cur = db.open_doc("c", &Default::default()).unwrap();
                                 let r = db
                                     .update_docs(
-                                        vec![Doc::from_json(lounge_jvalue::JValue::Object(cur)).unwrap()],
+                                        vec![Doc::from_json(fairdb_jvalue::JValue::Object(cur)).unwrap()],
                                         Default::default(),
                                     )
                                     .unwrap();

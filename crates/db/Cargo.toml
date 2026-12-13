@@ -1,5 +1,5 @@
 [package]
-name = "lounge-db"
+name = "fairdb-db"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -7,11 +7,11 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
-lounge-jvalue.workspace = true
-lounge-bjdata.workspace = true
-lounge-revtree.workspace = true
-lounge-storage.workspace = true
-lounge-blobstore.workspace = true
+fairdb-jvalue.workspace = true
+fairdb-bjdata.workspace = true
+fairdb-revtree.workspace = true
+fairdb-storage.workspace = true
+fairdb-blobstore.workspace = true
 base64 = "0.22"
 # C zlib, as CouchDB's Erlang uses: gzip-stored attachments get the same bytes, and so the
 # same digests, as CouchDB gives them

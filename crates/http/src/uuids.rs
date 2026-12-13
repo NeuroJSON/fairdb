@@ -31,7 +31,7 @@ fn rand_bytes<const N: usize>() -> [u8; N] {
 }
 
 fn hex(b: &[u8]) -> String {
-    lounge_revtree::rev::hex(b)
+    fairdb_revtree::rev::hex(b)
 }
 
 fn micros() -> u64 {

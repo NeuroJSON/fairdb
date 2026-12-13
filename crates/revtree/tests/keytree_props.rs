@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use lounge_revtree::keytree::{self, MergeResult, Node, Tree, TreeValue};
+use fairdb_revtree::keytree::{self, MergeResult, Node, Tree, TreeValue};
 use proptest::prelude::*;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]

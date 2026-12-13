@@ -1,8 +1,8 @@
-# Tests of CouchDB's Elixir suite that loungedb does not run (compat/run-elixir.sh).
+# Tests of CouchDB's Elixir suite that fairdb does not run (compat/run-elixir.sh).
 # Evaluated by Couch.Test.Suite as the --exclude file: a map of module => test names.
 # It starts from CouchDB's own skip.elixir and adds whole modules and single tests.
 
-# Whole modules: features loungedb leaves out by design (see docs/compat-matrix.md), or
+# Whole modules: features fairdb leaves out by design (see docs/compat-matrix.md), or
 # tests that need a CouchDB cluster or Erlang internals.
 skip_modules = [
   # quorum and reshard tests (they expect a CouchDB dev cluster), partitions (not implemented)
@@ -23,7 +23,7 @@ skip_modules = [
 # Single tests: "module" => ["test name", ...]
 skip_tests = %{
   # search (SUITE=search, SUITE=nouveau): CouchDB's purge checkpoint documents
-  # (_local/purge-dreyfus-*), which loungedb keeps for no index; partitioned databases; the
+  # (_local/purge-dreyfus-*), which fairdb keeps for no index; partitioned databases; the
   # Nouveau Java service's own port
   "DreyfusPurgeTest" => [
     "purge updates local checkpoint doc",
@@ -39,7 +39,7 @@ skip_tests = %{
     "design doc info reports updates_pending across all shard copies"
   ],
   # the revisions it gives are CouchDB's own hashes (Erlang term_to_binary of the edit);
-  # loungedb's are md5s of other bytes, so a client cannot know them in advance
+  # fairdb's are md5s of other bytes, so a client cannot know them in advance
   "RevisionTest" => ["`new_edits: false` prevents bulk updates (COUCHDB-1178)"],
   "FindConflictsTest" => ["retrieve conflicts"],
   # appends to dev/lib/node1/etc/local.ini of a CouchDB dev cluster
@@ -50,7 +50,7 @@ skip_tests = %{
   "ListViewsTest" => ["multiple languages in design docs"],
   # the source's update sequence is decoded as an Erlang term (CouchDB's shard vector)
   "ReplicationTest" => ["create_target filter option - remote-to-remote"],
-  # CouchDB answers a bad _security object with a 500; loungedb with a 400
+  # CouchDB answers a bad _security object with a 500; fairdb with a 400
   "ReaderACLTest" => ["can't set non string reader names or roles"]
 }
 

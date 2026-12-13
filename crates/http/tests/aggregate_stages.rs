@@ -3,8 +3,8 @@
 
 use axum::body::Body;
 use axum::http::Request;
+use fairdb_http::{router, Couch};
 use http_body_util::BodyExt;
-use lounge_http::{router, Couch};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -1629,7 +1629,7 @@ async fn accumulators_and_requests() {
     call(
         &app,
         "PUT",
-        "/_node/_local/_config/loungedb/max_inline_bytes",
+        "/_node/_local/_config/fairdb/max_inline_bytes",
         Some(json!("100")),
     )
     .await;

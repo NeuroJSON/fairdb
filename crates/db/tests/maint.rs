@@ -1,8 +1,8 @@
 //! _local documents, _security, purge and compaction.
 
-use lounge_db::{AllDocsQuery, ChangesStyle, Database, Doc, Error, OpenOptions, UpdateOptions};
-use lounge_jvalue::JValue;
-use lounge_revtree::Rev;
+use fairdb_db::{AllDocsQuery, ChangesStyle, Database, Doc, Error, OpenOptions, UpdateOptions};
+use fairdb_jvalue::JValue;
+use fairdb_revtree::Rev;
 
 fn j(t: &str) -> JValue {
     serde_json::from_str::<serde_json::Value>(t).unwrap().into()
@@ -169,7 +169,7 @@ fn purge_leaves() {
 
 #[test]
 fn compaction_drops_old_revisions() {
-    let dir = std::env::temp_dir().join(format!("lounge-db-compact-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fairdb-db-compact-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("c.redb");
     let db = Database::open("c", &path).unwrap();

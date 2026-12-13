@@ -1,5 +1,5 @@
 #!/bin/sh
-# after removing; the data in /var/lib/loungedb is kept (delete it by hand)
+# after removing; the data in /var/lib/fairdb is kept (delete it by hand)
 set -e
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload >/dev/null 2>&1 || true

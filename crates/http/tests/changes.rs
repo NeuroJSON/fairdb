@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::Request;
+use fairdb_http::{router, Couch};
 use http_body_util::BodyExt;
-use lounge_http::{router, Couch};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -316,7 +316,7 @@ async fn changes_edges_and_heartbeats() {
         2000,
     )
     .await;
-    let v = serde_json::Value::from(&lounge_bjdata::decode(&b).unwrap());
+    let v = serde_json::Value::from(&fairdb_bjdata::decode(&b).unwrap());
     let rows = v["results"].as_array().unwrap();
     assert!(rows.iter().all(|r| r["time"].is_string()), "{v}");
     let del = rows.iter().find(|r| r["id"] == "d2").unwrap();
@@ -359,9 +359,9 @@ async fn changes_edges_and_heartbeats() {
         300,
     )
     .await;
-    let vals = lounge_bjdata::decode_all(&b, &Default::default()).unwrap();
+    let vals = fairdb_bjdata::decode_all(&b, &Default::default()).unwrap();
     assert!(
-        !vals.is_empty() && vals.iter().all(|v| matches!(v, lounge_jvalue::JValue::Object(_))),
+        !vals.is_empty() && vals.iter().all(|v| matches!(v, fairdb_jvalue::JValue::Object(_))),
         "{b:?}"
     );
     let b = stream_for(

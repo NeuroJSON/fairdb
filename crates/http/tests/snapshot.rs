@@ -1,12 +1,12 @@
-//! LoungeDB's snapshots: a digest and its files frozen for citation, with an identifier
+//! FairDB's snapshots: a digest and its files frozen for citation, with an identifier
 //! anyone can check, served after the document changes, verified against the store, and
 //! never edited.
 
 use axum::body::Body;
 use axum::http::Request;
 use base64::Engine;
+use fairdb_http::{router, Config, Couch};
 use http_body_util::BodyExt;
-use lounge_http::{router, Config, Couch};
 use md5::Digest as _;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -75,7 +75,7 @@ fn put(root: &std::path::Path, hex: &str, data: &[u8]) -> std::path::PathBuf {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn snapshots() {
-    let base = std::env::temp_dir().join(format!("lounge-snap-{}", std::process::id()));
+    let base = std::env::temp_dir().join(format!("fairdb-snap-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let (sha_root, md5_root) = (base.join("sha256"), base.join("md5"));
     let nii = b"NIFTI original bytes".to_vec();
@@ -92,7 +92,7 @@ async fn snapshots() {
                 admins: vec![("adm".into(), "pass".into())],
                 iterations: 10,
                 ini: vec![(
-                    "loungedb".into(),
+                    "fairdb".into(),
                     "cas".into(),
                     format!("sha256:{}, md5:{}", sha_root.display(), md5_root.display()),
                 )],

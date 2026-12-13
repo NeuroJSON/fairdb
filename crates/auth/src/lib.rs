@@ -1,4 +1,4 @@
-//! lounge-auth: who a request is and what it may do. Following CouchDB:
+//! fairdb-auth: who a request is and what it may do. Following CouchDB:
 //!
 //! - [`UserCtx`]: a name and roles (`_admin` for server admins), as the `userCtx` of
 //!   validation functions and `/_session` sees it.
@@ -12,9 +12,9 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use lounge_db::{Doc, Error, Validator};
-use lounge_js::{FnId, Js};
-use lounge_jvalue::{JValue, Object};
+use fairdb_db::{Doc, Error, Validator};
+use fairdb_js::{FnId, Js};
+use fairdb_jvalue::{JValue, Object};
 
 pub mod jwt;
 pub mod password;
@@ -64,7 +64,7 @@ impl UserCtx {
 pub struct Access {
     pub names: Vec<String>,
     pub roles: Vec<String>,
-    /// Everyone, anonymous requests included (`"public": true`; LoungeDB's `readers` only).
+    /// Everyone, anonymous requests included (`"public": true`; FairDB's `readers` only).
     pub public: bool,
 }
 
@@ -96,7 +96,7 @@ impl Access {
 
 /// A database's `_security`: `couch_db:check_is_admin/1` and `check_is_member/1`.
 ///
-/// LoungeDB adds `readers`: who may read but not write. With it, members are the writers
+/// FairDB adds `readers`: who may read but not write. With it, members are the writers
 /// (they read too), and no members means only admins write, not everyone.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Security {
@@ -174,10 +174,10 @@ thread_local! {
     static JS: RefCell<Option<(Js, HashMap<String, FnId>)>> = const { RefCell::new(None) };
 }
 
-fn js_error(e: lounge_js::Error) -> Error {
+fn js_error(e: fairdb_js::Error) -> Error {
     match e {
-        lounge_js::Error::Forbidden(m) => Error::Forbidden(m),
-        lounge_js::Error::Unauthorized(m) => Error::Unauthorized(m),
+        fairdb_js::Error::Forbidden(m) => Error::Forbidden(m),
+        fairdb_js::Error::Unauthorized(m) => Error::Unauthorized(m),
         other => Error::Forbidden(format!("validate_doc_update failed: {other}")),
     }
 }
@@ -199,7 +199,7 @@ fn run_validate(src: &str, new: &str, old: &str, ctx: &str, sec: &str) -> Result
             }
         };
         match js.validate(f, new, old, ctx, sec) {
-            Err(lounge_js::Error::Timeout) => {
+            Err(fairdb_js::Error::Timeout) => {
                 // the context may be broken: start afresh next time
                 *slot = None;
                 Err(Error::Forbidden("validate_doc_update failed: timed out".into()))
@@ -245,7 +245,7 @@ pub struct DdocValidator {
     pub db: String,
     /// Query-language design documents' `validate_doc_update` selectors, matched against
     /// `{"newDoc": ..., "oldDoc": ...}` (`mango_native_proc`).
-    pub selectors: Vec<(String, lounge_mango::Selector)>,
+    pub selectors: Vec<(String, fairdb_mango::Selector)>,
 }
 
 impl DdocValidator {
@@ -262,7 +262,7 @@ impl DdocValidator {
             .iter()
             .filter(|(_, body)| body.get("language").and_then(JValue::as_str) == Some("query"))
             .filter_map(|(id, body)| match body.get("validate_doc_update") {
-                Some(v @ JValue::Object(_)) => lounge_mango::Selector::parse(v).ok().map(|s| (id.clone(), s)),
+                Some(v @ JValue::Object(_)) => fairdb_mango::Selector::parse(v).ok().map(|s| (id.clone(), s)),
                 _ => None,
             })
             .collect();

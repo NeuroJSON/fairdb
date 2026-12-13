@@ -2,9 +2,9 @@
 
 use std::ops::Bound;
 
-use lounge_db::{AllDocsQuery, Database, Doc, UpdateOptions};
-use lounge_revtree::Rev;
-use lounge_storage::{Reader, Table};
+use fairdb_db::{AllDocsQuery, Database, Doc, UpdateOptions};
+use fairdb_revtree::Rev;
+use fairdb_storage::{Reader, Table};
 
 fn doc(id: &str) -> Doc {
     Doc::from_json(serde_json::json!({ "_id": id }).into()).unwrap()
@@ -39,7 +39,7 @@ fn check(db: &Database, live: &[String]) {
 
 #[test]
 fn offsets_follow_updates_deletions_and_purges() {
-    let dir = std::env::temp_dir().join(format!("lounge-offsets-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fairdb-offsets-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("db.redb");
@@ -57,7 +57,7 @@ fn offsets_follow_updates_deletions_and_purges() {
             let mut d = doc(id);
             d.deleted = true;
             let r: Rev = r.clone().unwrap();
-            d.revs = lounge_db::Revs {
+            d.revs = fairdb_db::Revs {
                 start: r.pos,
                 ids: vec![r.id],
             };

@@ -11,7 +11,7 @@ use crate::util::ApiError;
 use axum::body::{Body, Bytes};
 use axum::http::{header, HeaderValue};
 use axum::response::Response;
-use lounge_jvalue::JValue;
+use fairdb_jvalue::JValue;
 use tokio::sync::mpsc;
 
 /// The size of a chunk.
@@ -61,17 +61,17 @@ impl Out {
 
     /// A BJData object key.
     pub fn key(&mut self, k: &str) {
-        lounge_bjdata::write_key(&mut self.buf, k);
+        fairdb_bjdata::write_key(&mut self.buf, k);
     }
 
     /// A BJData string.
     pub fn str(&mut self, v: &str) {
-        lounge_bjdata::write_string(&mut self.buf, v);
+        fairdb_bjdata::write_string(&mut self.buf, v);
     }
 
     /// Any value, in BJData.
     pub fn value(&mut self, v: &JValue) -> Result<(), ApiError> {
-        lounge_bjdata::encode_into(v, &lounge_bjdata::WriteOptions::storage(), &mut self.buf)
+        fairdb_bjdata::encode_into(v, &fairdb_bjdata::WriteOptions::storage(), &mut self.buf)
             .map_err(|e| ApiError::new(500, "internal_server_error", e.to_string()))
     }
 
@@ -99,8 +99,8 @@ impl From<Gone> for Stop {
     }
 }
 
-impl From<lounge_db::Error> for Stop {
-    fn from(e: lounge_db::Error) -> Stop {
+impl From<fairdb_db::Error> for Stop {
+    fn from(e: fairdb_db::Error) -> Stop {
         Stop::Err(e.into())
     }
 }

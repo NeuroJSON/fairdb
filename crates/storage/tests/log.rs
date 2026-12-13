@@ -3,14 +3,14 @@
 use std::ops::Bound;
 use std::path::PathBuf;
 
-use lounge_storage::{disk_size, log_files, remove_files, Reader, Store, Table, SPILL_MIN};
+use fairdb_storage::{disk_size, log_files, remove_files, Reader, Store, Table, SPILL_MIN};
 
 const S: Table = Table::spilled("s");
 /// The same table, read and written as before the value log: no spilling.
 const S_PLAIN: Table = Table::new("s");
 
 fn dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("lounge-log-{name}-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("fairdb-log-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
@@ -61,7 +61,7 @@ fn large_values_go_to_the_log_and_read_back() {
         let w = s.write().unwrap();
         {
             let mut wr = w.writer();
-            lounge_storage::Write::put(&mut wr, S, b"f", &big(9000, 4)).unwrap();
+            fairdb_storage::Write::put(&mut wr, S, b"f", &big(9000, 4)).unwrap();
             assert_eq!(wr.get(S, b"f").unwrap().unwrap(), big(9000, 4));
             assert_eq!(wr.get(S, b"e").unwrap().unwrap(), want[4].1);
         }
@@ -166,7 +166,7 @@ fn large_values_from_before_the_log_move_to_it_when_compacted() {
             w.put(S_PLAIN, &[i], &big((1 << 20) + 1, i)).unwrap();
         }
         w.put(S_PLAIN, b"small", b"x").unwrap();
-        w.clear(Table::new("lounge_log")).unwrap();
+        w.clear(Table::new("fairdb_log")).unwrap();
         w.commit().unwrap();
     }
     let mut s = Store::open(&p).unwrap();

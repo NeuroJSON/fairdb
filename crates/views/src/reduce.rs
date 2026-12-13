@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use lounge_jvalue::{JValue, Object};
+use fairdb_jvalue::{JValue, Object};
 
 use crate::Error;
 
@@ -73,14 +73,14 @@ impl Reduce {
 fn ranked(values: impl Iterator<Item = JValue>, n: usize, top: bool) -> JValue {
     let mut all: Vec<JValue> = values.collect();
     all.sort_by(|a, b| {
-        let o = lounge_collate::compare(a, b);
+        let o = fairdb_collate::compare(a, b);
         if top {
             o.reverse()
         } else {
             o
         }
     });
-    all.dedup_by(|a, b| lounge_collate::compare(a, b).is_eq());
+    all.dedup_by(|a, b| fairdb_collate::compare(a, b).is_eq());
     all.truncate(n);
     JValue::Array(all)
 }
@@ -91,12 +91,12 @@ fn ranked(values: impl Iterator<Item = JValue>, n: usize, top: bool) -> JValue {
 /// id's bytes (a bare key by its collation).
 fn key_id_order(a: &JValue, b: &JValue) -> std::cmp::Ordering {
     match (a, b) {
-        (JValue::Array(x), JValue::Array(y)) if x.len() == 2 && y.len() == 2 => lounge_collate::compare(&x[0], &y[0])
+        (JValue::Array(x), JValue::Array(y)) if x.len() == 2 && y.len() == 2 => fairdb_collate::compare(&x[0], &y[0])
             .then_with(|| match (&x[1], &y[1]) {
                 (JValue::Str(i), JValue::Str(j)) => i.as_bytes().cmp(j.as_bytes()),
-                (i, j) => lounge_collate::compare(i, j),
+                (i, j) => fairdb_collate::compare(i, j),
             }),
-        _ => lounge_collate::compare(a, b),
+        _ => fairdb_collate::compare(a, b),
     }
 }
 
@@ -321,7 +321,7 @@ pub fn builtin(r: &Reduce, keys: &[JValue], values: &[JValue], rereduce: bool) -
                 }
                 Ok(JValue::Array(all.into_iter().map(|s| JValue::Str(s.into())).collect()))
             } else {
-                let set: HashSet<String> = keys.iter().map(|k| hex(&lounge_collate::sort_key(k))).collect();
+                let set: HashSet<String> = keys.iter().map(|k| hex(&fairdb_collate::sort_key(k))).collect();
                 Ok(JValue::Array(set.into_iter().map(|s| JValue::Str(s.into())).collect()))
             }
         }
@@ -349,12 +349,12 @@ pub fn builtin(r: &Reduce, keys: &[JValue], values: &[JValue], rereduce: bool) -
                 Ok(first_last(keys.iter().cloned().zip(values.iter().cloned()), last))
             }
         }
-        Reduce::Js(_) => unreachable!("JS reduces run in lounge-js"),
+        Reduce::Js(_) => unreachable!("JS reduces run in fairdb-js"),
     }
 }
 
 fn hex(b: &[u8]) -> String {
-    lounge_revtree::rev::hex(b)
+    fairdb_revtree::rev::hex(b)
 }
 
 /// The value a reduction shows (`finalize/2`): `_approx_count_distinct` keeps the distinct keys

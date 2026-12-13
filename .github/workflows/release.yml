@@ -53,7 +53,7 @@ jobs:
             dnf install -y -q gcc gcc-c++ make >/dev/null
             curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default-toolchain $RELEASE_TOOLCHAIN
             . \$HOME/.cargo/env
-            cargo build --release --locked -p loungedb
+            cargo build --release --locked -p fairdb
             chown -R $(id -u):$(id -g) target"
       - name: packaging tools
         run: sudo apt-get update -qq && sudo apt-get install -y -qq rpm file binutils
@@ -62,29 +62,29 @@ jobs:
           name: fauxton
           path: www
       - name: packages
-        run: packaging/linux/build.sh target/release/loungedb www dist
+        run: packaging/linux/build.sh target/release/fairdb www dist
       - name: smoke test (the tar file, then the .deb as a service)
         run: |
           set -eux
-          objdump -T target/release/loungedb | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
-          mkdir t && tar -C t -xzf dist/loungedb-*-linux-*.tar.gz
-          bin=$(echo t/loungedb-*/bin/loungedb)
+          objdump -T target/release/fairdb | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
+          mkdir t && tar -C t -xzf dist/fairdb-*-linux-*.tar.gz
+          bin=$(echo t/fairdb-*/bin/fairdb)
           "$bin" --data t/data --admin adm:pw 2>t/err & sleep 2
           curl -fsS -m 10 http://127.0.0.1:5984/_up
           curl -fsS -m 10 -o /dev/null http://127.0.0.1:5984/_utils/
           kill -TERM %1; wait
-          sudo apt-get install -y -qq ./dist/loungedb_*.deb
-          sudo systemctl start loungedb && sleep 2
+          sudo apt-get install -y -qq ./dist/fairdb_*.deb
+          sudo systemctl start fairdb && sleep 2
           curl -fsS -m 10 http://127.0.0.1:5984/_up
           curl -fsS -m 10 -o /dev/null http://127.0.0.1:5984/_utils/
-          sudo systemctl stop loungedb
-          sudo apt-get remove -y -qq loungedb
+          sudo systemctl stop fairdb
+          sudo apt-get remove -y -qq fairdb
       - name: smoke test (the .rpm on Rocky Linux 8)
         run: |
           docker run --rm -v "$PWD/dist:/dist:ro" rockylinux:8 bash -c "
             set -e
-            dnf install -y -q /dist/loungedb-*.rpm
-            su -s /bin/sh loungedb -c 'loungedb --config /etc/loungedb/loungedb.ini --data /var/lib/loungedb' 2>/tmp/err &
+            dnf install -y -q /dist/fairdb-*.rpm
+            su -s /bin/sh fairdb -c 'fairdb --config /etc/fairdb/fairdb.ini --data /var/lib/fairdb' 2>/tmp/err &
             sleep 2
             curl -fsS -m 10 http://127.0.0.1:5984/_up
             curl -fsS -m 10 -o /dev/null http://127.0.0.1:5984/_utils/"
@@ -106,26 +106,26 @@ jobs:
       - name: build (arm64 and x86_64, joined)
         run: |
           set -eux
-          cargo build --release --locked -p loungedb --target aarch64-apple-darwin
-          cargo build --release --locked -p loungedb --target x86_64-apple-darwin
-          lipo -create -output loungedb \
-            target/aarch64-apple-darwin/release/loungedb target/x86_64-apple-darwin/release/loungedb
-          lipo -info loungedb
+          cargo build --release --locked -p fairdb --target aarch64-apple-darwin
+          cargo build --release --locked -p fairdb --target x86_64-apple-darwin
+          lipo -create -output fairdb \
+            target/aarch64-apple-darwin/release/fairdb target/x86_64-apple-darwin/release/fairdb
+          lipo -info fairdb
       - uses: actions/download-artifact@v4
         with:
           name: fauxton
           path: www
       - name: packages
-        run: packaging/macos/build.sh loungedb www dist
+        run: packaging/macos/build.sh fairdb www dist
       - name: smoke test (the installer, then the service)
         run: |
           set -eux
-          sudo installer -pkg dist/loungedb-*-macos-universal.pkg -target /
-          /usr/local/bin/loungedb --version 2>&1 | grep -q loungedb
-          sudo launchctl bootstrap system /Library/LaunchDaemons/org.neurojson.loungedb.plist
+          sudo installer -pkg dist/fairdb-*-macos-universal.pkg -target /
+          /usr/local/bin/fairdb --version 2>&1 | grep -q fairdb
+          sudo launchctl bootstrap system /Library/LaunchDaemons/org.neurojson.fairdb.plist
           for _ in $(seq 10); do curl -fsS -m 5 http://127.0.0.1:5984/_up && break; sleep 1; done
           curl -fsS -m 10 -o /dev/null http://127.0.0.1:5984/_utils/
-          sudo launchctl bootout system/org.neurojson.loungedb
+          sudo launchctl bootout system/org.neurojson.fairdb
       - uses: actions/upload-artifact@v4
         with:
           name: macos
@@ -141,7 +141,7 @@ jobs:
         with:
           toolchain: ${{ env.RELEASE_TOOLCHAIN }}
       - name: build
-        run: cargo build --release --locked -p loungedb
+        run: cargo build --release --locked -p fairdb
       - uses: actions/download-artifact@v4
         with:
           name: fauxton
@@ -155,13 +155,13 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
-          Copy-Item target\release\loungedb.exe dist\windows\
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" packaging\windows\loungedb.iss
+          Copy-Item target\release\fairdb.exe dist\windows\
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" packaging\windows\fairdb.iss
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          $zip = "loungedb-$version-windows-x86_64"
+          $zip = "fairdb-$version-windows-x86_64"
           New-Item -ItemType Directory "dist\$zip" | Out-Null
           Copy-Item -Recurse dist\windows\* "dist\$zip\"
-          Copy-Item packaging\loungedb.ini, README.md, LICENSE, NOTICE "dist\$zip\"
+          Copy-Item packaging\fairdb.ini, README.md, LICENSE, NOTICE "dist\$zip\"
           Compress-Archive -Path "dist\$zip" -DestinationPath "dist\$zip.zip"
           Remove-Item -Recurse "dist\$zip", dist\windows
       - name: smoke test (installed for this user, started, asked)
@@ -170,12 +170,12 @@ jobs:
           $ErrorActionPreference = "Stop"
           $setup = Get-ChildItem dist\*-setup.exe | Select-Object -First 1
           Start-Process -Wait -FilePath $setup.FullName -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/CURRENTUSER", "/TASKS=addtopath", "/NORUN"
-          $app = "$env:LOCALAPPDATA\Programs\LoungeDB"
-          if (-not (Test-Path "$app\loungedb.exe")) { throw "not installed in $app" }
+          $app = "$env:LOCALAPPDATA\Programs\FairDB"
+          if (-not (Test-Path "$app\fairdb.exe")) { throw "not installed in $app" }
           if (-not (Test-Path "$app\share\www\index.html")) { throw "no Fauxton in $app" }
           $path = [Environment]::GetEnvironmentVariable("Path", "User")
           if ($path -notlike "*$app*") { throw "not on the PATH: $path" }
-          $p = Start-Process -PassThru -FilePath "$app\loungedb.exe" -ArgumentList "--config", "`"$app\loungedb.ini`"", "--data", "`"$env:LOCALAPPDATA\LoungeDB\data`""
+          $p = Start-Process -PassThru -FilePath "$app\fairdb.exe" -ArgumentList "--config", "`"$app\fairdb.ini`"", "--data", "`"$env:LOCALAPPDATA\FairDB\data`""
           Start-Sleep 3
           (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:5984/_up).Content
           (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:5984/_utils/).StatusCode
@@ -211,4 +211,4 @@ jobs:
           version=${GITHUB_REF_NAME#v}
           # this version's part of the changelog
           awk -v v="$version" '$0 ~ "^## \\[" v "\\]" {on=1; next} /^## \[/ {on=0} on' CHANGELOG.md > notes.md
-          gh release create "$GITHUB_REF_NAME" --draft --title "LoungeDB $version" --notes-file notes.md dist/*
+          gh release create "$GITHUB_REF_NAME" --draft --title "FairDB $version" --notes-file notes.md dist/*

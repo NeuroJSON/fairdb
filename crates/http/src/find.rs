@@ -14,15 +14,15 @@ use std::time::Instant;
 use axum::http::Method;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use lounge_collate::{write_sort_key, Collation};
-use lounge_db::{AllDocsQuery, OpenOptions, UpdateOptions};
-use lounge_jvalue::{JValue, Object};
-use lounge_mango::{Cond, Selector};
-use lounge_revtree::Rev;
-use lounge_views::{push_doc_id, Update, ViewQuery, ViewResult};
+use fairdb_collate::{write_sort_key, Collation};
+use fairdb_db::{AllDocsQuery, OpenOptions, UpdateOptions};
+use fairdb_jvalue::{JValue, Object};
+use fairdb_mango::{Cond, Selector};
+use fairdb_revtree::Rev;
+use fairdb_views::{push_doc_id, Update, ViewQuery, ViewResult};
 use md5::{Digest, Md5};
 
-use lounge_search::analyzer::Flavor;
+use fairdb_search::analyzer::Flavor;
 
 use crate::couch::{Couch, DbHandle};
 use crate::mango_text::TextIndex;
@@ -33,7 +33,7 @@ fn mango_error(status: u16, error: &str, reason: impl Into<String>) -> ApiError 
 }
 
 fn hex(b: &[u8]) -> String {
-    lounge_revtree::rev::hex(b)
+    fairdb_revtree::rev::hex(b)
 }
 
 /// A json index.
@@ -315,7 +315,7 @@ fn delete_index(
         d.deleted = true;
     }
     let rev = d.rev().expect("a stored document");
-    d.revs = lounge_db::Revs {
+    d.revs = fairdb_db::Revs {
         start: rev.pos,
         ids: vec![rev.id],
     };
@@ -432,7 +432,7 @@ fn create_index(couch: &Couch, h: &DbHandle, req: &Req) -> ApiResult {
     ]);
     let mut doc = match h.db.get_doc(&ix.ddoc, None) {
         Ok(d) => d,
-        Err(_) => lounge_db::Doc {
+        Err(_) => fairdb_db::Doc {
             id: ix.ddoc.clone(),
             ..Default::default()
         },
@@ -473,7 +473,7 @@ fn create_index(couch: &Couch, h: &DbHandle, req: &Req) -> ApiResult {
     }
     views.insert(ix.name.as_str().into(), view);
     if let Some(rev) = doc.rev() {
-        doc.revs = lounge_db::Revs {
+        doc.revs = fairdb_db::Revs {
             start: rev.pos,
             ids: vec![rev.id],
         };
@@ -514,7 +514,7 @@ struct Find {
     doc_filter: Option<crate::access::DocFilter>,
 }
 
-/// LoungeDB's `"folder"` (with `"depth"` and `"delimiter"`) in a `_find` body: the selector
+/// FairDB's `"folder"` (with `"depth"` and `"delimiter"`) in a `_find` body: the selector
 /// and-ed with `_id` beginning with the folder's path (which reads only that range of ids),
 /// and, with a depth, no more levels than that below it.
 pub fn with_folder(selector: JValue, body: &Object) -> Result<JValue, ApiError> {
@@ -719,7 +719,7 @@ enum Plan {
 fn plan(h: &DbHandle, f: &Find) -> Result<(Plan, Option<String>), ApiError> {
     let conj = f.selector.conjuncts();
     let conds_on = |field: &str| -> Vec<&Cond> {
-        let path = lounge_mango::split_field(field);
+        let path = fairdb_mango::split_field(field);
         conj.iter()
             .filter(|(p, _)| *p == path.as_slice())
             .map(|(_, c)| *c)
@@ -734,7 +734,7 @@ fn plan(h: &DbHandle, f: &Find) -> Result<(Plan, Option<String>), ApiError> {
             sort_fields.contains(&fname.as_str())
                 || fname == "_id"
                 || fname == "_rev"
-                || f.selector.requires(&lounge_mango::split_field(fname))
+                || f.selector.requires(&fairdb_mango::split_field(fname))
         });
         // ... and the sort, can_use_sort/3: after columns the selector holds constant, the sort
         // fields are the next columns
@@ -969,14 +969,14 @@ fn index_bounds(
 fn project(doc: &Object, fields: &[String]) -> Object {
     let mut out = Object::new();
     for f in fields {
-        let path = lounge_mango::split_field(f);
+        let path = fairdb_mango::split_field(f);
         // the first step in the document, the rest in its value (no copy of the document)
         let Some((first, rest)) = path.split_first() else {
             continue;
         };
         let Some(v) = doc
             .get(first.as_str())
-            .and_then(|x| lounge_mango::get(x, rest))
+            .and_then(|x| fairdb_mango::get(x, rest))
             .cloned()
         else {
             continue;
@@ -1013,7 +1013,7 @@ fn raw_field_paths(f: &Find) -> Option<Vec<Vec<String>>> {
     f.fields
         .as_ref()
         .filter(|fs| !fs.is_empty())
-        .map(|fs| fs.iter().map(|x| lounge_mango::split_field(x)).collect::<Vec<_>>())
+        .map(|fs| fs.iter().map(|x| fairdb_mango::split_field(x)).collect::<Vec<_>>())
         .filter(|ps: &Vec<Vec<String>>| {
             ps.iter()
                 .all(|p| !p.is_empty() && p.iter().all(|s| s.is_empty() || !s.bytes().all(|c| c.is_ascii_digit())))
@@ -1035,8 +1035,8 @@ fn covers(cols: &[String], f: &Find) -> bool {
     match &f.fields {
         Some(fields) if !fields.is_empty() => {
             // compared as paths: `a\.b.c` (a name with a dot) is the selector's ["a.b", "c"]
-            let cols: Vec<Vec<String>> = cols.iter().map(|c| lounge_mango::split_field(c)).collect();
-            let mut needed: Vec<Vec<String>> = fields.iter().map(|x| lounge_mango::split_field(x)).collect();
+            let cols: Vec<Vec<String>> = cols.iter().map(|c| fairdb_mango::split_field(c)).collect();
+            let mut needed: Vec<Vec<String>> = fields.iter().map(|x| fairdb_mango::split_field(x)).collect();
             needed.extend(f.selector.paths());
             needed
                 .iter()
@@ -1053,7 +1053,7 @@ fn doc_of_row(ix: &Index, key: &JValue, id: &str) -> JValue {
     doc.insert("_id".into(), s(id));
     if let JValue::Array(values) = key {
         for ((field, _), v) in ix.fields.iter().zip(values) {
-            let path = lounge_mango::split_field(field);
+            let path = fairdb_mango::split_field(field);
             let mut at = &mut doc;
             for (i, step) in path.iter().enumerate() {
                 if i + 1 == path.len() {
@@ -1106,11 +1106,11 @@ fn run(h: &DbHandle, f: &Find, p: &Plan) -> Result<Run, ApiError> {
             ..Default::default()
         };
         // `fields` of plain values are read from the stored bytes; other matches are opened
-        let ro = lounge_bjdata::ReadOptions::default();
+        let ro = fairdb_bjdata::ReadOptions::default();
         let paths: Option<Vec<Vec<String>>> = f
             .fields
             .as_ref()
-            .map(|fs| fs.iter().map(|x| lounge_mango::split_field(x)).collect());
+            .map(|fs| fs.iter().map(|x| fairdb_mango::split_field(x)).collect());
         let simple = paths.as_ref().is_some_and(|ps| {
             ps.iter().all(|p| {
                 !p.is_empty()
@@ -1128,8 +1128,8 @@ fn run(h: &DbHandle, f: &Find, p: &Plan) -> Result<Run, ApiError> {
                         let v = if p.len() == 1 && p[0] == "_id" {
                             Some(s(&id))
                         } else {
-                            let steps: Vec<lounge_bjdata::Step> =
-                                p.iter().map(|x| lounge_bjdata::Step::Key(x)).collect();
+                            let steps: Vec<fairdb_bjdata::Step> =
+                                p.iter().map(|x| fairdb_bjdata::Step::Key(x)).collect();
                             raw.get_path(&steps, &ro).ok().flatten()
                         };
                         if let Some(v) = v {
@@ -1142,14 +1142,14 @@ fn run(h: &DbHandle, f: &Find, p: &Plan) -> Result<Run, ApiError> {
                     } else {
                         match h.db.open_doc(&id, &o) {
                             Ok(d) => JValue::Object(d),
-                            Err(lounge_db::Error::NotFound(_)) => continue,
+                            Err(fairdb_db::Error::NotFound(_)) => continue,
                             Err(e) => return Err(e.into()),
                         }
                     }
                 }
                 crate::mango_text::Match::Raw(id, _) => match h.db.open_doc(&id, &o) {
                     Ok(d) => JValue::Object(d),
-                    Err(lounge_db::Error::NotFound(_)) => continue,
+                    Err(fairdb_db::Error::NotFound(_)) => continue,
                     Err(e) => return Err(e.into()),
                 },
                 crate::mango_text::Match::Doc(d) => d,
@@ -1216,7 +1216,7 @@ fn run(h: &DbHandle, f: &Find, p: &Plan) -> Result<Run, ApiError> {
             let raw = raw_field_paths(f).filter(|ps| {
                 !covering && !f.conflicts && ps.iter().all(no_rev) && f.selector.paths().iter().all(no_rev)
             });
-            let ro = lounge_bjdata::ReadOptions::default();
+            let ro = fairdb_bjdata::ReadOptions::default();
             let mut to_open: Vec<(usize, String)> = Vec::new();
             // a first page of what is wanted (and the row after), larger ones after it
             let mut lim = want.saturating_add(1).min(PAGE);
@@ -1235,7 +1235,7 @@ fn run(h: &DbHandle, f: &Find, p: &Plan) -> Result<Run, ApiError> {
                 };
                 let n = rows.len() as u64;
                 // documents are read a run of rows at a time, in one snapshot each
-                let mut fetched: std::collections::VecDeque<Result<Object, lounge_db::Error>> = Default::default();
+                let mut fetched: std::collections::VecDeque<Result<Object, fairdb_db::Error>> = Default::default();
                 for (i, row) in rows.iter().enumerate() {
                     keys_examined += 1;
                     if let Some(paths) = &raw {
@@ -1251,8 +1251,8 @@ fn run(h: &DbHandle, f: &Find, p: &Plan) -> Result<Run, ApiError> {
                             match path {
                                 [p] if p == "_id" => Some(s(id)),
                                 _ => {
-                                    let steps: Vec<lounge_bjdata::Step> =
-                                        path.iter().map(|p| lounge_bjdata::Step::Key(p)).collect();
+                                    let steps: Vec<fairdb_bjdata::Step> =
+                                        path.iter().map(|p| fairdb_bjdata::Step::Key(p)).collect();
                                     fields.get_path(&steps, &ro).ok().flatten()
                                 }
                             }
@@ -1348,7 +1348,7 @@ fn run(h: &DbHandle, f: &Find, p: &Plan) -> Result<Run, ApiError> {
                 for ((at, _), d) in to_open.iter().zip(h.db.open_docs(&ids, &o)?) {
                     match d {
                         Ok(doc) => matched[*at].1 = JValue::Object(doc),
-                        Err(lounge_db::Error::NotFound(_)) => gone.push(*at),
+                        Err(fairdb_db::Error::NotFound(_)) => gone.push(*at),
                         Err(e) => return Err(e.into()),
                     }
                 }
@@ -1374,7 +1374,7 @@ fn run(h: &DbHandle, f: &Find, p: &Plan) -> Result<Run, ApiError> {
             }
             // the stored fields are matched as they are; only matches are rendered
             let mut hits: Vec<(String, Option<Rev>)> = Vec::new();
-            let ro = lounge_bjdata::ReadOptions::default();
+            let ro = fairdb_bjdata::ReadOptions::default();
             // with `fields`, the matches' fields are read from the stored bytes too, rather
             // than rendering each whole document to keep a few of its fields (a field that
             // holds array data, or a step that may index an array, is rendered as before)
@@ -1384,7 +1384,7 @@ fn run(h: &DbHandle, f: &Find, p: &Plan) -> Result<Run, ApiError> {
             // each document matched (and its fields read) on several threads, a run at a
             // time; the matches are counted in order: None when it does not match, else its
             // projection when its fields render as stored
-            let eval = |id: &str, rev: &Rev, fields: &lounge_db::RawFields<'_>| -> Option<Option<Object>> {
+            let eval = |id: &str, rev: &Rev, fields: &fairdb_db::RawFields<'_>| -> Option<Option<Object>> {
                 // design documents are not query results (mango_cursor)
                 if id.starts_with("_design/") {
                     return None;
@@ -1395,8 +1395,8 @@ fn run(h: &DbHandle, f: &Find, p: &Plan) -> Result<Run, ApiError> {
                         [p] if p == "_id" => Some(s(id)),
                         [p] if p == "_rev" => Some(s(rev.to_string())),
                         _ => {
-                            let steps: Vec<lounge_bjdata::Step> =
-                                path.iter().map(|p| lounge_bjdata::Step::Key(p)).collect();
+                            let steps: Vec<fairdb_bjdata::Step> =
+                                path.iter().map(|p| fairdb_bjdata::Step::Key(p)).collect();
                             fields.get_path(&steps, &ro).ok().flatten()
                         }
                     }
@@ -1460,7 +1460,7 @@ fn run(h: &DbHandle, f: &Find, p: &Plan) -> Result<Run, ApiError> {
                 };
                 match doc {
                     Ok(doc) => matched.push((JValue::Array(vec![s(id)]), JValue::Object(doc))),
-                    Err(lounge_db::Error::NotFound(_)) => {}
+                    Err(fairdb_db::Error::NotFound(_)) => {}
                     Err(e) => return Err(e.into()),
                 }
             }
@@ -1514,7 +1514,7 @@ pub fn find_value(h: &DbHandle, req: &Req) -> Result<JValue, ApiError> {
     let (p, warning) = plan(h, &f)?;
     let r = run(h, &f, &p)?;
     let n = r.docs.len();
-    // LoungeDB: `"sizes": true`, each document's size, in the order of `docs`
+    // FairDB: `"sizes": true`, each document's size, in the order of `docs`
     let sizes = match req.json_object()?.get("sizes") {
         Some(JValue::Bool(true)) => Some(
             r.docs

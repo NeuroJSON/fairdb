@@ -10,7 +10,7 @@
 //! Scalars lose their BJData width: integers become `Int`/`UInt`, and `h`/`d` floats become the
 //! `f64` of their shortest decimal text, so a single-precision 0.1 reads back as 0.1.
 
-use lounge_jvalue::{DType, JValue, NdArray, Object, Order};
+use fairdb_jvalue::{DType, JValue, NdArray, Object, Order};
 
 use crate::{f16_to_f32, f32_to_f64_shortest, Error};
 
@@ -931,7 +931,7 @@ impl<'a> Reader<'a> {
             b'Z' => out.extend_from_slice(b"null"),
             b'T' => out.extend_from_slice(b"true"),
             b'F' => out.extend_from_slice(b"false"),
-            b'S' => lounge_jvalue::write_json_str(self.text().ok()?, out),
+            b'S' => fairdb_jvalue::write_json_str(self.text().ok()?, out),
             b'[' => self.json_array(out)?,
             b'{' => {
                 out.push(b'{');
@@ -1004,7 +1004,7 @@ impl<'a> Reader<'a> {
             if keys.len > 1 {
                 out.push(b',');
             }
-            lounge_jvalue::write_json_str(key, out);
+            fairdb_jvalue::write_json_str(key, out);
             out.push(b':');
             if t != 0 {
                 r.number_of(t).ok()?.write_json(out);

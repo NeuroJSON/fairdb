@@ -4,9 +4,9 @@
 //!
 //! Stored in the `by_id` table in a small binary form ([`FullDocInfo::encode`]).
 
-use lounge_revtree::keytree::{self, Node, Tree, TreeValue};
-use lounge_revtree::rev::{self, LeafRev};
-use lounge_revtree::{Rev, RevId, RevTree};
+use fairdb_revtree::keytree::{self, Node, Tree, TreeValue};
+use fairdb_revtree::rev::{self, LeafRev};
+use fairdb_revtree::{Rev, RevId, RevTree};
 
 use crate::Error;
 
@@ -20,7 +20,7 @@ pub struct Leaf {
     /// Size of the stored body, bytes.
     pub size: u64,
     /// When it was written (ms since 1970), here or, for a revision replicated from another
-    /// LoungeDB, where it was made; 0: unknown (written before times were kept).
+    /// FairDB, where it was made; 0: unknown (written before times were kept).
     pub time: u64,
 }
 
@@ -494,7 +494,7 @@ mod tests {
         let ids: Vec<RevId> = (0..2000)
             .map(|i| RevId::from_bytes(format!("{i}").as_bytes()))
             .collect();
-        let t = lounge_revtree::rev::revs_to_path(2000, &ids, leaf(false, 1), RevValue::Missing);
+        let t = fairdb_revtree::rev::revs_to_path(2000, &ids, leaf(false, 1), RevValue::Missing);
         let info = FullDocInfo {
             id: "d".into(),
             tree: vec![t],

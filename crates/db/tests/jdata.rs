@@ -5,11 +5,11 @@ use std::path::Path;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use lounge_db::{jdata, Database, Doc, OpenOptions, UpdateOptions};
-use lounge_jvalue::JValue;
+use fairdb_db::{jdata, Database, Doc, OpenOptions, UpdateOptions};
+use fairdb_jvalue::JValue;
 use serde_json::{json, Value};
 
-fn put(db: &Database, v: &Value) -> lounge_revtree::Rev {
+fn put(db: &Database, v: &Value) -> fairdb_revtree::Rev {
     let doc = Doc::from_json(v.clone().into()).unwrap();
     db.update_docs(vec![doc], UpdateOptions::default())
         .unwrap()
@@ -99,7 +99,7 @@ fn what_stays_in_the_body() {
 
 #[test]
 fn revisions_share_unchanged_tiles() {
-    let dir = std::env::temp_dir().join(format!("lounge-jdata-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fairdb-jdata-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("j.redb");
     let db = Database::open("j", &path).unwrap();
@@ -184,7 +184,7 @@ fn replicated_documents_keep_their_form() {
 #[test]
 fn typed_arrays_render_as_jdai_writes_jdata_json() {
     let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/bjdata/out");
-    let typed = lounge_bjdata::decode(&std::fs::read(out.join("typed.bjd")).unwrap()).unwrap();
+    let typed = fairdb_bjdata::decode(&std::fs::read(out.join("typed.bjd")).unwrap()).unwrap();
     let want: Value = serde_json::from_slice(&std::fs::read(out.join("typed.jdata.json")).unwrap()).unwrap();
     let db = Database::in_memory("t").unwrap();
     let mut o = typed.as_object().unwrap().clone();

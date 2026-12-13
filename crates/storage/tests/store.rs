@@ -1,6 +1,6 @@
 use std::ops::Bound::{self, Excluded, Included, Unbounded};
 
-use lounge_storage::{Reader, Store, Table};
+use fairdb_storage::{Reader, Store, Table};
 
 const T: Table = Table::new("t");
 const U: Table = Table::new("u");
@@ -110,7 +110,7 @@ fn uncommitted_changes_are_discarded() {
 
 #[test]
 fn files_persist_and_compact() {
-    let dir = std::env::temp_dir().join(format!("lounge-storage-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fairdb-storage-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("db.redb");
     {
@@ -155,7 +155,7 @@ fn readers_run_beside_the_writer() {
 
 #[test]
 fn readers_reused_see_every_commit() {
-    let dir = std::env::temp_dir().join(format!("lounge-idle-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fairdb-idle-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut s = Store::open(dir.join("s.redb")).unwrap();
@@ -198,7 +198,7 @@ fn readers_reused_see_every_commit() {
 fn group_commits_from_many_writers_are_all_kept() {
     // writers committing at once share disk syncs (see `Group`): every commit must be there
     // after the file is closed and opened again, and a compaction still runs afterwards
-    let dir = std::env::temp_dir().join(format!("lounge-group-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fairdb-group-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("g.redb");

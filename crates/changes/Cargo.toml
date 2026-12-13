@@ -1,5 +1,5 @@
 [package]
-name = "lounge-changes"
+name = "fairdb-changes"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

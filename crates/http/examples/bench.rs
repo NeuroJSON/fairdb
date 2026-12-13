@@ -1,6 +1,6 @@
 //! Throughput of the main paths, in-process (no sockets), on a database file.
 //!
-//!   cargo run --release -p lounge-http --example bench [N]
+//!   cargo run --release -p fairdb-http --example bench [N]
 //!
 //! N documents (default 20000) of a few fields each; prints one line per measurement.
 
@@ -8,8 +8,8 @@ use std::time::Instant;
 
 use axum::body::Body;
 use axum::http::Request;
+use fairdb_http::{router, Config, Couch};
 use http_body_util::BodyExt;
-use lounge_http::{router, Config, Couch};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -64,7 +64,7 @@ fn doc(i: usize) -> Value {
 #[tokio::main]
 async fn main() {
     let n: usize = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(20_000);
-    let dir = std::env::temp_dir().join(format!("lounge-bench-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fairdb-bench-{}", std::process::id()));
     let couch = Couch::new(Config {
         data_dir: Some(dir.clone()),
         ..Default::default()

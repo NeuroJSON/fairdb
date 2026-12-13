@@ -4,8 +4,8 @@
 
 use axum::body::Body;
 use axum::http::Request;
+use fairdb_http::{router, Config, Couch};
 use http_body_util::BodyExt;
-use lounge_http::{router, Config, Couch};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -27,7 +27,7 @@ struct Dir(std::path::PathBuf);
 
 impl Dir {
     fn new(name: &str) -> Dir {
-        let p = std::env::temp_dir().join(format!("lounge-ondisk-{}-{name}", std::process::id()));
+        let p = std::env::temp_dir().join(format!("fairdb-ondisk-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
         Dir(p)

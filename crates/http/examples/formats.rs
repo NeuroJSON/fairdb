@@ -1,18 +1,18 @@
 //! The same requests answered as JSON and as BJData (`Accept: application/bjdata`), and the
 //! same documents sent both ways, over HTTP on loopback:
 //!
-//!   cargo run --release -p lounge-http --example formats [seconds per measurement]
+//!   cargo run --release -p fairdb-http --example formats [seconds per measurement]
 //!
 //! For each request: the response's size, the latency with one client (p50) and the
 //! throughput with 16, and the time the client takes to decode the response (serde_json into
-//! a `serde_json::Value`, lounge-bjdata into a `JValue`: what a Rust client would do).
+//! a `serde_json::Value`, fairdb-bjdata into a `JValue`: what a Rust client would do).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
-use lounge_http::{router, Config, Couch};
-use lounge_jvalue::{DType, JValue, NdArray, Order};
+use fairdb_http::{router, Config, Couch};
+use fairdb_jvalue::{DType, JValue, NdArray, Order};
 use serde_json::{json, Value};
 
 #[global_allocator]
@@ -60,7 +60,7 @@ fn decode_us(body: &[u8], bjdata: bool) -> f64 {
     while Instant::now() < until || times.len() < 5 {
         let t = Instant::now();
         if bjdata {
-            std::hint::black_box(lounge_bjdata::decode(body).unwrap());
+            std::hint::black_box(fairdb_bjdata::decode(body).unwrap());
         } else {
             std::hint::black_box(serde_json::from_slice::<Value>(body).unwrap());
         }
@@ -183,7 +183,7 @@ fn typed_array_doc() -> Vec<u8> {
             }
         }
     }
-    let mut o = lounge_jvalue::Object::new();
+    let mut o = fairdb_jvalue::Object::new();
     o.insert("subject".into(), JValue::Str("sub-001".into()));
     o.insert("modality".into(), JValue::Str("T1w".into()));
     o.insert(
@@ -196,14 +196,14 @@ fn typed_array_doc() -> Vec<u8> {
             data,
         })),
     );
-    lounge_bjdata::encode(&JValue::Object(o), &lounge_bjdata::WriteOptions::default()).unwrap()
+    fairdb_bjdata::encode(&JValue::Object(o), &fairdb_bjdata::WriteOptions::default()).unwrap()
 }
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
 async fn main() {
     let secs: f64 = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(1.0);
     // the server, on a runtime of its own
-    let dir = std::env::temp_dir().join(format!("lounge-formats-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fairdb-formats-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let couch = Couch::new(Config {
         data_dir: Some(dir.clone()),
@@ -427,12 +427,12 @@ async fn main() {
                 o.remove("_rev");
                 serde_json::to_vec(&v).unwrap()
             } else {
-                let JValue::Object(mut o) = lounge_bjdata::decode(&got).unwrap() else {
+                let JValue::Object(mut o) = fairdb_bjdata::decode(&got).unwrap() else {
                     panic!()
                 };
                 o.shift_remove("_id");
                 o.shift_remove("_rev");
-                lounge_bjdata::encode(&JValue::Object(o), &lounge_bjdata::WriteOptions::default()).unwrap()
+                fairdb_bjdata::encode(&JValue::Object(o), &fairdb_bjdata::WriteOptions::default()).unwrap()
             };
             let len = body.len();
             let body = Arc::new(body);

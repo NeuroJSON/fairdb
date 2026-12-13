@@ -4,9 +4,9 @@ use std::path::Path;
 
 use axum::body::Body;
 use axum::http::{HeaderMap, Request};
+use fairdb_http::{router, Couch};
+use fairdb_jvalue::{DType, JValue};
 use http_body_util::BodyExt;
-use lounge_http::{router, Couch};
-use lounge_jvalue::{DType, JValue};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -87,7 +87,7 @@ async fn jpath_reads_one_member() {
         Vec::new(),
     )
     .await;
-    assert!(matches!(lounge_bjdata::decode(&b).unwrap(), JValue::NdArray(_)));
+    assert!(matches!(fairdb_bjdata::decode(&b).unwrap(), JValue::NdArray(_)));
     assert_eq!(call(&app, "GET", "/db/vol/_jpath/$.nope", &[], Vec::new()).await.0, 404);
     assert_eq!(call(&app, "GET", "/db/vol/_jpath/nope", &[], Vec::new()).await.0, 400);
 }
@@ -133,7 +133,7 @@ async fn region_reads() {
         Vec::new(),
     )
     .await;
-    let JValue::NdArray(a) = lounge_bjdata::decode(&b).unwrap() else {
+    let JValue::NdArray(a) = fairdb_bjdata::decode(&b).unwrap() else {
         panic!("a typed array")
     };
     assert_eq!((a.dtype, a.dims.clone()), (DType::Float64, vec![1, 32, 16]));
@@ -234,15 +234,15 @@ async fn region_writes_make_revisions() {
     assert_eq!(call(&app, "PUT", &path, &[], vec![0; 64]).await.0, 409);
     let p2 = format!("/db/vol/_region/$.vol?rev={rev2}&r=0,0,0");
     assert_eq!(call(&app, "PUT", &p2, &[], vec![0; 7]).await.0, 400);
-    let wrong = lounge_bjdata::encode(
-        &JValue::NdArray(Box::new(lounge_jvalue::NdArray {
+    let wrong = fairdb_bjdata::encode(
+        &JValue::NdArray(Box::new(fairdb_jvalue::NdArray {
             dtype: DType::Int8,
             dims: vec![1],
-            order: lounge_jvalue::Order::RowMajor,
+            order: fairdb_jvalue::Order::RowMajor,
             complex: false,
             data: vec![1],
         })),
-        &lounge_bjdata::WriteOptions::storage(),
+        &fairdb_bjdata::WriteOptions::storage(),
     )
     .unwrap();
     assert_eq!(
@@ -251,15 +251,15 @@ async fn region_writes_make_revisions() {
             .0,
         400
     );
-    let right = lounge_bjdata::encode(
-        &JValue::NdArray(Box::new(lounge_jvalue::NdArray {
+    let right = fairdb_bjdata::encode(
+        &JValue::NdArray(Box::new(fairdb_jvalue::NdArray {
             dtype: DType::Float64,
             dims: vec![1],
-            order: lounge_jvalue::Order::RowMajor,
+            order: fairdb_jvalue::Order::RowMajor,
             complex: false,
             data: 9.5f64.to_le_bytes().to_vec(),
         })),
-        &lounge_bjdata::WriteOptions::storage(),
+        &fairdb_bjdata::WriteOptions::storage(),
     )
     .unwrap();
     assert_eq!(

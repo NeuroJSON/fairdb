@@ -1,5 +1,5 @@
 [package]
-name = "lounge-jdata"
+name = "fairdb-jdata"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -7,7 +7,7 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
-lounge-jvalue.workspace = true
+fairdb-jvalue.workspace = true
 flate2 = "1"
 zstd = "0.14"
 lz4_flex = "0.14"

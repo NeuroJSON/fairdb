@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use axum::http::Method;
-use lounge_jvalue::{JValue, Object};
+use fairdb_jvalue::{JValue, Object};
 
 use crate::access;
 use crate::api::db_info;
@@ -16,7 +16,7 @@ use crate::couch::Couch;
 use crate::util::{json, obj, s, ApiError, ApiResult, Req};
 
 /// The default node name.
-pub const NODE: &str = "loungedb@localhost";
+pub const NODE: &str = "fairdb@localhost";
 
 /// Sections of key/value settings.
 pub type Ini = BTreeMap<String, BTreeMap<String, String>>;
@@ -113,7 +113,7 @@ pub fn hot(couch: &Couch) -> Arc<Hot> {
             allow_jsonp: flag("chttpd", "allow_jsonp", false),
             users_db: get("chttpd_auth", "authentication_db")
                 .or_else(|| get("couch_httpd_auth", "authentication_db"))
-                .unwrap_or_else(|| lounge_auth::users::DB.to_string()),
+                .unwrap_or_else(|| fairdb_auth::users::DB.to_string()),
             has_admins: ini.get("admins").is_some_and(|m| !m.is_empty()),
         })
     });
@@ -233,7 +233,7 @@ pub fn node(couch: &Couch, rest: &[&str], req: &Req) -> ApiResult {
         ["_restart"] => Err(ApiError::new(
             501,
             "not_implemented",
-            "LoungeDB restarts by its process manager",
+            "FairDB restarts by its process manager",
         )),
         _ => Err(ApiError::not_found("unknown node endpoint")),
     }
@@ -286,7 +286,7 @@ fn config(couch: &Couch, path: &[&str], req: &Req) -> ApiResult {
             };
             // admins' passwords are kept hashed (couch_passwords via config's sensitive set)
             let v: Box<str> = if *sec == "admins" && !v.starts_with("-pbkdf2") && !v.starts_with("-hashed-") {
-                lounge_auth::password::hash_admin(v.trim(), couch.iterations()).into()
+                fairdb_auth::password::hash_admin(v.trim(), couch.iterations()).into()
             } else {
                 v.trim().into()
             };
@@ -356,10 +356,10 @@ pub fn cluster_setup(couch: &Couch, req: &Req) -> ApiResult {
             let get = |k: &str| body.get(k).and_then(JValue::as_str);
             let set_admin = || {
                 if let (Some(u), Some(p)) = (get("username"), get("password")) {
-                    let hashed = lounge_auth::password::hash_admin(p, couch.iterations());
+                    let hashed = fairdb_auth::password::hash_admin(p, couch.iterations());
                     // (a failure to save leaves the admin for this run only)
                     if let Err(e) = persist(couch, None, "admins", u, Some(&hashed)) {
-                        eprintln!("loungedb: {}", e.reason);
+                        eprintln!("fairdb: {}", e.reason);
                     }
                     with_ini(couch, |ini| {
                         ini.entry("admins".into()).or_default().insert(u.into(), hashed);
@@ -394,7 +394,7 @@ pub fn cluster_setup(couch: &Couch, req: &Req) -> ApiResult {
                     }
                     make_dbs(&dbs)?;
                 }
-                "add_node" => return bad("LoungeDB's nodes are those of `[cluster] nodes` on every node"),
+                "add_node" => return bad("FairDB's nodes are those of `[cluster] nodes` on every node"),
                 "receive_cookie" => {}
                 other => return bad(&format!("Invalid Action'{other}'")),
             }

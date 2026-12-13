@@ -5,9 +5,9 @@ use std::path::Path;
 
 use axum::body::Body;
 use axum::http::Request;
+use fairdb_http::{router, Couch};
+use fairdb_jvalue::{DType, JValue};
 use http_body_util::BodyExt;
-use lounge_http::{router, Couch};
-use lounge_jvalue::{DType, JValue};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -97,7 +97,7 @@ async fn jdai_bjdata_reads_back_as_jdai_json() {
     // read as BJData: the payloads are byte arrays again, as jdai wrote them
     let (s, ct, b) = call(&app2, "GET", "/db/vol", &[("accept", BJ)], Vec::new()).await;
     assert_eq!((s, ct.as_str()), (200, BJ));
-    let v = lounge_bjdata::decode(&b).unwrap();
+    let v = fairdb_bjdata::decode(&b).unwrap();
     let zip = v.get("vol").unwrap().get("_ArrayZipData_").unwrap().as_array().unwrap();
     assert_eq!(zip.len(), 8);
     let JValue::NdArray(a) = &zip[0] else {
@@ -106,9 +106,9 @@ async fn jdai_bjdata_reads_back_as_jdai_json() {
     assert_eq!(a.dtype, DType::UInt8);
     // the one uploaded as BJData reads back as jdai wrote it, typed annotations and all
     let (_, _, b) = call(&app, "GET", "/db/vol", &[("accept", BJ)], Vec::new()).await;
-    let jdai = lounge_bjdata::decode(&fixture("vol_zlib_chunks.bjd")).unwrap();
+    let jdai = fairdb_bjdata::decode(&fixture("vol_zlib_chunks.bjd")).unwrap();
     assert_eq!(
-        lounge_bjdata::decode(&b).unwrap().get("vol"),
+        fairdb_bjdata::decode(&b).unwrap().get("vol"),
         jdai.get("vol"),
         "the array object as jdai wrote it"
     );
@@ -124,15 +124,15 @@ async fn bjdata_documents_and_listings() {
     let mut o = doc.as_object().unwrap().clone();
     o.insert(
         "m".into(),
-        JValue::NdArray(Box::new(lounge_jvalue::NdArray {
+        JValue::NdArray(Box::new(fairdb_jvalue::NdArray {
             dtype: DType::Int16,
             dims: vec![2, 2],
-            order: lounge_jvalue::Order::RowMajor,
+            order: fairdb_jvalue::Order::RowMajor,
             complex: false,
             data: [1i16, 2, 3, 4].iter().flat_map(|x| x.to_le_bytes()).collect(),
         })),
     );
-    let bytes = lounge_bjdata::encode(&JValue::Object(o.clone()), &lounge_bjdata::WriteOptions::storage()).unwrap();
+    let bytes = fairdb_bjdata::encode(&JValue::Object(o.clone()), &fairdb_bjdata::WriteOptions::storage()).unwrap();
     assert_eq!(call(&app, "PUT", "/db/t", &[("content-type", BJ)], bytes).await.0, 201);
     // in JSON, as a JData annotation (as jdai writes it)
     let (_, _, b) = call(&app, "GET", "/db/t", &[], Vec::new()).await;
@@ -142,7 +142,7 @@ async fn bjdata_documents_and_listings() {
         &json!({"_ArrayType_":"int16","_ArraySize_":[2,2],"_ArrayData_":[1,2,3,4]}),
     );
     let (_, _, b) = call(&app, "GET", "/db/t", &[("accept", BJ)], Vec::new()).await;
-    assert_eq!(lounge_bjdata::decode(&b).unwrap().get("m"), o.get("m"));
+    assert_eq!(fairdb_bjdata::decode(&b).unwrap().get("m"), o.get("m"));
 
     // _all_docs and _bulk_get answer in BJData when asked
     let (s, ct, b) = call(
@@ -154,7 +154,7 @@ async fn bjdata_documents_and_listings() {
     )
     .await;
     assert_eq!((s, ct.as_str()), (200, BJ));
-    let v = lounge_bjdata::decode(&b).unwrap();
+    let v = fairdb_bjdata::decode(&b).unwrap();
     assert_eq!(v.get("total_rows"), Some(&JValue::Int(1)));
     let body = serde_json::to_vec(&json!({"docs":[{"id":"t"}]})).unwrap();
     let (_, ct, b) = call(
@@ -166,13 +166,13 @@ async fn bjdata_documents_and_listings() {
     )
     .await;
     assert_eq!(ct, BJ);
-    assert!(lounge_bjdata::decode(&b).unwrap().get("results").is_some());
+    assert!(fairdb_bjdata::decode(&b).unwrap().get("results").is_some());
     // _bulk_docs takes BJData bodies too
-    let bulk = lounge_bjdata::encode(
+    let bulk = fairdb_bjdata::encode(
         &serde_json::from_value::<serde_json::Value>(json!({"docs":[{"_id":"b1"},{"_id":"b2"}]}))
             .unwrap()
             .into(),
-        &lounge_bjdata::WriteOptions::storage(),
+        &fairdb_bjdata::WriteOptions::storage(),
     )
     .unwrap();
     assert_eq!(
@@ -193,16 +193,16 @@ async fn bad_bjdata_is_refused() {
             .0,
         400
     );
-    // loungedb's own blob references may not come from clients
-    let mut o = lounge_jvalue::Object::new();
+    // fairdb's own blob references may not come from clients
+    let mut o = fairdb_jvalue::Object::new();
     o.insert(
         "r".into(),
         JValue::Ext {
-            kind: lounge_db::jdata::BLOB_REF,
+            kind: fairdb_db::jdata::BLOB_REF,
             bytes: vec![0; 40],
         },
     );
-    let bytes = lounge_bjdata::encode(&JValue::Object(o), &lounge_bjdata::WriteOptions::storage()).unwrap();
+    let bytes = fairdb_bjdata::encode(&JValue::Object(o), &fairdb_bjdata::WriteOptions::storage()).unwrap();
     assert_eq!(call(&app, "PUT", "/db/x", &[("content-type", BJ)], bytes).await.0, 400);
 }
 
@@ -267,7 +267,7 @@ async fn bulk_get_text_matches_its_values() {
         )
         .await;
         let text = std::str::from_utf8(&j).unwrap().trim_end().to_string();
-        assert_eq!(text, lounge_bjdata::decode(&b).unwrap().to_json_string(), "{q}");
+        assert_eq!(text, fairdb_bjdata::decode(&b).unwrap().to_json_string(), "{q}");
     }
 }
 
@@ -303,13 +303,13 @@ async fn stored_bjdata_read_matches_the_full_route() {
         let id = d["_id"].as_str().unwrap();
         let (s, ct, plain) = call(&app, "GET", &format!("/db/{id}"), &[("accept", BJ)], vec![]).await;
         assert_eq!((s, ct.as_str()), (200, BJ), "{id}");
-        let v = lounge_bjdata::decode(&plain).unwrap();
+        let v = fairdb_bjdata::decode(&plain).unwrap();
         let rev = match &v {
             JValue::Object(o) => o["_rev"].as_str().unwrap().to_string(),
             _ => panic!("{id}: not an object"),
         };
         let (_, _, full) = call(&app, "GET", &format!("/db/{id}?rev={rev}"), &[("accept", BJ)], vec![]).await;
-        assert_eq!(v, lounge_bjdata::decode(&full).unwrap(), "{id}");
+        assert_eq!(v, fairdb_bjdata::decode(&full).unwrap(), "{id}");
         // the revision is the ETag, and it answers If-None-Match
         let (s, _, _) = call(
             &app,
@@ -417,7 +417,7 @@ async fn listings_and_changes_in_bjdata_match_json() {
                 vec![],
             )
             .await;
-            lounge_bjdata::decode(&b).unwrap()
+            fairdb_bjdata::decode(&b).unwrap()
         }
     };
     let keys = r#"["doc01","nope","doc39","big","with_att"]"#;
@@ -459,7 +459,7 @@ async fn listings_and_changes_in_bjdata_match_json() {
         assert_eq!((s, ct.as_str()), (200, "application/json"), "{p}");
         let (s, ct, b) = call(&app, "GET", p, &[("accept", BJ)], vec![]).await;
         assert_eq!((s, ct.as_str()), (200, BJ), "{p}");
-        let v = lounge_bjdata::decode(&b).unwrap_or_else(|e| panic!("{p}: {e}"));
+        let v = fairdb_bjdata::decode(&b).unwrap_or_else(|e| panic!("{p}: {e}"));
         let (rows, found) = split_rows(&v, list);
         assert_eq!(rows, json_rows(serde_json::from_slice(&j).unwrap(), list), "{p}");
         for (id, d) in found {
@@ -494,7 +494,7 @@ async fn listings_and_changes_in_bjdata_match_json() {
     )
     .await;
     assert_eq!((s, ct.as_str()), (200, BJ));
-    let v = lounge_bjdata::decode(&b).unwrap();
+    let v = fairdb_bjdata::decode(&b).unwrap();
     let mut j: Value = serde_json::from_slice(&j).unwrap();
     let JValue::Object(top) = &v else {
         panic!("not an object")
@@ -534,7 +534,7 @@ async fn listings_and_changes_in_bjdata_match_json() {
     )
     .await;
     assert_eq!(ct, BJ);
-    let vals = lounge_bjdata::decode_all(&b, &Default::default()).unwrap();
+    let vals = fairdb_bjdata::decode_all(&b, &Default::default()).unwrap();
     assert_eq!(vals.len(), 4);
     let (_, _, j) = call(&app, "GET", "/db/_changes?since=0&limit=3", &[], vec![]).await;
     let j: Value = serde_json::from_slice(&j).unwrap();
@@ -647,7 +647,7 @@ async fn normal_feed_in_pages_matches_short_requests() {
         }
         let (_, ct, b) = call(&app, "GET", &format!("/db/_changes?{extra}"), &[("accept", BJ)], vec![]).await;
         assert_eq!(ct, BJ);
-        let v = Value::from(&lounge_bjdata::decode(&b).unwrap_or_else(|e| panic!("{extra}: {e}")));
+        let v = Value::from(&fairdb_bjdata::decode(&b).unwrap_or_else(|e| panic!("{extra}: {e}")));
         assert_eq!(v, json, "{extra}");
     }
 }

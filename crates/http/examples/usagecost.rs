@@ -1,15 +1,15 @@
 //! What usage counting costs: the same requests to two servers, one counting
-//! (`[loungedb] usage_stats`, the default) and one not, over HTTP on loopback, with 1, 16
+//! (`[fairdb] usage_stats`, the default) and one not, over HTTP on loopback, with 1, 16
 //! and 64 clients; rounds alternate between the two, the best of each is kept.
 //!
-//!   cargo run --release -p lounge-http --example usagecost [seconds per measurement] [rounds] [only]
+//!   cargo run --release -p fairdb-http --example usagecost [seconds per measurement] [rounds] [only]
 //!
 //! `only`: the requests whose name contains it.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use lounge_http::{router, Config, Couch};
+use fairdb_http::{router, Config, Couch};
 use serde_json::{json, Value};
 
 #[global_allocator]
@@ -52,12 +52,12 @@ async fn load(client: &reqwest::Client, base: &str, conc: usize, secs: f64, make
 
 /// A server on a runtime of its own (4 workers), counting or not.
 fn serve(counting: bool) -> String {
-    let dir = std::env::temp_dir().join(format!("lounge-usagecost-{}-{counting}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fairdb-usagecost-{}-{counting}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let ini = if counting {
         vec![]
     } else {
-        vec![("loungedb".into(), "usage_stats".into(), "false".into())]
+        vec![("fairdb".into(), "usage_stats".into(), "false".into())]
     };
     let couch = Couch::new(Config {
         data_dir: Some(dir),

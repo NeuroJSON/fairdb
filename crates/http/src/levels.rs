@@ -1,4 +1,4 @@
-//! Access levels: LoungeDB's plain-language view of a database's `_security`.
+//! Access levels: FairDB's plain-language view of a database's `_security`.
 //!
 //! `GET /{db}/_access` names the level in effect, `PUT /{db}/_access` sets one, and
 //! `GET /_access` lists the databases the request administers (server admins: all). A browser
@@ -14,12 +14,12 @@
 //!
 //! "Admins" are server admins and the database's own admins. Everything is stored in
 //! `_security`: `public` and `readers` add a `readers` object there
-//! ([`lounge_auth::Security`]), which plain CouchDB ignores.
+//! ([`fairdb_auth::Security`]), which plain CouchDB ignores.
 
 use axum::body::Body;
 use axum::http::{header, HeaderValue, Method};
 use axum::response::Response;
-use lounge_jvalue::{JValue, Object};
+use fairdb_jvalue::{JValue, Object};
 
 use crate::access::{self, sec_json};
 use crate::couch::{Couch, DbHandle};

@@ -1,7 +1,7 @@
 // Walks Fauxton's pages against a server: each page must show what it is about; console
 // errors and failed requests are listed.
 const { chromium } = require('playwright');
-const BASE = process.env.BASE || 'http://lounge:15984';
+const BASE = process.env.BASE || 'http://fairdb:15984';
 const auth = { Authorization: 'Basic ' + Buffer.from('adm:pass').toString('base64') };
 (async () => {
   const browser = await chromium.launch();

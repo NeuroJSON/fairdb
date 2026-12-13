@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::Request;
+use fairdb_http::{router, Couch};
 use http_body_util::BodyExt;
-use lounge_http::{router, Couch};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -302,7 +302,7 @@ async fn replicator_documents() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn over_http() {
     // a second server on a real socket
-    let remote = Couch::new(lounge_http::Config {
+    let remote = Couch::new(fairdb_http::Config {
         admins: vec![("adm".into(), "pw".into())],
         ..Default::default()
     })
@@ -357,7 +357,7 @@ async fn over_http() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn replication_refusals_and_failures() {
     let couch = Couch::in_memory();
-    lounge_http::start_replications(&couch);
+    fairdb_http::start_replications(&couch);
     let t = T { app: router(couch) };
     t.ok("PUT", "/a", None).await;
     t.ok("PUT", "/a/x", Some(json!({"v": 1}))).await;

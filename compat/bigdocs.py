@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Large documents on CouchDB and LoungeDB: the OpenNeuro digests loaded into each, then
+"""Large documents on CouchDB and FairDB: the OpenNeuro digests loaded into each, then
 reads, updates, partial reads, a view and a scan, and small reads beside big ones.
 
 usage: bigdocs.py NAME BASEURL JSONDIR OUT.jsonl
@@ -100,7 +100,7 @@ for label, (d, s) in picks.items():
     get_ms = timed(5, get)
 
     def one_field():
-        if name == "loungedb":
+        if name == "fairdb":
             st, data = req(c, "GET", f"/{DB}/{d}/_jpath/" + urllib.parse.quote("$['dataset_description.json']"))
         else:
             st, data = req(c, "POST", f"/{DB}/_find",

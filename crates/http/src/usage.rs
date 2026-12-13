@@ -1,8 +1,8 @@
-//! Usage counts (LoungeDB): how often each database, document and attachment is read and
+//! Usage counts (FairDB): how often each database, document and attachment is read and
 //! written, and how often views and `_find` are queried; in totals and by UTC day.
 //!
 //! Counts gather in memory (one small map per shard of a hash, so requests rarely wait on
-//! each other) and are added to a server-wide file, `.loungedb/usage.redb` in the data
+//! each other) and are added to a server-wide file, `.fairdb/usage.redb` in the data
 //! directory, every few seconds and before they are read. Database files are never written
 //! for them, and they are neither replicated nor compacted away; deleting a database
 //! deletes its counts. Each node of a cluster counts the requests it answers.
@@ -18,7 +18,7 @@ use std::ops::Bound;
 use std::sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard, Weak};
 use std::time::Duration;
 
-use lounge_storage::{Reader, Store, Table};
+use fairdb_storage::{Reader, Store, Table};
 
 const TOTALS: Table = Table::new("totals");
 const DAILY: Table = Table::new("daily");
@@ -59,7 +59,7 @@ pub fn key(db: &str, scope: Scope<'_>, metric: &str) -> Vec<u8> {
 
 /// Today, in days since 1970 (UTC).
 pub fn today() -> u32 {
-    (lounge_db::time::now_ms() / 86_400_000) as u32
+    (fairdb_db::time::now_ms() / 86_400_000) as u32
 }
 
 pub struct Usage {
@@ -71,9 +71,9 @@ pub struct Usage {
     hasher: std::collections::hash_map::RandomState,
     /// One flush at a time.
     flushing: Mutex<()>,
-    /// Off: `[loungedb] usage_stats = false`.
+    /// Off: `[fairdb] usage_stats = false`.
     pub(crate) enabled: std::sync::atomic::AtomicBool,
-    /// Days of daily counts kept (`[loungedb] usage_days`, default 400; 0: all).
+    /// Days of daily counts kept (`[fairdb] usage_days`, default 400; 0: all).
     pub(crate) keep_days: std::sync::atomic::AtomicU32,
     /// The day old daily counts were last removed.
     pruned: std::sync::atomic::AtomicU32,
@@ -83,7 +83,7 @@ impl Usage {
     pub fn new(data_dir: Option<&std::path::Path>) -> Arc<Usage> {
         let u = Arc::new(Usage {
             store: OnceLock::new(),
-            dir: data_dir.map(|d| d.join(".loungedb")),
+            dir: data_dir.map(|d| d.join(".fairdb")),
             pending: Default::default(),
             hasher: Default::default(),
             flushing: Mutex::new(()),
@@ -155,7 +155,7 @@ impl Usage {
     }
 
     /// Writes the counts gathered so far into the file.
-    pub fn flush(&self) -> Result<(), lounge_storage::Error> {
+    pub fn flush(&self) -> Result<(), fairdb_storage::Error> {
         let _one = self.flushing.lock().unwrap_or_else(|e| e.into_inner());
         let mut all: Vec<((u32, Vec<u8>), u64)> = Vec::new();
         for shard in &self.pending {
@@ -171,7 +171,7 @@ impl Usage {
         let mut w = store.write()?;
         // counts are not worth a disk sync each: a crash loses a few seconds of them
         w.set_durable(false)?;
-        let read = |w: &lounge_storage::WriteTxn, t: Table, k: &[u8]| -> Result<u64, lounge_storage::Error> {
+        let read = |w: &fairdb_storage::WriteTxn, t: Table, k: &[u8]| -> Result<u64, fairdb_storage::Error> {
             Ok(w.get(t, k)?
                 .and_then(|v| <[u8; 8]>::try_from(v.as_slice()).ok())
                 .map_or(0, u64::from_be_bytes))
@@ -323,7 +323,7 @@ pub fn is_replication(req: &crate::util::Req) -> bool {
 }
 
 /// The header this server's replicator's own requests carry.
-pub const INTERNAL: &str = "x-loungedb-replicator";
+pub const INTERNAL: &str = "x-fairdb-replicator";
 
 /// What `req` will count, if anything.
 pub fn seen(req: &crate::util::Req) -> Option<Seen> {
@@ -478,7 +478,7 @@ pub fn count_writes(u: &Usage, db: &str, docs: &[(String, bool)], replicated: bo
 
 // ---- the endpoints ------------------------------------------------------------------------
 
-use lounge_jvalue::{JValue, Object};
+use fairdb_jvalue::{JValue, Object};
 
 use crate::couch::{Couch, DbHandle};
 use crate::util::{json, obj, s, ApiError, ApiResult, Req};
@@ -503,7 +503,7 @@ pub(crate) fn check_visible(couch: &Couch, h: &DbHandle, req: &Req) -> Result<()
 
 /// A day number as `2026-12-10`.
 fn day_text(day: u32) -> String {
-    lounge_db::time::iso(u64::from(day) * 86_400_000)[..10].to_string()
+    fairdb_db::time::iso(u64::from(day) * 86_400_000)[..10].to_string()
 }
 
 /// `from`/`to` (dates or times) or `days` (the last N, today included): the days asked
@@ -512,7 +512,7 @@ fn day_range(req: &Req) -> Result<Option<(u32, u32)>, ApiError> {
     let day_of = |k: &str| -> Result<Option<u32>, ApiError> {
         match req.param(k) {
             None => Ok(None),
-            Some(t) => lounge_db::time::parse_since(t)
+            Some(t) => fairdb_db::time::parse_since(t)
                 .map(|ms| Some((ms / 86_400_000) as u32))
                 .ok_or_else(|| {
                     ApiError::bad_request(format!("{k} must be a date such as 2026-12-01, or a span such as 30d"))
@@ -774,14 +774,14 @@ mod tests {
 
     #[test]
     fn recovers_from_a_full_disk() {
-        use lounge_storage::faults::{self, Op};
-        let dir = std::env::temp_dir().join(format!("lounge-usage-faults-{}", std::process::id()));
+        use fairdb_storage::faults::{self, Op};
+        let dir = std::env::temp_dir().join(format!("fairdb-usage-faults-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let u = Usage::new(Some(&dir));
         u.add("db", Scope::Db, "doc_reads", 2);
         u.flush().unwrap();
         u.store().unwrap().sync().unwrap();
-        let file = dir.join(".loungedb").join("usage.redb");
+        let file = dir.join(".fairdb").join("usage.redb");
         faults::fail(file.to_str().unwrap(), &[Op::Write, Op::Sync, Op::SetLen], 0, u64::MAX);
         u.add("db", Scope::Db, "doc_reads", 1);
         // counts are written without a sync: the error comes with the next one

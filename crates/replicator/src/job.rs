@@ -411,7 +411,7 @@ async fn fetch(
     wanted: &[(String, Vec<String>, Vec<String>)],
     times: bool,
 ) -> Result<Vec<Value>, RepError> {
-    // LoungeDB to LoungeDB: each revision's `_times` too
+    // FairDB to FairDB: each revision's `_times` too
     let extra = if times { "&times=true" } else { "" };
     let mut list = Vec::new();
     for (id, revs, ancestors) in wanted {
@@ -670,9 +670,9 @@ pub async fn run(
         }
         tgt_info = get_json(tgt, "").await?;
     }
-    // both LoungeDB: revisions keep the times they were written with
+    // both FairDB: revisions keep the times they were written with
     let has_times = |info: &Value| {
-        info.pointer("/loungedb/features")
+        info.pointer("/fairdb/features")
             .and_then(Value::as_array)
             .is_some_and(|f| f.iter().any(|x| x == "times"))
     };

@@ -1,9 +1,9 @@
-//! lounge-changes: update sequences as clients see them, and update notification for
+//! fairdb-changes: update sequences as clients see them, and update notification for
 //! `_changes` feeds.
 //!
 //! **Sequences.** CouchDB 2+ answers with opaque strings, even on one node: `"<sum>-<opaque>"`
 //! (`fabric_view_changes:pack_seqs/1`). Clients pass them back unchanged; some read the numeric
-//! prefix. loungedb writes `"<n>-<opaque>"` with base64url of a versioned payload, so a later
+//! prefix. fairdb writes `"<n>-<opaque>"` with base64url of a versioned payload, so a later
 //! clustered form can carry more, and reads back anything CouchDB clients send: that form,
 //! plain integers, numeric strings, `now`, and (as CouchDB does) any undecodable value as 0.
 //!
@@ -94,7 +94,7 @@ pub fn parse_since_vec(text: &str, q: usize) -> SinceVec {
     SinceVec::Seq(SeqVec::zero(q))
 }
 
-/// A sequence as loungedb writes it: `"<n>-<opaque>"`.
+/// A sequence as fairdb writes it: `"<n>-<opaque>"`.
 pub fn format_seq(n: u64) -> String {
     let mut payload = vec![SEQ_V1];
     payload.extend_from_slice(&n.to_be_bytes());

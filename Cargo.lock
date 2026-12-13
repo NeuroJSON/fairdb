@@ -521,6 +521,266 @@ dependencies = [
 ]
 
 [[package]]
+name = "fairdb"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "fairdb-http",
+ "hyper-util",
+ "mimalloc",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "fairdb-auth"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "fairdb-db",
+ "fairdb-js",
+ "fairdb-jvalue",
+ "fairdb-mango",
+ "getrandom 0.3.4",
+ "hmac",
+ "p256",
+ "p384",
+ "pbkdf2",
+ "rsa",
+ "serde_json",
+ "sha1",
+ "sha2",
+]
+
+[[package]]
+name = "fairdb-bjdata"
+version = "0.1.0"
+dependencies = [
+ "fairdb-jvalue",
+ "proptest",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "fairdb-blobstore"
+version = "0.1.0"
+dependencies = [
+ "fairdb-storage",
+ "sha2",
+ "thiserror",
+ "zstd 0.14.5",
+]
+
+[[package]]
+name = "fairdb-changes"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "tokio",
+]
+
+[[package]]
+name = "fairdb-collate"
+version = "0.1.0"
+dependencies = [
+ "fairdb-jvalue",
+ "icu_collator",
+ "proptest",
+ "serde_json",
+]
+
+[[package]]
+name = "fairdb-db"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "fairdb-bjdata",
+ "fairdb-blobstore",
+ "fairdb-jvalue",
+ "fairdb-revtree",
+ "fairdb-storage",
+ "flate2",
+ "md-5",
+ "proptest",
+ "rayon",
+ "serde_json",
+ "thiserror",
+ "zstd 0.14.5",
+]
+
+[[package]]
+name = "fairdb-fabric"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "crc32fast",
+ "fairdb-bjdata",
+ "fairdb-blobstore",
+ "fairdb-changes",
+ "fairdb-db",
+ "fairdb-jvalue",
+ "fairdb-revtree",
+ "proptest",
+ "serde_json",
+]
+
+[[package]]
+name = "fairdb-http"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "crc32fast",
+ "fairdb-auth",
+ "fairdb-bjdata",
+ "fairdb-changes",
+ "fairdb-collate",
+ "fairdb-db",
+ "fairdb-fabric",
+ "fairdb-jdata",
+ "fairdb-js",
+ "fairdb-jvalue",
+ "fairdb-mango",
+ "fairdb-replicator",
+ "fairdb-revtree",
+ "fairdb-search",
+ "fairdb-storage",
+ "fairdb-views",
+ "flate2",
+ "form_urlencoded",
+ "futures-util",
+ "getrandom 0.3.4",
+ "hmac",
+ "http-body-util",
+ "md-5",
+ "memchr",
+ "mimalloc",
+ "percent-encoding",
+ "regex",
+ "reqwest",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "tower",
+]
+
+[[package]]
+name = "fairdb-jdata"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "fairdb-jvalue",
+ "flate2",
+ "lz4_flex",
+ "proptest",
+ "serde_json",
+ "thiserror",
+ "zstd 0.14.5",
+]
+
+[[package]]
+name = "fairdb-js"
+version = "0.1.0"
+dependencies = [
+ "rquickjs",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "fairdb-jvalue"
+version = "0.1.0"
+dependencies = [
+ "indexmap",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "fairdb-mango"
+version = "0.1.0"
+dependencies = [
+ "fairdb-collate",
+ "fairdb-jvalue",
+ "proptest",
+ "regex",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "fairdb-replicator"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "md-5",
+ "percent-encoding",
+ "reqwest",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "fairdb-revtree"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "thiserror",
+]
+
+[[package]]
+name = "fairdb-search"
+version = "0.1.0"
+dependencies = [
+ "fairdb-db",
+ "fairdb-js",
+ "fairdb-jvalue",
+ "fairdb-mango",
+ "fairdb-views",
+ "md-5",
+ "regex",
+ "rust-stemmers",
+ "serde",
+ "serde_json",
+ "tantivy",
+ "thiserror",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "fairdb-storage"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "redb",
+ "thiserror",
+]
+
+[[package]]
+name = "fairdb-views"
+version = "0.1.0"
+dependencies = [
+ "fairdb-bjdata",
+ "fairdb-collate",
+ "fairdb-db",
+ "fairdb-fabric",
+ "fairdb-js",
+ "fairdb-jvalue",
+ "fairdb-mango",
+ "fairdb-revtree",
+ "fairdb-storage",
+ "md-5",
+ "proptest",
+ "regex",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "fastdivide"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1168,266 +1428,6 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
-
-[[package]]
-name = "lounge-auth"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "getrandom 0.3.4",
- "hmac",
- "lounge-db",
- "lounge-js",
- "lounge-jvalue",
- "lounge-mango",
- "p256",
- "p384",
- "pbkdf2",
- "rsa",
- "serde_json",
- "sha1",
- "sha2",
-]
-
-[[package]]
-name = "lounge-bjdata"
-version = "0.1.0"
-dependencies = [
- "lounge-jvalue",
- "proptest",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "lounge-blobstore"
-version = "0.1.0"
-dependencies = [
- "lounge-storage",
- "sha2",
- "thiserror",
- "zstd 0.14.5",
-]
-
-[[package]]
-name = "lounge-changes"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "tokio",
-]
-
-[[package]]
-name = "lounge-collate"
-version = "0.1.0"
-dependencies = [
- "icu_collator",
- "lounge-jvalue",
- "proptest",
- "serde_json",
-]
-
-[[package]]
-name = "lounge-db"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "flate2",
- "lounge-bjdata",
- "lounge-blobstore",
- "lounge-jvalue",
- "lounge-revtree",
- "lounge-storage",
- "md-5",
- "proptest",
- "rayon",
- "serde_json",
- "thiserror",
- "zstd 0.14.5",
-]
-
-[[package]]
-name = "lounge-fabric"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "crc32fast",
- "lounge-bjdata",
- "lounge-blobstore",
- "lounge-changes",
- "lounge-db",
- "lounge-jvalue",
- "lounge-revtree",
- "proptest",
- "serde_json",
-]
-
-[[package]]
-name = "lounge-http"
-version = "0.1.0"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "crc32fast",
- "flate2",
- "form_urlencoded",
- "futures-util",
- "getrandom 0.3.4",
- "hmac",
- "http-body-util",
- "lounge-auth",
- "lounge-bjdata",
- "lounge-changes",
- "lounge-collate",
- "lounge-db",
- "lounge-fabric",
- "lounge-jdata",
- "lounge-js",
- "lounge-jvalue",
- "lounge-mango",
- "lounge-replicator",
- "lounge-revtree",
- "lounge-search",
- "lounge-storage",
- "lounge-views",
- "md-5",
- "memchr",
- "mimalloc",
- "percent-encoding",
- "regex",
- "reqwest",
- "serde_json",
- "sha1",
- "sha2",
- "thiserror",
- "tokio",
- "tower",
-]
-
-[[package]]
-name = "lounge-jdata"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "flate2",
- "lounge-jvalue",
- "lz4_flex",
- "proptest",
- "serde_json",
- "thiserror",
- "zstd 0.14.5",
-]
-
-[[package]]
-name = "lounge-js"
-version = "0.1.0"
-dependencies = [
- "rquickjs",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "lounge-jvalue"
-version = "0.1.0"
-dependencies = [
- "indexmap",
- "proptest",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "lounge-mango"
-version = "0.1.0"
-dependencies = [
- "lounge-collate",
- "lounge-jvalue",
- "proptest",
- "regex",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "lounge-replicator"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "md-5",
- "percent-encoding",
- "reqwest",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "lounge-revtree"
-version = "0.1.0"
-dependencies = [
- "proptest",
- "thiserror",
-]
-
-[[package]]
-name = "lounge-search"
-version = "0.1.0"
-dependencies = [
- "lounge-db",
- "lounge-js",
- "lounge-jvalue",
- "lounge-mango",
- "lounge-views",
- "md-5",
- "regex",
- "rust-stemmers",
- "serde",
- "serde_json",
- "tantivy",
- "thiserror",
- "unicode-segmentation",
-]
-
-[[package]]
-name = "lounge-storage"
-version = "0.1.0"
-dependencies = [
- "crc32fast",
- "redb",
- "thiserror",
-]
-
-[[package]]
-name = "lounge-views"
-version = "0.1.0"
-dependencies = [
- "lounge-bjdata",
- "lounge-collate",
- "lounge-db",
- "lounge-fabric",
- "lounge-js",
- "lounge-jvalue",
- "lounge-mango",
- "lounge-revtree",
- "lounge-storage",
- "md-5",
- "proptest",
- "regex",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "loungedb"
-version = "0.1.0"
-dependencies = [
- "axum",
- "hyper-util",
- "lounge-http",
- "mimalloc",
- "serde_json",
- "tokio",
-]
 
 [[package]]
 name = "lru"

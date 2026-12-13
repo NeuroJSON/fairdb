@@ -1,4 +1,4 @@
-//! lounge-http: CouchDB's HTTP API (chttpd) over lounge-db, with axum.
+//! fairdb-http: CouchDB's HTTP API (chttpd) over fairdb-db, with axum.
 //!
 //! [`router`] gives the axum `Router` for a [`Couch`] server. Requests are taken apart by
 //! path segment as chttpd does and answered on tokio's blocking pool (the storage is
@@ -111,7 +111,7 @@ async fn handle(State(couch): State<Arc<Couch>>, request: Request) -> Response {
         axum::http::HeaderValue::from_static(concat!(
             "CouchDB/",
             "3.5.0",
-            " (loungedb/",
+            " (fairdb/",
             env!("CARGO_PKG_VERSION"),
             ")"
         )),
@@ -206,7 +206,7 @@ fn request_id(headers: &axum::http::HeaderMap) -> axum::http::HeaderValue {
 
 /// Answers a request as a given user, without authenticating it (the replicator's own
 /// requests to this server's databases).
-pub async fn handle_as(couch: Arc<Couch>, request: Request, user: lounge_auth::UserCtx) -> Response {
+pub async fn handle_as(couch: Arc<Couch>, request: Request, user: fairdb_auth::UserCtx) -> Response {
     match handle_inner(couch, request, Some(user)).await {
         Ok(r) => r,
         Err(e) => e.into_response(),
@@ -216,7 +216,7 @@ pub async fn handle_as(couch: Arc<Couch>, request: Request, user: lounge_auth::U
 async fn handle_inner(
     couch: Arc<Couch>,
     request: Request,
-    as_user: Option<lounge_auth::UserCtx>,
+    as_user: Option<fairdb_auth::UserCtx>,
 ) -> Result<Response, ApiError> {
     let (parts, body) = request.into_parts();
     // a call from another node of the cluster: signed, not authenticated as a user

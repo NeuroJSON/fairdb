@@ -19,7 +19,7 @@
 //! - **Seen from outside**: compactions, these and those of `POST /{db}/_compact`, are in
 //!   `/_active_tasks`; `GET /_node/_local/_smoosh/status` gives each channel's queue.
 //!
-//! `[smoosh] enabled = false` (loungedb's own setting) turns it off. Not done: smoosh's
+//! `[smoosh] enabled = false` (fairdb's own setting) turns it off. Not done: smoosh's
 //! persisted queues, and `strict_window` (a compaction under way finishes after `to`).
 
 use std::collections::{HashMap, HashSet};
@@ -245,7 +245,7 @@ fn enabled(c: &Couch) -> bool {
 }
 
 /// The local shard files of a database, with their handles' order.
-fn local_shards(h: &DbHandle) -> Vec<Arc<lounge_db::Database>> {
+fn local_shards(h: &DbHandle) -> Vec<Arc<fairdb_db::Database>> {
     h.db.shards()
         .iter()
         .flat_map(|r| r.copies().iter().filter_map(|s| s.local_arc().cloned()))
@@ -254,7 +254,7 @@ fn local_shards(h: &DbHandle) -> Vec<Arc<lounge_db::Database>> {
 
 /// The signatures of the indexes a database's design documents define.
 fn live_signatures(h: &DbHandle) -> HashSet<[u8; 16]> {
-    let q = lounge_db::AllDocsQuery {
+    let q = fairdb_db::AllDocsQuery {
         start: Some("_design/".into()),
         end: Some("_design0".into()),
         inclusive_end: false,
@@ -265,7 +265,7 @@ fn live_signatures(h: &DbHandle) -> HashSet<[u8; 16]> {
     if let Ok(res) = h.db.all_docs(&q) {
         for row in res.rows {
             if let Some(doc) = row.doc {
-                if let Ok(Some(ix)) = lounge_views::ViewIndex::from_ddoc(&row.id, &doc) {
+                if let Ok(Some(ix)) = fairdb_views::ViewIndex::from_ddoc(&row.id, &doc) {
                     live.insert(ix.sig);
                 }
             }
@@ -408,7 +408,7 @@ impl Smoosh {
                     }
                 }
             }
-            let sigs = lounge_views::files::signatures(&d);
+            let sigs = fairdb_views::files::signatures(&d);
             if sigs.is_empty() {
                 continue;
             }
@@ -432,7 +432,7 @@ impl Smoosh {
                 if self.running(&o) {
                     continue;
                 }
-                let Ok(f) = lounge_views::files::file(&d, &sig) else {
+                let Ok(f) = fairdb_views::files::file(&d, &sig) else {
                     continue;
                 };
                 let Ok((file, active)) = f.sizes() else { continue };
@@ -502,7 +502,7 @@ pub(crate) fn run(c: &Arc<Couch>, channel: Option<&str>, o: Object) -> Option<Ar
     );
     let mut task = match &o {
         Object::Db { .. } => Task::new("database_compaction", name, None),
-        Object::View { sig, .. } => Task::new("view_compaction", name, Some(lounge_revtree::rev::hex(sig))),
+        Object::View { sig, .. } => Task::new("view_compaction", name, Some(fairdb_revtree::rev::hex(sig))),
         Object::Cleanup { .. } => Task::new("index_cleanup", name, None),
     };
     task.channel = channel.map(String::from);
@@ -533,13 +533,13 @@ pub(crate) fn run(c: &Arc<Couch>, channel: Option<&str>, o: Object) -> Option<Ar
             }
             Object::View { sig, .. } => {
                 t2.report("file", 0, 1);
-                lounge_views::files::file(&d, sig)
+                fairdb_views::files::file(&d, sig)
                     .and_then(|f| f.compact())
                     .map_err(|e| e.to_string())
             }
             Object::Cleanup { .. } => {
                 let live = live_signatures(&h);
-                lounge_views::cleanup_with(&d, &live)
+                fairdb_views::cleanup_with(&d, &live)
                     .map(|_| ())
                     .map_err(|e| e.to_string())
             }

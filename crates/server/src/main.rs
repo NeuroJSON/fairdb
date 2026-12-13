@@ -1,12 +1,12 @@
-//! The loungedb server.
+//! The fairdb server.
 //!
 //! ```text
-//! loungedb [--config FILE.ini]... [--data DIR] [--bind ADDR] [--admin NAME:PASSWORD]... [--log]
+//! fairdb [--config FILE.ini]... [--data DIR] [--bind ADDR] [--admin NAME:PASSWORD]... [--log]
 //!          [--admin-party]
 //! ```
 //!
 //! Defaults: `--data ./data`, `--bind 127.0.0.1:5984`. Admins also come from
-//! `LOUNGEDB_ADMINS` (`name:password,name:password`). Without any admin, the server runs as
+//! `FAIRDB_ADMINS` (`name:password,name:password`). Without any admin, the server runs as
 //! an "admin party" (every request is an admin's), which it does only on a loopback address
 //! unless `--admin-party` is given.
 //!
@@ -20,7 +20,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use lounge_http::{router, Config, Couch};
+use fairdb_http::{router, Config, Couch};
 
 /// mimalloc: requests allocate much (parsed bodies, rows, JSON text), and it does so
 /// faster than the system allocator (loading ~110k → ~150k docs/s here).
@@ -28,7 +28,7 @@ use lounge_http::{router, Config, Couch};
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 const USAGE: &str =
-    "usage: loungedb [--config FILE.ini]... [--data DIR] [--bind ADDR] [--admin NAME:PASSWORD]... [--log] [--admin-party]";
+    "usage: fairdb [--config FILE.ini]... [--data DIR] [--bind ADDR] [--admin NAME:PASSWORD]... [--log] [--admin-party]";
 
 /// `[section]` and `key = value` lines; `;` and `#` start comments.
 fn parse_ini(text: &str) -> Result<Vec<(String, String, String)>, String> {
@@ -100,7 +100,7 @@ fn parse_admin(s: &str) -> Result<(String, String), String> {
     }
 }
 
-/// The settings from the command line (and `LOUNGEDB_ADMINS`), then `<data dir>/local.ini`
+/// The settings from the command line (and `FAIRDB_ADMINS`), then `<data dir>/local.ini`
 /// (what `/_node/_local/_config` saved); and whether `--admin-party` was given.
 fn parse_args(
     mut args: impl Iterator<Item = String>,
@@ -134,7 +134,7 @@ fn parse_args(
             "--log" => config.log_requests = true,
             "--admin-party" => admin_party = true,
             "-h" | "--help" => return Err(USAGE.into()),
-            "-V" | "--version" => return Err(format!("loungedb {}", env!("CARGO_PKG_VERSION"))),
+            "-V" | "--version" => return Err(format!("fairdb {}", env!("CARGO_PKG_VERSION"))),
             _ => return Err(format!("unknown argument {a}\n{USAGE}")),
         }
     }
@@ -180,8 +180,7 @@ fn main() {
 }
 
 async fn serve() {
-    let (config, bind, admin_party) = match parse_args(std::env::args().skip(1), std::env::var("LOUNGEDB_ADMINS").ok())
-    {
+    let (config, bind, admin_party) = match parse_args(std::env::args().skip(1), std::env::var("FAIRDB_ADMINS").ok()) {
         Ok(x) => x,
         Err(msg) => {
             eprintln!("{msg}");
@@ -192,8 +191,8 @@ async fn serve() {
     // (CouchDB 3 does not start without one at all)
     if config.admins.is_empty() && !bind.ip().is_loopback() && !admin_party {
         eprintln!(
-            "loungedb: no server admin, and {bind} is reachable from other machines: give one \
-             (--admin NAME:PASSWORD, LOUNGEDB_ADMINS, or [admins] in an ini file), or \
+            "fairdb: no server admin, and {bind} is reachable from other machines: give one \
+             (--admin NAME:PASSWORD, FAIRDB_ADMINS, or [admins] in an ini file), or \
              --admin-party to let everyone in as an admin"
         );
         std::process::exit(2);
@@ -201,7 +200,7 @@ async fn serve() {
     let listener = match tokio::net::TcpListener::bind(bind).await {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("loungedb: cannot listen on {bind}: {e}");
+            eprintln!("fairdb: cannot listen on {bind}: {e}");
             std::process::exit(1);
         }
     };
@@ -220,7 +219,7 @@ async fn serve() {
     let couch = match Couch::new(config) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("loungedb: cannot use {}: {e}", dir.display());
+            eprintln!("fairdb: cannot use {}: {e}", dir.display());
             std::process::exit(1);
         }
     };
@@ -228,18 +227,18 @@ async fn serve() {
     for sys in ["_users", "_replicator"] {
         if couch.get_db(sys).is_err() {
             if let Err(e) = couch.create_db(sys) {
-                eprintln!("loungedb: cannot create {sys}: {}", e.reason);
+                eprintln!("fairdb: cannot create {sys}: {}", e.reason);
                 std::process::exit(1);
             }
         }
     }
-    lounge_http::start_replications(&couch);
-    lounge_http::start_cluster_sync(&couch);
-    lounge_http::start_compaction(&couch);
-    lounge_http::start_hooks(&couch);
+    fairdb_http::start_replications(&couch);
+    fairdb_http::start_cluster_sync(&couch);
+    fairdb_http::start_compaction(&couch);
+    fairdb_http::start_hooks(&couch);
     let bind = listener.local_addr().unwrap_or(bind);
     eprintln!(
-        "loungedb {} listening on http://{bind} (data in {}{})",
+        "fairdb {} listening on http://{bind} (data in {}{})",
         env!("CARGO_PKG_VERSION"),
         dir.display(),
         if party { ", admin party: no authentication" } else { "" }
@@ -317,7 +316,7 @@ async fn run(
                 return;
             }
             // raw `"` in request targets, as mochiweb takes them
-            let io = TokioIo::new(lounge_http::LenientIo::new(tcp));
+            let io = TokioIo::new(fairdb_http::LenientIo::new(tcp));
             let service = hyper_util::service::TowerToHyperService::new(app);
             let conn = builder.serve_connection_with_upgrades(io, service);
             let _ = watcher.watch(conn).await;
@@ -374,7 +373,7 @@ mod tests {
         assert_eq!(b, "0.0.0.0:1".parse().unwrap());
         assert_eq!(c.admins.len(), 3);
         assert!(c.log_requests);
-        let dir = std::env::temp_dir().join(format!("lounge-ini-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("fairdb-ini-{}", std::process::id()));
         std::fs::write(
             &dir,
             "[chttpd]\nbind_address = ::1\nport = 7000\nauthentication_handlers = jwt, default\n",

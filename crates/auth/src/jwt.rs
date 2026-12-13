@@ -15,8 +15,8 @@
 
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
+use fairdb_jvalue::{JValue, Object};
 use hmac::{Hmac, Mac};
-use lounge_jvalue::{JValue, Object};
 use sha2::{Digest, Sha256, Sha384, Sha512};
 
 /// Why a token is refused, as CouchDB answers: 400, 401, 404 (a `roles_claim_path` that

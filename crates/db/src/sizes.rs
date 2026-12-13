@@ -1,4 +1,4 @@
-//! How big a document is (LoungeDB): its body, its attachments and its N-D array data stored
+//! How big a document is (FairDB): its body, its attachments and its N-D array data stored
 //! apart, each as data and as stored, and the bodies of every revision it keeps.
 //!
 //! Attachments and array tiles are stored once by their content: "stored" counts what the
@@ -7,10 +7,10 @@
 use std::collections::{BinaryHeap, HashSet};
 use std::ops::Bound;
 
-use lounge_jvalue::{JValue, Object};
-use lounge_revtree::keytree;
-use lounge_revtree::Rev;
-use lounge_storage::Reader;
+use fairdb_jvalue::{JValue, Object};
+use fairdb_revtree::keytree;
+use fairdb_revtree::Rev;
+use fairdb_storage::Reader;
 
 use crate::atts::StoredBody;
 use crate::db::{body_key, load_info, BODIES, BY_ID};
@@ -63,7 +63,7 @@ fn size_in(r: &(impl Reader + ?Sized), info: &FullDocInfo, rev: Option<&Rev>) ->
     for a in &body.atts {
         att_bytes += a.length;
         if att_blobs.insert(a.blob) {
-            att_stored += lounge_blobstore::stored_size(r, &a.blob, &none)?;
+            att_stored += fairdb_blobstore::stored_size(r, &a.blob, &none)?;
         }
     }
     // array data stored apart
@@ -71,8 +71,8 @@ fn size_in(r: &(impl Reader + ?Sized), info: &FullDocInfo, rev: Option<&Rev>) ->
     crate::jdata::blob_refs(&JValue::Object(body.fields.clone()), &mut tiles);
     let (mut arr_bytes, mut arr_stored) = (0u64, 0u64);
     for t in &tiles {
-        arr_bytes += lounge_blobstore::len(r, t)?.unwrap_or(0);
-        arr_stored += lounge_blobstore::stored_size(r, t, &none)?;
+        arr_bytes += fairdb_blobstore::len(r, t)?.unwrap_or(0);
+        arr_stored += fairdb_blobstore::stored_size(r, t, &none)?;
     }
     let mut o = Object::new();
     o.insert("id".into(), JValue::Str(info.id.as_str().into()));

@@ -3,9 +3,9 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use lounge_db::{Database, Doc, Error, OpenOptions, UpdateOptions};
-use lounge_jvalue::JValue;
-use lounge_revtree::Rev;
+use fairdb_db::{Database, Doc, Error, OpenOptions, UpdateOptions};
+use fairdb_jvalue::JValue;
+use fairdb_revtree::Rev;
 use serde_json::{json, Value};
 
 fn doc(v: Value) -> Doc {
@@ -192,7 +192,7 @@ fn gzip_encoded_data_is_stored_decoded() {
     let db = Database::in_memory("t").unwrap();
     let mut d = doc(json!({"_id":"d","_revisions":{"start":1,"ids":["a"]},
         "_attachments":{"t":{"follows":true,"content_type":"text/plain","revpos":1,"length":17,"encoding":"gzip","encoded_length":encoded.len()}}}));
-    d.atts[0].data = lounge_db::AttData::Inline(encoded);
+    d.atts[0].data = fairdb_db::AttData::Inline(encoded);
     db.update_docs(
         vec![d],
         UpdateOptions {
@@ -220,7 +220,7 @@ fn recreated_documents_renumber_new_attachments() {
 
 #[test]
 fn compaction_frees_attachment_data() {
-    let dir = std::env::temp_dir().join(format!("lounge-atts-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fairdb-atts-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("a.redb");
     let db = Database::open("a", &path).unwrap();
@@ -240,13 +240,13 @@ fn compaction_frees_attachment_data() {
     put(&db, json!({"_id":"e","_rev":e.rev().unwrap().to_string(),"gone":true})).unwrap();
     put(&db, json!({"_id":"d","_rev":r1.to_string()})).unwrap();
     // the database file and its value log, where the attachment data is
-    let before = lounge_storage::disk_size(&path);
+    let before = fairdb_storage::disk_size(&path);
     assert!(
-        lounge_storage::log_files(&path).len() == 1,
+        fairdb_storage::log_files(&path).len() == 1,
         "the data went to the value log"
     );
     db.compact().unwrap();
-    let after = lounge_storage::disk_size(&path);
+    let after = fairdb_storage::disk_size(&path);
     assert!(
         after + (2 << 20) < before,
         "the attachment's 3 MiB are freed: {before} -> {after}"
@@ -257,7 +257,7 @@ fn compaction_frees_attachment_data() {
 
 #[test]
 fn compressible_types_are_stored_gzip_encoded() {
-    use lounge_db::AttCompression;
+    use fairdb_db::AttCompression;
     let db = Database::in_memory("t").unwrap();
     let text = "This is a base64 encoded text, ".repeat(40);
     put(
@@ -308,7 +308,7 @@ fn compressible_types_are_stored_gzip_encoded() {
     let mut d = doc(
         json!({"_id":"e","_attachments":{"z.txt":{"follows":true,"content_type":"text/plain","encoding":"gzip","length":text.len()}}}),
     );
-    d.atts[0].data = lounge_db::AttData::Inline(z.clone());
+    d.atts[0].data = fairdb_db::AttData::Inline(z.clone());
     db.update_docs(vec![d], UpdateOptions::default())
         .unwrap()
         .remove(0)
@@ -318,7 +318,7 @@ fn compressible_types_are_stored_gzip_encoded() {
     assert_eq!(db.attachment_raw(&e).unwrap(), z);
     // bad gzip data is refused
     let mut bad = doc(json!({"_id":"f","_attachments":{"z.txt":{"follows":true,"encoding":"gzip"}}}));
-    bad.atts[0].data = lounge_db::AttData::Inline(b"not gzip".to_vec());
+    bad.atts[0].data = fairdb_db::AttData::Inline(b"not gzip".to_vec());
     assert!(db
         .update_docs(vec![bad], UpdateOptions::default())
         .unwrap()
@@ -362,7 +362,7 @@ fn compressible_types_are_stored_gzip_encoded() {
 
 #[test]
 fn compression_settings() {
-    use lounge_db::AttCompression;
+    use fairdb_db::AttCompression;
     let d = AttCompression::default();
     assert!(d.compressible("text/html") && d.compressible("application/json; charset=utf-8"));
     assert!(!d.compressible("application/octet-stream") && !d.compressible("image/png"));
@@ -401,7 +401,7 @@ fn gzip_digests_are_couchdbs() {
 fn compaction_runs_while_documents_change() {
     // writers replace documents and their attachments while compactions run; afterwards every
     // document reads with its last attachment, also after the file is opened again
-    let dir = std::env::temp_dir().join(format!("lounge-atts-online-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fairdb-atts-online-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("a.redb");

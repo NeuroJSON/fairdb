@@ -9,7 +9,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use lounge_jvalue::{JValue, Object};
+use fairdb_jvalue::{JValue, Object};
 use tantivy::collector::{Collector, SegmentCollector};
 use tantivy::columnar::{Column, StrColumn};
 use tantivy::query::{BooleanQuery, EmptyQuery, Occur, Query, TermQuery};

@@ -3,9 +3,9 @@
 ## Reporting a vulnerability
 
 Please report security problems privately, through GitHub's
-[private vulnerability reporting](https://github.com/fangq/loungedb/security/advisories/new)
+[private vulnerability reporting](https://github.com/NeuroJSON/fairdb/security/advisories/new)
 ("Security" tab, "Report a vulnerability"), not in a public issue. Include what you found,
-how to reproduce it (requests, configuration, version: `loungedb --version`), and what it
+how to reproduce it (requests, configuration, version: `fairdb --version`), and what it
 lets an attacker do. You will get an answer as soon as the maintainers can look at it; a
 fix is released, and the report published with credit to you (unless you prefer
 otherwise), once users can upgrade.
@@ -16,14 +16,14 @@ otherwise), once users can upgrade.
 |---|---|
 | 0.1.x | yes |
 
-## Running LoungeDB safely
+## Running FairDB safely
 
 - **Make a server admin.** Without one, every request is an admin's. The server then
   listens only on loopback addresses unless `--admin-party` is given; anyone with an account
   on the machine can still reach it. Make the first admin in Fauxton (`/_utils/`, Setup) or
   with `--admin`.
 - **Use HTTPS through a reverse proxy** when the server is reachable from other machines:
-  LoungeDB speaks plain HTTP. See the README's [Running a server](README.md#running-a-server).
+  FairDB speaks plain HTTP. See the README's [Running a server](README.md#running-a-server).
 - **Set `_security` on each database.** New databases are readable by admins only
   (`[couchdb] default_security = admin_only`), as in CouchDB 3.
 - **Keep the data directory private.** It holds the database files, `local.ini` (admins'

@@ -1,5 +1,5 @@
 [package]
-name = "lounge-js"
+name = "fairdb-js"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

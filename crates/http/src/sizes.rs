@@ -1,8 +1,8 @@
-//! Document sizes (LoungeDB): `GET /{db}/{doc}/_size`, `sizes=true` on listings, and
+//! Document sizes (FairDB): `GET /{db}/{doc}/_size`, `sizes=true` on listings, and
 //! `GET /{db}/_sizes?top=N` for the largest documents.
 
-use lounge_db::OpenOptions;
-use lounge_jvalue::{JValue, Object};
+use fairdb_db::OpenOptions;
+use fairdb_jvalue::{JValue, Object};
 
 use crate::couch::DbHandle;
 use crate::util::{obj, s, ApiError, ApiResult, Req};
@@ -34,7 +34,7 @@ pub fn doc_size(h: &DbHandle, id: &str, req: &Req) -> ApiResult {
 pub fn total(h: &DbHandle, id: &str) -> Result<JValue, ApiError> {
     match h.db.doc_size(id, None) {
         Ok(v) => Ok(v.get("total").cloned().unwrap_or(JValue::Null)),
-        Err(lounge_db::Error::NotFound(_)) => Ok(JValue::Null),
+        Err(fairdb_db::Error::NotFound(_)) => Ok(JValue::Null),
         Err(e) => Err(e.into()),
     }
 }
@@ -60,7 +60,7 @@ pub fn folder_total(h: &DbHandle, prefix: &str) -> Result<(u64, u64, u64), ApiEr
     let mut after: Option<String> = None;
     loop {
         let rows =
-            h.db.all_docs(&lounge_db::AllDocsQuery {
+            h.db.all_docs(&fairdb_db::AllDocsQuery {
                 start: Some(after.clone().unwrap_or_else(|| prefix.to_string())),
                 end: Some(end.clone()),
                 inclusive_end: false,

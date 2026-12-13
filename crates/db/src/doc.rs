@@ -1,8 +1,8 @@
 //! Documents as clients send and receive them: CouchDB's `couch_doc:from_json_obj/1`
 //! (`transfer_fields`) and `to_json_obj/2`.
 
-use lounge_jvalue::{JValue, Object};
-use lounge_revtree::{Rev, RevId};
+use fairdb_jvalue::{JValue, Object};
+use fairdb_revtree::{Rev, RevId};
 
 use crate::atts::{atts_from_json, Att};
 use crate::Error;
@@ -32,7 +32,7 @@ pub struct Doc {
     pub body: Object,
     /// `_attachments`, in the order given.
     pub atts: Vec<Att>,
-    /// `_times` as given (LoungeDB): when the document was created and this revision written
+    /// `_times` as given (FairDB): when the document was created and this revision written
     /// (ms since 1970, 0 unknown). Kept for replicated revisions (`new_edits=false`); a new
     /// edit is timed when it is written.
     pub times: Option<DocTimes>,

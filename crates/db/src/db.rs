@@ -21,11 +21,11 @@ use std::ops::Bound;
 use std::path::Path;
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use lounge_jvalue::{JValue, Object};
-use lounge_revtree::keytree::{self, MergeResult, TreeValue};
-use lounge_revtree::rev::revs_to_path;
-use lounge_revtree::{Rev, RevId};
-use lounge_storage::{Reader, Store, Table, Write};
+use fairdb_jvalue::{JValue, Object};
+use fairdb_revtree::keytree::{self, MergeResult, TreeValue};
+use fairdb_revtree::rev::revs_to_path;
+use fairdb_revtree::{Rev, RevId};
+use fairdb_storage::{Reader, Store, Table, Write};
 use md5::{Digest, Md5};
 
 use crate::atts::{self, Att, AttData, StoredAtt, StoredBody};
@@ -69,8 +69,8 @@ fn live(v: &[u8]) -> bool {
 }
 
 /// The count blocks of the live document ids.
-pub(crate) fn id_blocks() -> lounge_storage::CountBlocks<'static> {
-    lounge_storage::CountBlocks {
+pub(crate) fn id_blocks() -> fairdb_storage::CountBlocks<'static> {
+    fairdb_storage::CountBlocks {
         blocks: ID_BLOCKS,
         items: BY_ID,
         prefix_len: 0,
@@ -85,8 +85,8 @@ fn any(_: &[u8]) -> bool {
 }
 
 /// The count blocks of the changes (`by_seq`).
-pub(crate) fn seq_blocks() -> lounge_storage::CountBlocks<'static> {
-    lounge_storage::CountBlocks {
+pub(crate) fn seq_blocks() -> fairdb_storage::CountBlocks<'static> {
+    fairdb_storage::CountBlocks {
         blocks: SEQ_BLOCKS,
         items: BY_SEQ,
         prefix_len: 0,
@@ -177,7 +177,7 @@ pub trait Validator {
 
     /// The validator as data, for a shard on another node to rebuild and run inside its own
     /// write (`None`: it cannot be sent; `Null`: no validation).
-    fn wire(&self) -> Option<lounge_jvalue::JValue> {
+    fn wire(&self) -> Option<fairdb_jvalue::JValue> {
         None
     }
 }
@@ -190,8 +190,8 @@ impl Validator for NoValidation {
         Ok(())
     }
 
-    fn wire(&self) -> Option<lounge_jvalue::JValue> {
-        Some(lounge_jvalue::JValue::Null)
+    fn wire(&self) -> Option<fairdb_jvalue::JValue> {
+        Some(fairdb_jvalue::JValue::Null)
     }
 }
 
@@ -218,12 +218,12 @@ pub struct OpenOptions {
     pub deleted_conflicts: bool,
     /// `_local_seq`: the sequence of the document's last change.
     pub local_seq: bool,
-    /// `_times` (LoungeDB): when the document was created and the revision written.
+    /// `_times` (FairDB): when the document was created and the revision written.
     pub times: bool,
-    /// Only the attachments whose names start with this (LoungeDB's `atts_under`: one
+    /// Only the attachments whose names start with this (FairDB's `atts_under`: one
     /// folder of a document's files).
     pub atts_under: Option<String>,
-    /// The most attachment and array data (bytes) a document may carry out (LoungeDB's
+    /// The most attachment and array data (bytes) a document may carry out (FairDB's
     /// response budget): beyond it, the read fails (413) instead of building it.
     pub max_inline: Option<u64>,
     /// Attachment data inline (base64) instead of stubs.
@@ -255,7 +255,7 @@ pub struct Database {
     design_gen: std::sync::atomic::AtomicU64,
     /// Blobs stored ahead of the document that will refer to them (a region write stores its
     /// tiles, then the new revision), and when: compaction leaves them alone for a while.
-    pub(crate) fresh_blobs: std::sync::Mutex<HashMap<lounge_blobstore::BlobId, std::time::Instant>>,
+    pub(crate) fresh_blobs: std::sync::Mutex<HashMap<fairdb_blobstore::BlobId, std::time::Instant>>,
     /// Concurrent updates, grouped into one commit.
     batch: crate::batch::Batcher,
     /// The times of changes, never going back.
@@ -279,9 +279,9 @@ pub(crate) fn body_key(id: &str, rev: &Rev) -> Vec<u8> {
 /// A stored body: a version byte, then the fields as BJData.
 pub(crate) fn encode_body(body: &Object) -> Result<Vec<u8>, Error> {
     let mut out = vec![1u8];
-    lounge_bjdata::encode_into(
+    fairdb_bjdata::encode_into(
         &JValue::Object(body.clone()),
-        &lounge_bjdata::WriteOptions::storage(),
+        &fairdb_bjdata::WriteOptions::storage(),
         &mut out,
     )
     .map_err(|e| Error::Corrupt(e.to_string()))?;
@@ -290,7 +290,7 @@ pub(crate) fn encode_body(body: &Object) -> Result<Vec<u8>, Error> {
 
 pub(crate) fn decode_body(b: &[u8]) -> Result<Object, Error> {
     match b.split_first() {
-        Some((1, rest)) => match lounge_bjdata::decode(rest) {
+        Some((1, rest)) => match fairdb_bjdata::decode(rest) {
             Ok(JValue::Object(o)) => Ok(o),
             Ok(_) => Err(Error::Corrupt("a stored body that is not an object".into())),
             Err(e) => Err(Error::Corrupt(e.to_string())),
@@ -303,7 +303,7 @@ pub(crate) fn decode_body(b: &[u8]) -> Result<Object, Error> {
 /// inputs of `couch_db:new_revid/1`, though not its Erlang term encoding).
 fn new_rev_id(deleted: bool, prev: Option<&Rev>, body: &[u8]) -> RevId {
     let mut h = Md5::new();
-    h.update(b"lounge-rev-1");
+    h.update(b"fairdb-rev-1");
     h.update([deleted as u8]);
     let mut p = Vec::new();
     match prev {
@@ -401,12 +401,12 @@ impl Database {
     }
 
     /// A read snapshot of the database's store (indexes were kept in the same file once).
-    pub fn read_txn(&self) -> Result<lounge_storage::ReadTxn, Error> {
+    pub fn read_txn(&self) -> Result<fairdb_storage::ReadTxn, Error> {
         Ok(self.store().read()?)
     }
 
     /// The store's write transaction (to clear indexes kept in the same file once).
-    pub fn write_txn(&self) -> Result<lounge_storage::WriteTxn, Error> {
+    pub fn write_txn(&self) -> Result<fairdb_storage::WriteTxn, Error> {
         Ok(self.store().write()?)
     }
 
@@ -471,7 +471,7 @@ impl Database {
     pub fn sizes(&self) -> Result<(u64, u64), Error> {
         let (active, free) = self.space()?;
         let file = match &self.path {
-            Some(p) => lounge_storage::disk_size(p),
+            Some(p) => fairdb_storage::disk_size(p),
             None => active + free,
         };
         Ok((file, active))
@@ -531,7 +531,7 @@ impl Database {
     /// a design document changed.
     fn apply_docs(
         &self,
-        txn: &lounge_storage::WriteTxn,
+        txn: &fairdb_storage::WriteTxn,
         docs: Vec<Doc>,
         opts: UpdateOptions,
         v: &dyn Validator,
@@ -624,7 +624,7 @@ impl Database {
             let mut created_given: Option<u64> = None;
             for p in prepared.remove(id).unwrap_or_default() {
                 let size = p.body.as_ref().map_or(0, |(_, b)| b.len() as u64);
-                // a replicated revision keeps the times it was made with (LoungeDB's `_times`)
+                // a replicated revision keeps the times it was made with (FairDB's `_times`)
                 let given = if opts.new_edits { None } else { p.doc.times };
                 if let Some(c) = given.map(|t| t.created).filter(|&c| c != 0) {
                     created_given = Some(created_given.map_or(c, |g: u64| g.min(c)));
@@ -709,7 +709,7 @@ impl Database {
             let leaves_now = leaf_sizes(&info.tree);
             // the data the new leaves use (attachments, array tiles), and its chunks: made
             // when a leaf is superseded
-            let mut kept: Option<(HashSet<lounge_blobstore::BlobId>, HashSet<[u8; 32]>)> = None;
+            let mut kept: Option<(HashSet<fairdb_blobstore::BlobId>, HashSet<[u8; 32]>)> = None;
             for (rev, size) in leaf_sizes(&old.tree) {
                 if leaves_now.contains_key(&rev) || !still.contains(&rev) {
                     continue;
@@ -724,7 +724,7 @@ impl Database {
                     continue;
                 };
                 let Ok(b) = StoredBody::decode(&b) else { continue };
-                let mut used: HashSet<lounge_blobstore::BlobId> = b.atts.iter().map(|a| a.blob).collect();
+                let mut used: HashSet<fairdb_blobstore::BlobId> = b.atts.iter().map(|a| a.blob).collect();
                 crate::jdata::blob_refs(&JValue::Object(b.fields), &mut used);
                 if used.is_empty() {
                     continue;
@@ -737,7 +737,7 @@ impl Database {
                     }
                     let mut chunks = HashSet::new();
                     for blob in &blobs {
-                        chunks.extend(lounge_blobstore::chunk_ids(&w, blob)?);
+                        chunks.extend(fairdb_blobstore::chunk_ids(&w, blob)?);
                     }
                     kept = Some((blobs, chunks));
                 }
@@ -746,7 +746,7 @@ impl Database {
                 // chunks the new leaves' data does not share (an attachment changed in part
                 // keeps its other chunks)
                 for blob in used.iter().filter(|b| !blobs.contains(*b)) {
-                    stale += lounge_blobstore::stored_size(&w, blob, chunks)?;
+                    stale += fairdb_blobstore::stored_size(&w, blob, chunks)?;
                 }
             }
             for gone in stored_revs(&old.tree).difference(&still) {
@@ -927,7 +927,7 @@ fn open_doc_bjdata_in(r: &(impl Reader + ?Sized), id: &str, o: &OpenOptions) -> 
         ..o.clone()
     };
     let d = open_doc_in(r, id, &o)?;
-    lounge_bjdata::encode(&JValue::Object(d), &lounge_bjdata::WriteOptions::storage())
+    fairdb_bjdata::encode(&JValue::Object(d), &fairdb_bjdata::WriteOptions::storage())
         .map_err(|e| Error::Corrupt(e.to_string()))
 }
 
@@ -941,27 +941,27 @@ fn body_bjdata(r: &(impl Reader + ?Sized), id: &str, rev: &Rev, deleted: bool) -
     let Some(fields) = StoredBody::fields_without_atts(&bytes)? else {
         return Ok(None);
     };
-    let ro = lounge_bjdata::ReadOptions::default();
-    if lounge_bjdata::has_no_ext(&fields, &ro) != Some(true) {
+    let ro = fairdb_bjdata::ReadOptions::default();
+    if fairdb_bjdata::has_no_ext(&fields, &ro) != Some(true) {
         return Ok(None);
     }
-    let Some(members) = lounge_bjdata::object_members(&fields, &ro) else {
+    let Some(members) = fairdb_bjdata::object_members(&fields, &ro) else {
         return Ok(None);
     };
     let mut out = Vec::with_capacity(fields.len() + id.len() + 64);
     out.push(b'{');
-    lounge_bjdata::write_key(&mut out, "_id");
-    lounge_bjdata::write_string(&mut out, id);
-    lounge_bjdata::write_key(&mut out, "_rev");
+    fairdb_bjdata::write_key(&mut out, "_id");
+    fairdb_bjdata::write_string(&mut out, id);
+    fairdb_bjdata::write_key(&mut out, "_rev");
     let mut text = String::with_capacity(48);
     rev.write_text(&mut text);
-    lounge_bjdata::write_string(&mut out, &text);
+    fairdb_bjdata::write_string(&mut out, &text);
     for (k, range) in members {
-        lounge_bjdata::write_key(&mut out, &k);
+        fairdb_bjdata::write_key(&mut out, &k);
         out.extend_from_slice(&fields[range]);
     }
     if deleted {
-        lounge_bjdata::write_key(&mut out, "_deleted");
+        fairdb_bjdata::write_key(&mut out, "_deleted");
         out.push(b'T');
     }
     out.push(b'}');
@@ -1049,14 +1049,14 @@ pub(crate) fn body_text(
     use std::fmt::Write as _;
     let mut out = Vec::with_capacity(fields.len() * 2 + 64);
     out.extend_from_slice(b"{\"_id\":");
-    lounge_jvalue::write_json_str(id, &mut out);
+    fairdb_jvalue::write_json_str(id, &mut out);
     out.extend_from_slice(b",\"_rev\":");
     let mut text = String::with_capacity(48);
     rev.write_text(&mut text);
-    lounge_jvalue::write_json_str(&text, &mut out);
+    fairdb_jvalue::write_json_str(&text, &mut out);
     let at = out.len();
     out.push(b',');
-    match lounge_bjdata::write_json_members(&fields, &lounge_bjdata::ReadOptions::default(), &mut out) {
+    match fairdb_bjdata::write_json_members(&fields, &fairdb_bjdata::ReadOptions::default(), &mut out) {
         None => return Ok(None),
         Some(0) => out.truncate(at),
         Some(_) => {}
@@ -1072,7 +1072,7 @@ pub(crate) fn body_text(
             if i > 0 {
                 out.push(b',');
             }
-            lounge_jvalue::write_json_str(&lounge_revtree::rev::id_to_str(rev.pos, rid), &mut out);
+            fairdb_jvalue::write_json_str(&fairdb_revtree::rev::id_to_str(rev.pos, rid), &mut out);
         }
         out.extend_from_slice(b"]}");
     }
@@ -1110,7 +1110,7 @@ pub(crate) fn doc_json(
             .ids
             .iter()
             .take(limit)
-            .map(|i| JValue::Str(lounge_revtree::rev::id_to_str(pos, i).into()))
+            .map(|i| JValue::Str(fairdb_revtree::rev::id_to_str(pos, i).into()))
             .collect();
         let mut m = Object::new();
         m.insert("start".into(), JValue::Int(pos as i64));
@@ -1188,7 +1188,7 @@ pub(crate) fn doc_json(
                 error: "response_too_large",
                 reason: format!(
                     "{} carries {} bytes of attachment and array data, more than the {max} allowed \
-                     ([loungedb] max_inline_bytes): read attachments one by one (/{{db}}/{{doc}}/{{name}}), \
+                     ([fairdb] max_inline_bytes): read attachments one by one (/{{db}}/{{doc}}/{{name}}), \
                      arrays by region (_region, _jpath), files with _raw or _bundle; or ask with large=true",
                     doc.id,
                     in_atts + in_arrays
@@ -1264,7 +1264,7 @@ fn atts_json(r: &(impl Reader + ?Sized), doc: &Doc, o: &OpenOptions) -> Result<O
             p.insert("length".into(), length);
             p.insert("follows".into(), JValue::Bool(true));
         } else {
-            let bytes = lounge_blobstore::get(r, blob)?
+            let bytes = fairdb_blobstore::get(r, blob)?
                 .ok_or_else(|| Error::Corrupt(format!("attachment {} lost its data", a.name)))?;
             // inline data is always decoded (couch_att:to_json/4)
             let bytes = if a.gzip {
@@ -1562,10 +1562,10 @@ impl DocMembers {
     /// or (what JSON shows another way: typed arrays, ...) decoded and rendered.
     pub fn field_json(fields: &[u8]) -> String {
         let mut out = Vec::with_capacity(fields.len() + 16);
-        if lounge_bjdata::write_json_value(fields, &lounge_bjdata::ReadOptions::default(), &mut out).is_some() {
+        if fairdb_bjdata::write_json_value(fields, &fairdb_bjdata::ReadOptions::default(), &mut out).is_some() {
             return String::from_utf8(out).unwrap_or_default();
         }
-        match lounge_bjdata::decode(fields) {
+        match fairdb_bjdata::decode(fields) {
             Ok(mut v) => {
                 crate::jdata::annotate(&mut v);
                 v.to_json_string()
@@ -1604,7 +1604,7 @@ impl Database {
         if fields.len() < min || holds_blob_refs(&fields) {
             return Ok(None);
         }
-        let Some(members) = lounge_bjdata::object_members(&fields, &lounge_bjdata::ReadOptions::default()) else {
+        let Some(members) = fairdb_bjdata::object_members(&fields, &fairdb_bjdata::ReadOptions::default()) else {
             return Ok(None);
         };
         // what is not a field, as open_doc gives it

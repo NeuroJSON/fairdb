@@ -21,15 +21,15 @@ use std::collections::HashSet;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use lounge_blobstore::BlobId;
-use lounge_jvalue::{JValue, Object};
-use lounge_storage::{Reader, Write};
+use fairdb_blobstore::BlobId;
+use fairdb_jvalue::{JValue, Object};
+use fairdb_storage::{Reader, Write};
 
 use crate::Error;
 
 /// The BJData extension type of a blob reference: 32 bytes of blob id, then the length (8
 /// bytes, big-endian). Clients may not send values of this type.
-pub const BLOB_REF: u64 = 0x6c_6f_75_6e_67_65; // "lounge"
+pub const BLOB_REF: u64 = 0x6c_6f_75_6e_67_65; // "fairdb"
 
 /// Payloads smaller than this (decoded) stay in the body.
 pub const MIN_PAYLOAD: usize = 256;
@@ -75,7 +75,7 @@ fn payload_bytes(v: &JValue) -> Option<std::borrow::Cow<'_, [u8]>> {
     match v {
         JValue::Str(s) => canonical(s).map(std::borrow::Cow::Owned),
         JValue::NdArray(a)
-            if matches!(a.dtype, lounge_jvalue::DType::UInt8 | lounge_jvalue::DType::Byte)
+            if matches!(a.dtype, fairdb_jvalue::DType::UInt8 | fairdb_jvalue::DType::Byte)
                 && a.dims.len() == 1
                 && !a.complex
                 && a.data.len() >= MIN_PAYLOAD =>
@@ -88,10 +88,10 @@ fn payload_bytes(v: &JValue) -> Option<std::borrow::Cow<'_, [u8]>> {
 
 /// The JData BJData form of a payload: a 1-D uint8 array.
 fn byte_array(bytes: Vec<u8>) -> JValue {
-    JValue::NdArray(Box::new(lounge_jvalue::NdArray {
-        dtype: lounge_jvalue::DType::UInt8,
+    JValue::NdArray(Box::new(fairdb_jvalue::NdArray {
+        dtype: fairdb_jvalue::DType::UInt8,
         dims: vec![bytes.len() as u64],
-        order: lounge_jvalue::Order::RowMajor,
+        order: fairdb_jvalue::Order::RowMajor,
         complex: false,
         data: bytes,
     }))
@@ -120,12 +120,12 @@ pub fn externalize(w: &mut dyn Write, v: &mut JValue) -> Result<(), Error> {
                     for (item, bytes) in items.into_iter().zip(decoded) {
                         match bytes {
                             Some(b) => {
-                                let id = lounge_blobstore::put(w, &b)?;
+                                let id = fairdb_blobstore::put(w, &b)?;
                                 *item = blob_ref(&id, b.len() as u64);
                             }
                             None => {
                                 let (id, _) = as_blob_ref(item).expect("a reference");
-                                if lounge_blobstore::len(w, &id)?.is_none() {
+                                if fairdb_blobstore::len(w, &id)?.is_none() {
                                     return Err(Error::BadRequest("a reference to unknown array data".into()));
                                 }
                             }
@@ -148,7 +148,7 @@ pub fn externalize(w: &mut dyn Write, v: &mut JValue) -> Result<(), Error> {
 pub fn expand(r: &(impl Reader + ?Sized), v: &mut JValue, binary: bool) -> Result<(), Error> {
     if let Some((id, _)) = as_blob_ref(v) {
         let bytes =
-            lounge_blobstore::get(r, &id)?.ok_or_else(|| Error::Corrupt(format!("array data {} is gone", id.hex())))?;
+            fairdb_blobstore::get(r, &id)?.ok_or_else(|| Error::Corrupt(format!("array data {} is gone", id.hex())))?;
         *v = if binary {
             byte_array(bytes)
         } else {
@@ -231,8 +231,8 @@ pub fn has_blob_refs(v: &JValue) -> bool {
 }
 
 /// JData's name of an element type (`dtype_name`; bytes are `uint8`).
-fn type_name(t: lounge_jvalue::DType) -> &'static str {
-    use lounge_jvalue::DType::*;
+fn type_name(t: fairdb_jvalue::DType) -> &'static str {
+    use fairdb_jvalue::DType::*;
     match t {
         Int8 => "int8",
         UInt8 | Byte => "uint8",
@@ -265,20 +265,20 @@ fn jdata_number(v: JValue) -> JValue {
 /// A typed array as a JData annotation object (jdai's `annotate()`): `_ArrayType_`,
 /// `_ArraySize_`, `_ArrayOrder_` (column-major), `_ArrayIsComplex_`, then the flat
 /// `_ArrayData_` in storage order (complex: a row of real parts and a row of imaginary ones).
-fn annotation(a: &lounge_jvalue::NdArray) -> JValue {
+fn annotation(a: &fairdb_jvalue::NdArray) -> JValue {
     let mut m = Object::new();
     m.insert("_ArrayType_".into(), JValue::Str(type_name(a.dtype).into()));
     m.insert(
         "_ArraySize_".into(),
         JValue::Array(a.dims.iter().map(|&d| JValue::Int(d as i64)).collect()),
     );
-    if a.order == lounge_jvalue::Order::ColMajor && a.dims.len() > 1 {
+    if a.order == fairdb_jvalue::Order::ColMajor && a.dims.len() > 1 {
         m.insert("_ArrayOrder_".into(), JValue::Str("c".into()));
     }
     let n = a.len() as usize;
     let data = if a.complex {
         m.insert("_ArrayIsComplex_".into(), JValue::Bool(true));
-        let plain = lounge_jvalue::NdArray {
+        let plain = fairdb_jvalue::NdArray {
             complex: false,
             dims: vec![2 * n as u64],
             ..a.clone()
@@ -319,7 +319,7 @@ fn annotate_in(v: &mut JValue, key: Option<&str>) {
         JValue::NdArray(a) => {
             *v = match key {
                 Some("_ArrayZipData_")
-                    if matches!(a.dtype, lounge_jvalue::DType::UInt8 | lounge_jvalue::DType::Byte) =>
+                    if matches!(a.dtype, fairdb_jvalue::DType::UInt8 | fairdb_jvalue::DType::Byte) =>
                 {
                     JValue::Str(STANDARD.encode(&a.data).into())
                 }
@@ -342,7 +342,7 @@ impl crate::Database {
     pub fn put_payload(&self, data: &[u8]) -> Result<JValue, Error> {
         let mut w = self.store().write()?;
         w.set_durable(false)?;
-        let id = lounge_blobstore::put(&mut w, data)?;
+        let id = fairdb_blobstore::put(&mut w, data)?;
         w.commit()?;
         self.fresh_blobs
             .lock()
@@ -367,14 +367,14 @@ impl crate::Database {
     pub fn payload_data(&self, v: &JValue) -> Result<Vec<u8>, Error> {
         if let Some((id, _)) = as_blob_ref(v) {
             let r = self.store().read()?;
-            return lounge_blobstore::get(&r, &id)?
+            return fairdb_blobstore::get(&r, &id)?
                 .ok_or_else(|| Error::Corrupt(format!("array data {} is gone", id.hex())));
         }
         match v {
             JValue::Str(s) => STANDARD
                 .decode(&**s)
                 .map_err(|_| Error::BadRequest("a payload that is not base64".into())),
-            JValue::NdArray(a) if matches!(a.dtype, lounge_jvalue::DType::UInt8 | lounge_jvalue::DType::Byte) => {
+            JValue::NdArray(a) if matches!(a.dtype, fairdb_jvalue::DType::UInt8 | fairdb_jvalue::DType::Byte) => {
                 Ok(a.data.clone())
             }
             _ => Err(Error::BadRequest("not an array payload".into())),

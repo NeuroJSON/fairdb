@@ -3,10 +3,10 @@
 
 use std::ops::Bound;
 
-use lounge_jvalue::{JValue, Object};
-use lounge_revtree::keytree;
-use lounge_revtree::{Rev, RevId};
-use lounge_storage::Reader;
+use fairdb_jvalue::{JValue, Object};
+use fairdb_revtree::keytree;
+use fairdb_revtree::{Rev, RevId};
+use fairdb_storage::Reader;
 
 use crate::atts::{AttData, StoredAtt, StoredBody};
 use crate::db::{body_key, doc_json, load_info, read_rev, u64_be, BODIES, BY_ID, BY_SEQ, DOC_COUNT, META, UPDATE_SEQ};
@@ -32,7 +32,7 @@ pub struct AllDocsQuery {
     pub attachments: bool,
     /// With `attachments`, gzip-stored data as stored, with its encoding.
     pub att_encoding_info: bool,
-    /// With `include_docs`, add `_times` (LoungeDB).
+    /// With `include_docs`, add `_times` (FairDB).
     pub times: bool,
     /// With `include_docs`: the response budget per document ([`OpenOptions::max_inline`]).
     pub max_inline: Option<u64>,
@@ -272,7 +272,7 @@ impl Database {
     /// The live documents of an id range given in listing order (`end` with whether it is
     /// included), in one read, without decoding their bodies: for each, its id, winning
     /// revision and the BJData of its stored fields (JData payloads stay references), to read
-    /// the members needed with `lounge_bjdata::get_path`, e.g. to filter many documents
+    /// the members needed with `fairdb_bjdata::get_path`, e.g. to filter many documents
     /// before rendering the few wanted. Stops when `f` returns false.
     pub fn scan_docs_raw(
         &self,
@@ -342,7 +342,7 @@ impl Database {
         end: Option<(&str, bool)>,
         descending: bool,
         sizes: (usize, usize),
-        flush: &mut dyn FnMut(&lounge_storage::ReadTxn, &mut Vec<(String, Rev)>) -> Result<bool, Error>,
+        flush: &mut dyn FnMut(&fairdb_storage::ReadTxn, &mut Vec<(String, Rev)>) -> Result<bool, Error>,
     ) -> Result<(), Error> {
         let r = self.store().read()?;
         let (lo, hi) = id_bounds(start, end, descending);
@@ -536,7 +536,7 @@ impl Database {
         &self,
         id: &str,
         rev: Option<&Rev>,
-        path: &[lounge_bjdata::Step<'_>],
+        path: &[fairdb_bjdata::Step<'_>],
     ) -> Result<Option<JValue>, Error> {
         let r = self.store().read()?;
         let info = load_info(&r, id)?.ok_or(Error::NotFound("missing"))?;
@@ -549,7 +549,7 @@ impl Database {
             },
         };
         let bytes = r.get(BODIES, &body_key(id, &rev))?.ok_or(Error::NotFound("missing"))?;
-        crate::RawFields::from_body(&bytes)?.get_path(path, &lounge_bjdata::ReadOptions::default())
+        crate::RawFields::from_body(&bytes)?.get_path(path, &fairdb_bjdata::ReadOptions::default())
     }
 
     /// The winner's stored fields, to read members from ([`crate::RawFields`]); `None` for a
@@ -611,7 +611,7 @@ impl Database {
     pub fn attachment_data(&self, a: &StoredAtt, range: Option<(u64, u64)>) -> Result<Vec<u8>, Error> {
         let r = self.store().read()?;
         if a.gzip {
-            let raw = lounge_blobstore::get(&r, &a.blob)?
+            let raw = fairdb_blobstore::get(&r, &a.blob)?
                 .ok_or_else(|| Error::Corrupt(format!("attachment {} lost its data", a.name)))?;
             let plain = crate::atts::gunzip_data(&a.name, &raw)?;
             let (lo, hi) = range.unwrap_or((0, plain.len() as u64));
@@ -619,13 +619,13 @@ impl Database {
             return Ok(plain[(lo as usize).min(hi)..hi].to_vec());
         }
         let (lo, hi) = range.unwrap_or((0, a.length));
-        Ok(lounge_blobstore::get_range(&r, &a.blob, lo, hi)?)
+        Ok(fairdb_blobstore::get_range(&r, &a.blob, lo, hi)?)
     }
 
     /// The bytes of an attachment as stored: gzip-encoded when `a.gzip`.
     pub fn attachment_raw(&self, a: &StoredAtt) -> Result<Vec<u8>, Error> {
         let r = self.store().read()?;
-        lounge_blobstore::get(&r, &a.blob)?
+        fairdb_blobstore::get(&r, &a.blob)?
             .ok_or_else(|| Error::Corrupt(format!("attachment {} lost its data", a.name)))
     }
 

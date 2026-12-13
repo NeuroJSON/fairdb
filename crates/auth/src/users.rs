@@ -1,7 +1,7 @@
 //! The `_users` database: `couch_users_db` and its validation function.
 
-use lounge_db::{Doc, Error};
-use lounge_jvalue::{JValue, Object};
+use fairdb_db::{Doc, Error};
+use fairdb_jvalue::{JValue, Object};
 
 use crate::password;
 use crate::UserCtx;
@@ -114,7 +114,7 @@ mod tests {
     use crate::password::Prf;
     use crate::tests::{doc, user};
     use crate::DdocValidator;
-    use lounge_db::Validator;
+    use fairdb_db::Validator;
 
     #[test]
     fn hashes_on_save() {

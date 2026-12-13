@@ -1,8 +1,8 @@
 //! Less common corners of the format, byte by byte: counted containers, typed objects,
 //! dimension lists, `skip`, and the errors around them.
 
-use lounge_bjdata::{decode, decode_all, decode_at, decode_with, encode, skip, ReadOptions, WriteOptions};
-use lounge_jvalue::{DType, JValue, NdArray, Order};
+use fairdb_bjdata::{decode, decode_all, decode_at, decode_with, encode, skip, ReadOptions, WriteOptions};
+use fairdb_jvalue::{DType, JValue, NdArray, Order};
 use serde_json::json;
 
 fn j(b: &[u8]) -> serde_json::Value {
@@ -220,8 +220,8 @@ fn lazy_paths_agree_with_decoding() {
         let bytes = encode(&v, &opts).unwrap();
         let decoded = decode(&bytes).unwrap();
         for p in &all {
-            let steps: Vec<lounge_bjdata::Step> = p.iter().map(|s| lounge_bjdata::Step::Key(s)).collect();
-            let got = lounge_bjdata::get_path(&bytes, &steps, &o).unwrap();
+            let steps: Vec<fairdb_bjdata::Step> = p.iter().map(|s| fairdb_bjdata::Step::Key(s)).collect();
+            let got = fairdb_bjdata::get_path(&bytes, &steps, &o).unwrap();
             let want = reference(&decoded, p);
             assert_eq!(
                 got.as_ref().map(|x| x.to_json_string()),
@@ -230,29 +230,29 @@ fn lazy_paths_agree_with_decoding() {
             );
         }
         // index steps
-        let got = lounge_bjdata::get_path(
+        let got = fairdb_bjdata::get_path(
             &bytes,
-            &[lounge_bjdata::Step::Key("nums"), lounge_bjdata::Step::Index(2)],
+            &[fairdb_bjdata::Step::Key("nums"), fairdb_bjdata::Step::Index(2)],
             &o,
         )
         .unwrap();
         assert_eq!(got.map(|x| x.to_json_string()), Some("3".into()));
         assert_eq!(
-            lounge_bjdata::get_path(&bytes, &[lounge_bjdata::Step::Index(0)], &o).unwrap(),
+            fairdb_bjdata::get_path(&bytes, &[fairdb_bjdata::Step::Index(0)], &o).unwrap(),
             None
         );
     }
     // counted containers, and damaged data
     let counted = b"{#U\x02U\x01ai\x01U\x01b[#U\x02i\x07i\x08";
-    let s = |k| lounge_bjdata::Step::Key(k);
+    let s = |k| fairdb_bjdata::Step::Key(k);
     assert_eq!(
-        lounge_bjdata::get_path(counted, &[s("b"), s("1")], &o).unwrap(),
+        fairdb_bjdata::get_path(counted, &[s("b"), s("1")], &o).unwrap(),
         Some(JValue::Int(8))
     );
-    assert_eq!(lounge_bjdata::get_path(counted, &[s("b"), s("2")], &o).unwrap(), None);
-    assert_eq!(lounge_bjdata::get_path(counted, &[s("c")], &o).unwrap(), None);
-    assert!(lounge_bjdata::get_path(b"{U\x01a", &[s("b")], &o).is_err());
-    assert!(lounge_bjdata::get_path(b"{#U\x09U\x01a", &[s("b")], &o).is_err());
+    assert_eq!(fairdb_bjdata::get_path(counted, &[s("b"), s("2")], &o).unwrap(), None);
+    assert_eq!(fairdb_bjdata::get_path(counted, &[s("c")], &o).unwrap(), None);
+    assert!(fairdb_bjdata::get_path(b"{U\x01a", &[s("b")], &o).is_err());
+    assert!(fairdb_bjdata::get_path(b"{#U\x09U\x01a", &[s("b")], &o).is_err());
 }
 
 /// Found by the fuzzer: `[$C#[]` (no dimensions) re-encoded as a string, so a second
@@ -280,7 +280,7 @@ fn empty_dimension_list_reads_as_one_element() {
 /// digits too).
 #[test]
 fn counted_containers_as_json_and_by_path() {
-    use lounge_bjdata::{get_path, write_json_members, write_json_value, ReadOptions, Step};
+    use fairdb_bjdata::{get_path, write_json_members, write_json_value, ReadOptions, Step};
     let ro = ReadOptions::default();
     let key = |k: &str| [vec![b'U', k.len() as u8], k.as_bytes().to_vec()].concat();
     // {#U3 "a": [#U2 i1 SU1x], "b": [$i#U3 1 2 3], "c": {#U1 "d": T}}
@@ -302,7 +302,7 @@ fn counted_containers_as_json_and_by_path() {
     plain.extend([b'{', b'#', b'U', 1]);
     plain.extend(key("d"));
     plain.push(b'T');
-    let v = lounge_bjdata::decode(&plain).unwrap();
+    let v = fairdb_bjdata::decode(&plain).unwrap();
     let mut direct = Vec::new();
     write_json_value(&plain, &ro, &mut direct).unwrap();
     assert_eq!(String::from_utf8(direct).unwrap(), v.to_json_string());
@@ -323,11 +323,11 @@ fn counted_containers_as_json_and_by_path() {
     assert_eq!(at(&[Step::Key("c"), Step::Key("zz")]), None);
     assert_eq!(at(&[Step::Key("nope")]), None);
     // counts past the end, and a no-op between a key and its value: refused
-    assert!(lounge_bjdata::decode(&[b'{', b'#', b'U', 200]).is_err());
+    assert!(fairdb_bjdata::decode(&[b'{', b'#', b'U', 200]).is_err());
     let mut bad = vec![b'{'];
     bad.extend(key("a"));
     bad.extend(*b"NT}");
-    assert!(lounge_bjdata::decode(&bad).is_err());
+    assert!(fairdb_bjdata::decode(&bad).is_err());
     let mut out = Vec::new();
     assert!(write_json_value(&[b'[', b'#', b'U', 200], &ro, &mut out).is_none());
 }

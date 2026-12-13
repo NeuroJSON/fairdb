@@ -1,5 +1,5 @@
 [package]
-name = "lounge-http"
+name = "fairdb-http"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -7,21 +7,21 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
-lounge-jvalue.workspace = true
-lounge-db.workspace = true
-lounge-storage.workspace = true
-lounge-bjdata.workspace = true
-lounge-jdata.workspace = true
-lounge-views.workspace = true
-lounge-search.workspace = true
-lounge-fabric.workspace = true
-lounge-mango.workspace = true
-lounge-js.workspace = true
-lounge-auth.workspace = true
-lounge-replicator.workspace = true
-lounge-collate.workspace = true
-lounge-revtree.workspace = true
-lounge-changes.workspace = true
+fairdb-jvalue.workspace = true
+fairdb-db.workspace = true
+fairdb-storage.workspace = true
+fairdb-bjdata.workspace = true
+fairdb-jdata.workspace = true
+fairdb-views.workspace = true
+fairdb-search.workspace = true
+fairdb-fabric.workspace = true
+fairdb-mango.workspace = true
+fairdb-js.workspace = true
+fairdb-auth.workspace = true
+fairdb-replicator.workspace = true
+fairdb-collate.workspace = true
+fairdb-revtree.workspace = true
+fairdb-changes.workspace = true
 axum.workspace = true
 tokio.workspace = true
 serde_json.workspace = true
@@ -45,7 +45,7 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking"] 
 [dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 flate2 = "1"
-lounge-bjdata.workspace = true
+fairdb-bjdata.workspace = true
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 mimalloc.workspace = true

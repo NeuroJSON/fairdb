@@ -1,13 +1,13 @@
-//! LoungeDB's reads inside stored JData files (`_raw/...?enc=...&jpath=` and `&region=`):
+//! FairDB's reads inside stored JData files (`_raw/...?enc=...&jpath=` and `&region=`):
 //! a block-indexed zlib payload (`_ArrayZipOffsets_`, written as pyjdata's multi-threaded
 //! zlib writes it) and `_ArrayChunks_` tiles, each region checked against the data and
 //! against how much was decoded.
 
 use axum::body::Body;
 use axum::http::Request;
+use fairdb_http::{router, Config, Couch};
+use fairdb_jvalue::{DType, JValue, NdArray, Order};
 use http_body_util::BodyExt;
-use lounge_http::{router, Config, Couch};
-use lounge_jvalue::{DType, JValue, NdArray, Order};
 use serde_json::{json, Value};
 use sha2::Digest as _;
 use tower::ServiceExt;
@@ -92,7 +92,7 @@ fn store(root: &std::path::Path, data: &[u8]) -> String {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reading_inside_jdata_files() {
-    let base = std::env::temp_dir().join(format!("lounge-inside-{}", std::process::id()));
+    let base = std::env::temp_dir().join(format!("fairdb-inside-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let root = base.join("sha256");
     // an int16 array [8, 8, 4, 600] (row-major), values that do not compress
@@ -171,7 +171,7 @@ async fn reading_inside_jdata_files() {
         .into_iter()
         .collect(),
     );
-    let file = lounge_bjdata::encode(&doc, &lounge_bjdata::WriteOptions::default()).unwrap();
+    let file = fairdb_bjdata::encode(&doc, &fairdb_bjdata::WriteOptions::default()).unwrap();
     let h1 = store(&root, &file);
 
     // a uint16 array [6, 10] in 4x4 tiles (_ArrayChunks_, the edge tiles clipped)
@@ -213,13 +213,13 @@ async fn reading_inside_jdata_files() {
         .into_iter()
         .collect(),
     );
-    let file2 = lounge_bjdata::encode(&chunked, &lounge_bjdata::WriteOptions::default()).unwrap();
+    let file2 = fairdb_bjdata::encode(&chunked, &fairdb_bjdata::WriteOptions::default()).unwrap();
     let h2 = store(&root, &file2);
 
     let t = T {
         app: router(
             Couch::new(Config {
-                ini: vec![("loungedb".into(), "cas".into(), format!("sha256:{}", root.display()))],
+                ini: vec![("fairdb".into(), "cas".into(), format!("sha256:{}", root.display()))],
                 ..Default::default()
             })
             .unwrap(),

@@ -1,8 +1,8 @@
-//! Time of map calls alone: cargo run --release -p lounge-js --example jsbench
+//! Time of map calls alone: cargo run --release -p fairdb-js --example jsbench
 use std::time::Instant;
 
 fn main() {
-    let js = lounge_js::Js::with_defaults().unwrap();
+    let js = fairdb_js::Js::with_defaults().unwrap();
     let a = js
         .compile("function(d){ if (d.age !== undefined) emit(d.age, null); }")
         .unwrap();

@@ -1,12 +1,12 @@
-//! LoungeDB's original files: a digest's `_DataLink_`s and `manifest.tsv` index its files,
+//! FairDB's original files: a digest's `_DataLink_`s and `manifest.tsv` index its files,
 //! which are served from a content-addressed store outside the database (`_raw`), by hash
 //! (`/_cas/...`, `/io/cas.cgi`), or redirected to where they live when the store lacks them.
 
 use axum::body::Body;
 use axum::http::Request;
 use base64::Engine;
+use fairdb_http::{router, Config, Couch};
 use http_body_util::BodyExt;
-use lounge_http::{router, Config, Couch};
 use md5::Digest as _;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -80,7 +80,7 @@ fn put(root: &std::path::Path, hex: &str, suffix: &str, data: &[u8]) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn original_files() {
-    let base = std::env::temp_dir().join(format!("lounge-raw-{}", std::process::id()));
+    let base = std::env::temp_dir().join(format!("fairdb-raw-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let (sha_root, md5_root) = (base.join("sha256"), base.join("md5"));
     // an image, its derived encoding, a table, and a file the store does not have
@@ -94,7 +94,7 @@ async fn original_files() {
     // the encoding, stored by its own hash
     put(&sha_root, &bnii_sha, "", &bnii);
     put(&md5_root, &tsv_md5, "", &tsv);
-    let ini = |k: &str, v: String| ("loungedb".to_string(), k.to_string(), v);
+    let ini = |k: &str, v: String| ("fairdb".to_string(), k.to_string(), v);
     let t = T {
         app: router(
             Couch::new(Config {
@@ -293,13 +293,13 @@ async fn original_files() {
     assert_eq!(t.req("GET", &sneaky, None, &adm, &[]).await.status, 400);
     t.json(
         "PUT",
-        "/_node/_local/_config/loungedb/cas_public",
+        "/_node/_local/_config/fairdb/cas_public",
         Some(json!("true")),
         &adm,
     )
     .await;
     assert_eq!(t.req("GET", &by_hash, None, &anon, &[]).await.status, 200);
-    t.json("DELETE", "/_node/_local/_config/loungedb/cas_public", None, &adm)
+    t.json("DELETE", "/_node/_local/_config/fairdb/cas_public", None, &adm)
         .await;
 
     // a closed database keeps its files closed

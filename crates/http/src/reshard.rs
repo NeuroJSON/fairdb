@@ -5,7 +5,7 @@
 //! of it, while the database stays open for reads and writes:
 //!
 //! 1. `initial_copy`: each node copies its copy of the range into two new shard files, the
-//!    documents whose id hashes into each half (`lounge_fabric::sync::sync_range`);
+//!    documents whose id hashes into each half (`fairdb_fabric::sync::sync_range`);
 //! 2. `topoff1`: the same again from where it got to, until a pass finds nothing new;
 //! 3. `copy_local_docs`: `_local` documents (replication checkpoints...) go to their half;
 //! 4. `update_shardmap`: a last pass, then the shard map has the two halves (on the same
@@ -23,8 +23,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use lounge_fabric::wire;
-use lounge_jvalue::{JValue, Object};
+use fairdb_fabric::wire;
+use fairdb_jvalue::{JValue, Object};
 
 use crate::couch::Couch;
 use crate::shardmap::ShardMap;
@@ -87,7 +87,7 @@ pub fn halves((lo, hi): (u32, u32)) -> [(u32, u32); 2] {
 
 /// A shard's name as CouchDB gives it: `shards/<lo>-<hi>/<db>.<suffix>`.
 fn shard_name(db: &str, r: (u32, u32), suffix: &str) -> String {
-    format!("shards/{}/{db}{suffix}", lounge_fabric::range_name(r))
+    format!("shards/{}/{db}{suffix}", fairdb_fabric::range_name(r))
 }
 
 impl Reshard {
@@ -186,8 +186,8 @@ fn job_json(j: &Job) -> JValue {
     o.insert("node".into(), s(&j.node));
     o.insert("source".into(), s(&j.source));
     o.insert("target".into(), JValue::Array(j.targets.iter().map(s).collect()));
-    o.insert("start_time".into(), s(lounge_replicator::iso8601(j.start)));
-    o.insert("update_time".into(), s(lounge_replicator::iso8601(j.update)));
+    o.insert("start_time".into(), s(fairdb_replicator::iso8601(j.start)));
+    o.insert("update_time".into(), s(fairdb_replicator::iso8601(j.update)));
     o.insert(
         "history".into(),
         JValue::Array(
@@ -195,7 +195,7 @@ fn job_json(j: &Job) -> JValue {
                 .iter()
                 .map(|(t, kind, detail)| {
                     obj(vec![
-                        ("timestamp", s(lounge_replicator::iso8601(*t))),
+                        ("timestamp", s(fairdb_replicator::iso8601(*t))),
                         ("type", s(kind)),
                         ("detail", detail.as_deref().map_or(JValue::Null, s)),
                     ])
@@ -363,12 +363,12 @@ impl Couch {
         };
         let wanted: Vec<(u32, u32)> = match (get("range"), get("shard")) {
             (Some(r), _) => {
-                let r = lounge_fabric::parse_range(r)
+                let r = fairdb_fabric::parse_range(r)
                     .ok_or_else(|| ApiError::bad_request(format!("Invalid range `{r}`")))?;
                 if !ranges.contains(&r) {
                     return Err(ApiError::bad_request(format!(
                         "Range `{}` is not a shard of `{db}`",
-                        lounge_fabric::range_name(r)
+                        fairdb_fabric::range_name(r)
                     )));
                 }
                 vec![r]
@@ -377,7 +377,7 @@ impl Couch {
                 let r = sh
                     .strip_prefix("shards/")
                     .and_then(|x| x.split_once('/'))
-                    .and_then(|(r, _)| lounge_fabric::parse_range(r))
+                    .and_then(|(r, _)| fairdb_fabric::parse_range(r))
                     .filter(|r| ranges.contains(r))
                     .ok_or_else(|| ApiError::bad_request(format!("Shard `{sh}` not found")))?;
                 vec![r]
@@ -594,7 +594,7 @@ impl Couch {
         }
         let a = wire::obj(vec![
             ("db", wire::s(db)),
-            ("range", wire::s(&lounge_fabric::range_name(range))),
+            ("range", wire::s(&fairdb_fabric::range_name(range))),
             ("suffix", wire::s(suffix)),
             ("since", JValue::Array(since.iter().map(|n| wire::u(*n)).collect())),
             ("locals", JValue::Bool(locals)),
@@ -602,8 +602,8 @@ impl Couch {
         let v = self.rpc_for(node)?.call("reshard_copy", a)?;
         let to = wire::get_list(&v, "since")?;
         let to = [
-            to.first().and_then(lounge_fabric::wire::as_u64).unwrap_or(0),
-            to.get(1).and_then(lounge_fabric::wire::as_u64).unwrap_or(0),
+            to.first().and_then(fairdb_fabric::wire::as_u64).unwrap_or(0),
+            to.get(1).and_then(fairdb_fabric::wire::as_u64).unwrap_or(0),
         ];
         Ok((to, wire::get_u64(&v, "sent")?, Vec::new()))
     }
@@ -644,10 +644,10 @@ impl Couch {
             if let Some(d) = p.parent() {
                 std::fs::create_dir_all(d).map_err(|e| ApiError::new(500, "internal_server_error", e.to_string()))?;
             }
-            let target = lounge_fabric::Shard::from(lounge_db::Database::open(db, &p)?);
-            let done = lounge_fabric::sync::sync_range(source, &target, since[k], Some(half))?;
+            let target = fairdb_fabric::Shard::from(fairdb_db::Database::open(db, &p)?);
+            let done = fairdb_fabric::sync::sync_range(source, &target, since[k], Some(half))?;
             if locals {
-                lounge_fabric::sync::copy_locals(source, &target, Some(half))?;
+                fairdb_fabric::sync::copy_locals(source, &target, Some(half))?;
             }
             // the security object, as the range's
             if let (Ok(Some(sec)), Ok(None)) = (source.security(), target.security()) {

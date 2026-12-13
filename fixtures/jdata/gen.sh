@@ -1,5 +1,5 @@
 #!/bin/sh
-# JData documents written by jdai's jdaiconv, for loungedb's round-trip tests.
+# JData documents written by jdai's jdaiconv, for fairdb's round-trip tests.
 # Usage: JDAICONV=/path/to/jdaiconv ./gen.sh
 set -e
 J=${JDAICONV:-jdaiconv}

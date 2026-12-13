@@ -18,9 +18,9 @@ fn get(addr: &str, path: &str) -> String {
 
 #[test]
 fn serves_and_shuts_down() {
-    let dir = std::env::temp_dir().join(format!("lounge-run-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fairdb-run-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut child = Command::new(env!("CARGO_BIN_EXE_loungedb"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fairdb"))
         .args([
             "--data",
             dir.to_str().unwrap(),
@@ -46,7 +46,7 @@ fn serves_and_shuts_down() {
     let dbs = get(&addr, "/_all_dbs");
     assert!(dbs.contains("_users") && dbs.contains("_replicator"), "{dbs}");
     // a second server cannot take the same address
-    let out = Command::new(env!("CARGO_BIN_EXE_loungedb"))
+    let out = Command::new(env!("CARGO_BIN_EXE_fairdb"))
         .args(["--data", dir.to_str().unwrap(), "--bind", &addr])
         .output()
         .unwrap();
@@ -81,12 +81,12 @@ fn serves_and_shuts_down() {
     // a data directory that cannot be made
     let file = dir.join("afile");
     std::fs::File::create(&file).unwrap().write_all(b"x").unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_loungedb"))
+    let out = Command::new(env!("CARGO_BIN_EXE_fairdb"))
         .args(["--data", file.join("sub").to_str().unwrap(), "--bind", "127.0.0.1:0"])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
-    let out = Command::new(env!("CARGO_BIN_EXE_loungedb"))
+    let out = Command::new(env!("CARGO_BIN_EXE_fairdb"))
         .arg("--help")
         .output()
         .unwrap();
@@ -113,9 +113,9 @@ fn send(addr: &str, method: &str, path: &str, body: &str) -> String {
 /// server's threads have the stack for it.
 #[test]
 fn deep_revision_trees() {
-    let dir = std::env::temp_dir().join(format!("lounge-deep-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fairdb-deep-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut child = Command::new(env!("CARGO_BIN_EXE_loungedb"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fairdb"))
         .args([
             "--data",
             dir.to_str().unwrap(),
@@ -157,7 +157,7 @@ fn deep_revision_trees() {
 }
 
 fn start(dir: &std::path::Path, extra: &[&str]) -> (std::process::Child, String) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_loungedb"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fairdb"))
         .args(["--data", dir.to_str().unwrap(), "--bind", "127.0.0.1:0"])
         .args(extra)
         .stderr(Stdio::piped())
@@ -178,18 +178,18 @@ fn start(dir: &std::path::Path, extra: &[&str]) -> (std::process::Child, String)
 /// No admin: only on this machine's addresses, unless `--admin-party` asks for it.
 #[test]
 fn admin_party_only_on_loopback() {
-    let dir = std::env::temp_dir().join(format!("lounge-party-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fairdb-party-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let out = Command::new(env!("CARGO_BIN_EXE_loungedb"))
+    let out = Command::new(env!("CARGO_BIN_EXE_fairdb"))
         .args(["--data", dir.to_str().unwrap(), "--bind", "0.0.0.0:0"])
-        .env_remove("LOUNGEDB_ADMINS")
+        .env_remove("FAIRDB_ADMINS")
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("--admin-party"));
-    let mut child = Command::new(env!("CARGO_BIN_EXE_loungedb"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fairdb"))
         .args(["--data", dir.to_str().unwrap(), "--bind", "0.0.0.0:0", "--admin-party"])
-        .env_remove("LOUNGEDB_ADMINS")
+        .env_remove("FAIRDB_ADMINS")
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
@@ -207,7 +207,7 @@ fn admin_party_only_on_loopback() {
 /// start: an admin made through it (as Fauxton's setup makes one) still is one.
 #[test]
 fn config_changes_survive_a_restart() {
-    let dir = std::env::temp_dir().join(format!("lounge-conf-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fairdb-conf-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let (mut child, addr) = start(&dir, &["--admin", "adm:pw"]);
     let r = send(&addr, "PUT", "/_node/_local/_config/admins/neo", "\"secret\"");

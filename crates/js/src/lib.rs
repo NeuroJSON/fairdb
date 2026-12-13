@@ -1,4 +1,4 @@
-//! lounge-js: design document functions in QuickJS (CouchDB 3.4+ uses QuickJS too).
+//! fairdb-js: design document functions in QuickJS (CouchDB 3.4+ uses QuickJS too).
 //!
 //! A [`Js`] is one QuickJS runtime and context, with a memory limit and a time limit per call,
 //! holding the functions of one design document. It provides what CouchDB's query server

@@ -2,8 +2,8 @@
 
 use axum::body::Body;
 use axum::http::Request;
+use fairdb_http::{router, Config, Couch};
 use http_body_util::BodyExt;
-use lounge_http::{router, Config, Couch};
 use tower::ServiceExt;
 
 async fn get(
@@ -24,13 +24,13 @@ async fn get(
 
 #[tokio::test]
 async fn fauxton_files() {
-    let dir = std::env::temp_dir().join(format!("lounge-utils-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fairdb-utils-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("dashboard.assets/js")).unwrap();
     std::fs::write(dir.join("index.html"), "<html>fauxton</html>").unwrap();
     std::fs::write(dir.join("dashboard.assets/js/bundle.js"), "var x = 1;").unwrap();
     std::fs::write(dir.join("favicon.ico"), [0u8, 1, 2]).unwrap();
-    let secret = dir.parent().unwrap().join("lounge-utils-secret");
+    let secret = dir.parent().unwrap().join("fairdb-utils-secret");
     std::fs::write(&secret, "no").unwrap();
     let app = router(
         Couch::new(Config {
@@ -69,8 +69,8 @@ async fn fauxton_files() {
     assert_eq!((s, b.len()), (200, 0));
     // nothing outside the directory, nothing missing, no other methods
     for p in [
-        "/_utils/../lounge-utils-secret",
-        "/_utils/%2e%2e/lounge-utils-secret",
+        "/_utils/../fairdb-utils-secret",
+        "/_utils/%2e%2e/fairdb-utils-secret",
         "/_utils/nope.js",
     ] {
         assert_eq!(get(&app, "GET", p, &[]).await.0, 404, "{p}");

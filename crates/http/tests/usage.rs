@@ -1,11 +1,11 @@
-//! LoungeDB's usage counts: what is counted, replication apart, daily series, the most read,
+//! FairDB's usage counts: what is counted, replication apart, daily series, the most read,
 //! who may see them, and turning them off.
 
 use axum::body::Body;
 use axum::http::Request;
 use base64::Engine;
+use fairdb_http::{router, Config, Couch};
 use http_body_util::BodyExt;
-use lounge_http::{router, Config, Couch};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -251,7 +251,7 @@ async fn usage_counts() {
     let (_, p) = t.raw("GET", "/_node/_local/_prometheus", vec![], "", &adm).await;
     let p = String::from_utf8(p).unwrap();
     assert!(
-        p.contains("loungedb_db_usage_total{db=\"db\",metric=\"att_reads\"} 2"),
+        p.contains("fairdb_db_usage_total{db=\"db\",metric=\"att_reads\"} 2"),
         "{p}"
     );
 
@@ -264,7 +264,7 @@ async fn usage_counts() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn usage_counts_turned_off() {
-    let t = T::new(vec![("loungedb".into(), "usage_stats".into(), "false".into())]);
+    let t = T::new(vec![("fairdb".into(), "usage_stats".into(), "false".into())]);
     let adm = basic("adm", "pass");
     t.ok("PUT", "/db", None, &adm).await;
     t.ok("PUT", "/db/x", Some(json!({})), &adm).await;

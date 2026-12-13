@@ -4,29 +4,29 @@
 %global __os_install_post %{nil}
 %define _build_id_links none
 
-Name:           loungedb
+Name:           fairdb
 Version:        %{pkg_version}
 Release:        1
 Summary:        A CouchDB-compatible document database storing BJData
 License:        Apache-2.0
-URL:            https://github.com/fangq/loungedb
+URL:            https://github.com/NeuroJSON/fairdb
 Requires(pre):  shadow-utils
 AutoReqProv:    yes
 
 %description
-LoungeDB answers CouchDB 3's HTTP API and replication protocol, stores documents as BJData,
+FairDB answers CouchDB 3's HTTP API and replication protocol, stores documents as BJData,
 and reads N-D arrays by region. Fauxton, CouchDB's web interface, is included.
 
 %install
 cp -a %{pkg_root}/. %{buildroot}/
 
 %files
-/usr/bin/loungedb
-/usr/share/loungedb
-/usr/share/doc/loungedb
-/usr/lib/systemd/system/loungedb.service
-%dir /etc/loungedb
-%config(noreplace) /etc/loungedb/loungedb.ini
+/usr/bin/fairdb
+/usr/share/fairdb
+/usr/share/doc/fairdb
+/usr/lib/systemd/system/fairdb.service
+%dir /etc/fairdb
+%config(noreplace) /etc/fairdb/fairdb.ini
 
 # the same scripts as the Debian package's, copied in when the package is built
 %post

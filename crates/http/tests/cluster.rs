@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use lounge_http::{router, Config, Couch};
+use fairdb_http::{router, Config, Couch};
 use serde_json::{json, Value};
 
 struct Node {
@@ -34,7 +34,7 @@ async fn cluster(tag: &str) -> Vec<Node> {
         .join(", ");
     let mut out = Vec::new();
     for (i, l) in listeners.into_iter().enumerate() {
-        let dir = std::env::temp_dir().join(format!("lounge-cluster-{tag}-{}-{i}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("fairdb-cluster-{tag}-{}-{i}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let couch = Couch::new(Config {
             admins: vec![("adm".into(), "pass".into())],
@@ -120,9 +120,9 @@ async fn a_database_over_three_nodes() {
     // one copy of each shard (step 2)
     ok(&n[0], "PUT", "/c?q=6&n=1", None).await;
     // two ranges each, in turn: n1 the 1st and 4th, n2 the 2nd and 5th, n3 the others
-    let names: Vec<String> = lounge_fabric::ranges(6)
+    let names: Vec<String> = fairdb_fabric::ranges(6)
         .into_iter()
-        .map(lounge_fabric::range_name)
+        .map(fairdb_fabric::range_name)
         .collect();
     for (i, node) in n.iter().enumerate() {
         assert_eq!(

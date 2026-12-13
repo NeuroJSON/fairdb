@@ -1,5 +1,5 @@
 [package]
-name = "lounge-search"
+name = "fairdb-search"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,11 +11,11 @@ tantivy = { version = "0.25", default-features = false, features = ["mmap", "sto
 unicode-segmentation = "1"
 regex = "1"
 rust-stemmers = "1"
-lounge-jvalue.workspace = true
-lounge-db.workspace = true
-lounge-js.workspace = true
-lounge-views.workspace = true
-lounge-mango.workspace = true
+fairdb-jvalue.workspace = true
+fairdb-db.workspace = true
+fairdb-js.workspace = true
+fairdb-views.workspace = true
+fairdb-mango.workspace = true
 md-5 = "0.10"
 serde_json.workspace = true
 serde.workspace = true

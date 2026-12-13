@@ -2,20 +2,20 @@
 //! `/{db}/_view_cleanup` (`couch_mrview_http`).
 
 use axum::http::Method;
-use lounge_db::OpenOptions;
-use lounge_jvalue::{JValue, Object};
-use lounge_views::{result_json, Update, ViewIndex, ViewQuery};
+use fairdb_db::OpenOptions;
+use fairdb_jvalue::{JValue, Object};
+use fairdb_views::{result_json, Update, ViewIndex, ViewQuery};
 
 use crate::couch::DbHandle;
 use crate::util::{json, obj, ok_with, s, ApiError, ApiResult, Req};
 
-pub fn view_error(e: lounge_views::Error) -> ApiError {
+pub fn view_error(e: fairdb_views::Error) -> ApiError {
     let (status, error, reason) = e.parts();
     ApiError::new(status, error, reason)
 }
 
 /// A query over the database's shards (merged when there are several).
-pub fn query(h: &DbHandle, ix: &ViewIndex, view: &str, q: &ViewQuery) -> Result<lounge_views::ViewResult, ApiError> {
+pub fn query(h: &DbHandle, ix: &ViewIndex, view: &str, q: &ViewQuery) -> Result<fairdb_views::ViewResult, ApiError> {
     let open = |id: &str, o: &OpenOptions| h.db.open_doc(id, o);
     ix.query_shards(h.db.shards(), &open, view, q).map_err(view_error)
 }
@@ -26,13 +26,13 @@ pub fn query(h: &DbHandle, ix: &ViewIndex, view: &str, q: &ViewQuery) -> Result<
 pub(crate) fn readable(
     h: &DbHandle,
     req: &Req,
-    r: lounge_views::ViewResult,
-) -> Result<lounge_views::ViewResult, ApiError> {
+    r: fairdb_views::ViewResult,
+) -> Result<fairdb_views::ViewResult, ApiError> {
     let Some(f) = crate::access::doc_filter(h, req)? else {
         return Ok(r);
     };
     match r {
-        lounge_views::ViewResult::Map {
+        fairdb_views::ViewResult::Map {
             total_rows,
             offset,
             mut rows,
@@ -45,14 +45,14 @@ pub(crate) fn readable(
                         _ => true,
                     }
             });
-            Ok(lounge_views::ViewResult::Map {
+            Ok(fairdb_views::ViewResult::Map {
                 total_rows,
                 offset,
                 rows,
                 update_seq,
             })
         }
-        lounge_views::ViewResult::Reduce { .. } => Err(ApiError::new(
+        fairdb_views::ViewResult::Reduce { .. } => Err(ApiError::new(
             403,
             "forbidden",
             "Reduced views are for database admins when documents have readers (doc_readers); query with reduce=false",
@@ -223,12 +223,12 @@ pub fn view(h: &DbHandle, ddoc: &str, view: &str, req: &Req) -> ApiResult {
     let r = readable(h, req, query(h, &ix, view, &q)?)?;
     if !req.wants_bjdata() {
         let seq = match &r {
-            lounge_views::ViewResult::Map { update_seq, .. } | lounge_views::ViewResult::Reduce { update_seq, .. } => {
-                with_seq.then(|| lounge_changes::format_seq(*update_seq))
+            fairdb_views::ViewResult::Map { update_seq, .. } | fairdb_views::ViewResult::Reduce { update_seq, .. } => {
+                with_seq.then(|| fairdb_changes::format_seq(*update_seq))
             }
         };
         let mut out = Vec::with_capacity(256);
-        lounge_views::write_result_json(&r, seq.as_deref(), &mut out);
+        fairdb_views::write_result_json(&r, seq.as_deref(), &mut out);
         out.push(b'\n');
         return Ok(crate::util::json_bytes(200, out));
     }
@@ -238,15 +238,15 @@ pub fn view(h: &DbHandle, ddoc: &str, view: &str, req: &Req) -> ApiResult {
 
 /// A view's result as [`result_json`] shows it, written as BJData without building it.
 fn write_result_bjdata(
-    r: &lounge_views::ViewResult,
+    r: &fairdb_views::ViewResult,
     with_seq: bool,
     out: &mut crate::chunked::Out,
 ) -> Result<(), crate::chunked::Stop> {
-    use lounge_views::ViewResult;
+    use fairdb_views::ViewResult;
     let seq = |out: &mut crate::chunked::Out, n: u64| {
         if with_seq {
             out.key("update_seq");
-            out.str(&lounge_changes::format_seq(n));
+            out.str(&fairdb_changes::format_seq(n));
         }
     };
     out.buf.push(b'{');
@@ -288,7 +288,7 @@ fn write_result_bjdata(
                 out.buf.push(b'{');
                 out.key("key");
                 out.value(k)?;
-                match v.as_object().and_then(|o| o.get(lounge_views::index::OVERFLOW)) {
+                match v.as_object().and_then(|o| o.get(fairdb_views::index::OVERFLOW)) {
                     Some(reason) => {
                         out.key("error");
                         out.str("reduce_overflow_error");
@@ -327,7 +327,7 @@ pub(crate) fn result_for(h: &DbHandle, ddoc: &str, view: &str, req: &Req) -> Res
     if with_seq {
         if let JValue::Object(o) = &mut out {
             if let Some(JValue::Int(n)) = o.get("update_seq").cloned() {
-                o.insert("update_seq".into(), s(lounge_changes::format_seq(n as u64)));
+                o.insert("update_seq".into(), s(fairdb_changes::format_seq(n as u64)));
             }
         }
     }
@@ -366,7 +366,7 @@ pub fn info(h: &DbHandle, ddoc: &str, req: &Req) -> ApiResult {
         return Err(ApiError::method_not_allowed("GET"));
     }
     let ix = index_of(h, ddoc)?;
-    let vi = lounge_views::info_shards(&ix, h.db.shards()).map_err(view_error)?;
+    let vi = fairdb_views::info_shards(&ix, h.db.shards()).map_err(view_error)?;
     let name = ddoc.strip_prefix("_design/").unwrap_or(ddoc);
     Ok(json(200, &obj(vec![("name", s(name)), ("view_index", vi)])))
 }
@@ -377,7 +377,7 @@ pub fn cleanup(h: &DbHandle, req: &Req) -> ApiResult {
         return Err(ApiError::method_not_allowed("POST"));
     }
     // the indexes the design documents use, wherever those are stored
-    let q = lounge_db::AllDocsQuery {
+    let q = fairdb_db::AllDocsQuery {
         start: Some("_design/".into()),
         end: Some("_design0".into()),
         inclusive_end: false,
@@ -395,9 +395,9 @@ pub fn cleanup(h: &DbHandle, req: &Req) -> ApiResult {
     // every copy of every range, here or on its node
     for d in h.db.shards().iter().flat_map(|r| r.copies()) {
         match d {
-            lounge_fabric::Shard::Local(d) => lounge_views::cleanup_with(d, &live).map_err(view_error)?,
-            lounge_fabric::Shard::Remote(r) => {
-                lounge_views::remote::remote_cleanup(r, &live).map_err(view_error)?;
+            fairdb_fabric::Shard::Local(d) => fairdb_views::cleanup_with(d, &live).map_err(view_error)?,
+            fairdb_fabric::Shard::Remote(r) => {
+                fairdb_views::remote::remote_cleanup(r, &live).map_err(view_error)?;
                 0
             }
         };

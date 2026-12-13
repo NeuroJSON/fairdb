@@ -1,4 +1,4 @@
-//! lounge-replicator: CouchDB's replication protocol, as a client (`couch_replicator`).
+//! fairdb-replicator: CouchDB's replication protocol, as a client (`couch_replicator`).
 //!
 //! A replication reads the source's `_changes`, asks the target which revisions it lacks
 //! (`_revs_diff`), fetches those with their history and attachments (`_bulk_get`, or

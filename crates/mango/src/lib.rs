@@ -1,4 +1,4 @@
-//! lounge-mango: Mango selectors (`mango_selector`): parsing into a normalized form, and
+//! fairdb-mango: Mango selectors (`mango_selector`): parsing into a normalized form, and
 //! matching documents. Comparisons follow CouchDB's collation, across types as within them.
 //!
 //! Operators: `$and $or $nor $not`; `$eq $ne $gt $gte $lt $lte $exists $type $in $nin $size $mod
@@ -7,8 +7,8 @@
 
 use std::cmp::Ordering;
 
-use lounge_collate::compare;
-use lounge_jvalue::{JValue, Object};
+use fairdb_collate::compare;
+use fairdb_jvalue::{JValue, Object};
 use regex::Regex;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -412,7 +412,7 @@ fn parse_cond(op: &str, v: &JValue) -> Result<Cond, Error> {
 
 fn eq(a: &JValue, b: &JValue) -> bool {
     match (a, b) {
-        (JValue::Str(x), JValue::Str(y)) => lounge_collate::strings_equal(x, y),
+        (JValue::Str(x), JValue::Str(y)) => fairdb_collate::strings_equal(x, y),
         _ => compare(a, b) == Ordering::Equal,
     }
 }
@@ -455,7 +455,7 @@ impl Cond {
         let Some(v) = v else { return false };
         let compare = |a: &JValue, b: &JValue| {
             if raw {
-                lounge_collate::compare_with(a, b, lounge_collate::Collation::Raw)
+                fairdb_collate::compare_with(a, b, fairdb_collate::Collation::Raw)
             } else {
                 compare(a, b)
             }

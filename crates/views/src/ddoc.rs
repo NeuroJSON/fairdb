@@ -2,7 +2,7 @@
 //! types of its known fields (`validate_ddoc_fields/1`), a map function in every view, and
 //! reduce names CouchDB knows.
 
-use lounge_jvalue::{JValue, Object};
+use fairdb_jvalue::{JValue, Object};
 
 use crate::{Error, Reduce};
 

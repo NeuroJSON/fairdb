@@ -5,10 +5,10 @@
 
 use std::collections::BTreeMap;
 
-use lounge_changes::SeqVec;
-use lounge_db::{AllDocsQuery, ChangesStyle, Doc, OpenOptions, UpdateOptions};
-use lounge_fabric::{Db, Loopback, Remote, Shard};
-use lounge_jvalue::JValue;
+use fairdb_changes::SeqVec;
+use fairdb_db::{AllDocsQuery, ChangesStyle, Doc, OpenOptions, UpdateOptions};
+use fairdb_fabric::{Db, Loopback, Remote, Shard};
+use fairdb_jvalue::JValue;
 use proptest::prelude::*;
 use std::sync::Arc;
 
@@ -32,7 +32,7 @@ fn id(n: u8) -> String {
 }
 
 fn doc(db: &Db, id: &str, v: i64) -> Doc {
-    let mut body = lounge_jvalue::Object::new();
+    let mut body = fairdb_jvalue::Object::new();
     body.insert("v".into(), JValue::Int(v));
     let mut d = Doc {
         id: id.into(),
@@ -98,13 +98,13 @@ fn op() -> impl Strategy<Value = Op> {
 /// answer through bytes.
 fn mixed(q: usize) -> Db {
     let rpc = Arc::new(Loopback::default());
-    let shards = lounge_fabric::ranges(q)
+    let shards = fairdb_fabric::ranges(q)
         .into_iter()
         .enumerate()
         .map(|(i, r)| {
-            let d = lounge_db::Database::in_memory("d").unwrap();
+            let d = fairdb_db::Database::in_memory("d").unwrap();
             if i % 2 == 1 {
-                let range = lounge_fabric::range_name(r);
+                let range = fairdb_fabric::range_name(r);
                 rpc.hold("d", &range, Arc::new(d));
                 Shard::Remote(Remote {
                     db: "d".into(),
@@ -124,7 +124,7 @@ fn mixed(q: usize) -> Db {
 /// never answers (the first copy of odd ranges, the last of even ones).
 fn copied(q: usize, n: usize, down: bool) -> Db {
     let nobody = Arc::new(Loopback::default());
-    let copies = lounge_fabric::ranges(q)
+    let copies = fairdb_fabric::ranges(q)
         .into_iter()
         .enumerate()
         .map(|(i, r)| {
@@ -134,12 +134,12 @@ fn copied(q: usize, n: usize, down: bool) -> Db {
                     if gone {
                         Shard::Remote(Remote {
                             db: "d".into(),
-                            range: lounge_fabric::range_name(r),
+                            range: fairdb_fabric::range_name(r),
                             node: "down".into(),
                             rpc: nobody.clone(),
                         })
                     } else {
-                        Shard::from(lounge_db::Database::in_memory("d").unwrap())
+                        Shard::from(fairdb_db::Database::in_memory("d").unwrap())
                     }
                 })
                 .collect()
@@ -234,7 +234,7 @@ fn compare(a: &Db, b: &Db) {
     assert_eq!(k(a), k(b));
     let la = a.local_docs(&AllDocsQuery::default()).unwrap();
     let lb = b.local_docs(&AllDocsQuery::default()).unwrap();
-    let ids = |r: &lounge_db::AllDocs| r.rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+    let ids = |r: &fairdb_db::AllDocs| r.rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
     assert_eq!(ids(&la), ids(&lb));
     for n in 0..30 {
         let o = OpenOptions {
@@ -299,7 +299,7 @@ proptest! {
 #[test]
 fn ranges_cover_the_hash_space() {
     for q in [1, 2, 3, 4, 8, 16, 24] {
-        let r = lounge_fabric::ranges(q);
+        let r = fairdb_fabric::ranges(q);
         assert_eq!(r.len(), q);
         assert_eq!(r[0].0, 0);
         assert_eq!(r[q - 1].1, u32::MAX);
@@ -309,9 +309,9 @@ fn ranges_cover_the_hash_space() {
     }
     // as CouchDB names them
     assert_eq!(
-        lounge_fabric::ranges(2)
+        fairdb_fabric::ranges(2)
             .into_iter()
-            .map(lounge_fabric::range_name)
+            .map(fairdb_fabric::range_name)
             .collect::<Vec<_>>(),
         ["00000000-7fffffff", "80000000-ffffffff"]
     );

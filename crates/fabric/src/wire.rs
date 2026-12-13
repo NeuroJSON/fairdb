@@ -2,13 +2,13 @@
 //! so typed arrays and bytes cross as they are). Each type has an encoder and a decoder;
 //! decoders refuse what is not their form (`Error::Corrupt`).
 
-use lounge_blobstore::BlobId;
-use lounge_db::{
+use fairdb_blobstore::BlobId;
+use fairdb_db::{
     AllDocs, AllDocsQuery, Att, AttCompression, AttData, Change, ChangesStyle, DbInfo, Doc, DocRow, Error, FullDocInfo,
     OpenOptions, OpenRevs, PurgeInfo, Revs, RevsDiff, StoredAtt, UpdateOptions,
 };
-use lounge_jvalue::{DType, JValue, NdArray, Object, Order};
-use lounge_revtree::{Rev, RevId};
+use fairdb_jvalue::{DType, JValue, NdArray, Object, Order};
+use fairdb_revtree::{Rev, RevId};
 
 pub type R<T> = Result<T, Error>;
 
@@ -248,7 +248,7 @@ pub fn doc_of(v: &JValue) -> R<Doc> {
         atts: get_list(v, "atts")?.iter().map(att_of).collect::<R<_>>()?,
         // absent from a node that keeps no times
         times: match opt(v, "times").and_then(JValue::as_array) {
-            Some([c, m]) => Some(lounge_db::DocTimes {
+            Some([c, m]) => Some(fairdb_db::DocTimes {
                 created: as_u64(c).unwrap_or(0),
                 modified: as_u64(m).unwrap_or(0),
             }),
@@ -583,12 +583,12 @@ pub fn compression_of(v: &JValue) -> R<AttCompression> {
 }
 
 /// A path into a document (`get_path`): keys and indexes.
-pub fn path(p: &[lounge_bjdata::Step<'_>]) -> JValue {
+pub fn path(p: &[fairdb_bjdata::Step<'_>]) -> JValue {
     JValue::Array(
         p.iter()
             .map(|st| match st {
-                lounge_bjdata::Step::Key(k) => s(k),
-                lounge_bjdata::Step::Index(i) => u(*i as u64),
+                fairdb_bjdata::Step::Key(k) => s(k),
+                fairdb_bjdata::Step::Index(i) => u(*i as u64),
             })
             .collect(),
     )
@@ -613,20 +613,20 @@ pub fn path_of(v: &JValue) -> R<Vec<OwnedStep>> {
         .collect()
 }
 
-pub fn steps(p: &[OwnedStep]) -> Vec<lounge_bjdata::Step<'_>> {
+pub fn steps(p: &[OwnedStep]) -> Vec<fairdb_bjdata::Step<'_>> {
     p.iter()
         .map(|x| match x {
-            OwnedStep::Key(k) => lounge_bjdata::Step::Key(k),
-            OwnedStep::Index(i) => lounge_bjdata::Step::Index(*i),
+            OwnedStep::Key(k) => fairdb_bjdata::Step::Key(k),
+            OwnedStep::Index(i) => fairdb_bjdata::Step::Index(*i),
         })
         .collect()
 }
 
 /// A message as bytes (BJData) and back.
 pub fn encode(v: &JValue) -> R<Vec<u8>> {
-    lounge_bjdata::encode(v, &lounge_bjdata::WriteOptions::storage()).map_err(|e| Error::Corrupt(e.to_string()))
+    fairdb_bjdata::encode(v, &fairdb_bjdata::WriteOptions::storage()).map_err(|e| Error::Corrupt(e.to_string()))
 }
 
 pub fn decode(b: &[u8]) -> R<JValue> {
-    lounge_bjdata::decode_with(b, &lounge_bjdata::ReadOptions::default()).map_err(|e| Error::Corrupt(e.to_string()))
+    fairdb_bjdata::decode_with(b, &fairdb_bjdata::ReadOptions::default()).map_err(|e| Error::Corrupt(e.to_string()))
 }

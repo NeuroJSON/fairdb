@@ -1,0 +1,21 @@
+[Unit]
+Description=FairDB, a CouchDB-compatible document database
+Documentation=https://github.com/NeuroJSON/fairdb
+After=network.target
+
+[Service]
+Type=simple
+User=fairdb
+Group=fairdb
+ExecStart=/usr/bin/fairdb --config /etc/fairdb/fairdb.ini --data /var/lib/fairdb
+Restart=on-failure
+RestartSec=2
+LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/fairdb
+
+[Install]
+WantedBy=multi-user.target

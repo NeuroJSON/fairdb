@@ -1,5 +1,5 @@
-//! lounge-bjdata: a BJData Draft 4 (<https://neurojson.org/bjdata/draft4>) reader and writer for
-//! loungedb's document bodies, ported from the C++ library jdai.
+//! fairdb-bjdata: a BJData Draft 4 (<https://neurojson.org/bjdata/draft4>) reader and writer for
+//! fairdb's document bodies, ported from the C++ library jdai.
 
 pub mod decode;
 pub mod encode;
@@ -27,7 +27,7 @@ impl Error {
     }
 }
 
-pub use lounge_jvalue::{f16_to_f32, f32_to_f64_shortest};
+pub use fairdb_jvalue::{f16_to_f32, f32_to_f64_shortest};
 
 #[cfg(test)]
 mod tests {
@@ -35,7 +35,7 @@ mod tests {
 
     #[test]
     fn extension_values_found() {
-        use lounge_jvalue::{JValue, Object};
+        use fairdb_jvalue::{JValue, Object};
         let o = WriteOptions::storage();
         let ext = JValue::Ext {
             kind: 7,

@@ -11,7 +11,7 @@
 //! - `proxy`: a trusted proxy's `X-Auth-CouchDB-UserName` and `-Roles` (the header names in
 //!   `[chttpd_auth] x_auth_*`); with `proxy_use_secret`, `X-Auth-CouchDB-Token` must be the
 //!   hex HMAC (SHA-256 or SHA-1) of the name with `[chttpd_auth] secret`.
-//! - `jwt`: `Authorization: Bearer`, checked by [`lounge_auth::jwt`] against `[jwt_keys]`
+//! - `jwt`: `Authorization: Bearer`, checked by [`fairdb_auth::jwt`] against `[jwt_keys]`
 //!   and `[jwt_auth]`.
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -20,9 +20,9 @@ use axum::http::{header, HeaderValue, Method};
 use axum::response::Response;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
+use fairdb_auth::{password, users, UserCtx};
+use fairdb_jvalue::JValue;
 use hmac::{Hmac, Mac};
-use lounge_auth::{password, users, UserCtx};
-use lounge_jvalue::JValue;
 use sha2::{Digest, Sha256};
 
 use crate::util::{json, obj, s, ApiError, Req};
@@ -56,11 +56,11 @@ struct Known {
     /// The stored hash, for the password cache.
     stored: String,
     /// `None`: an admin; else the user document.
-    doc: Option<lounge_db::Doc>,
+    doc: Option<fairdb_db::Doc>,
 }
 
 /// A user document from the authentication database, if there is one.
-fn user_doc(couch: &Couch, name: &str) -> Option<lounge_db::Doc> {
+fn user_doc(couch: &Couch, name: &str) -> Option<fairdb_db::Doc> {
     let h = couch.get_db(&couch.users_db()).ok()?;
     // an authentication database gets its validation function once it is used
     couch.ensure_auth_ddoc(&h);
@@ -68,7 +68,7 @@ fn user_doc(couch: &Couch, name: &str) -> Option<lounge_db::Doc> {
 }
 
 /// [`user_doc`] without making the database an authentication database.
-fn read_user_doc(h: &crate::couch::DbHandle, name: &str) -> Option<lounge_db::Doc> {
+fn read_user_doc(h: &crate::couch::DbHandle, name: &str) -> Option<fairdb_db::Doc> {
     let doc = h.db.get_doc(&format!("{}{name}", users::PREFIX), None).ok()?;
     if doc.deleted {
         return None;
@@ -181,7 +181,7 @@ fn check_password(couch: &Couch, name: &str, pass: &str) -> Option<Known> {
 tokio::task_local! {
     /// User documents whose password hash a request's authentication found out of date, with
     /// the password checked: hashed again once the request is answered.
-    static UPGRADES: std::cell::RefCell<Vec<(lounge_db::Doc, String)>>;
+    static UPGRADES: std::cell::RefCell<Vec<(fairdb_db::Doc, String)>>;
 }
 
 /// Runs a request, then starts the password hash upgrades its authentication asked for. They
@@ -255,7 +255,7 @@ fn upgrade_hash(couch: &Couch, k: &Known, pass: &str) {
     }
 }
 
-fn save_upgrade(couch: &Couch, mut d: lounge_db::Doc, pass: &str) {
+fn save_upgrade(couch: &Couch, mut d: fairdb_db::Doc, pass: &str) {
     let Ok(h) = couch.get_db(&couch.users_db()) else { return };
     d.body.insert("password".into(), JValue::Str(pass.into()));
     d.body.insert("preserve_salt".into(), JValue::Bool(true));
@@ -272,7 +272,7 @@ fn save_upgrade(couch: &Couch, mut d: lounge_db::Doc, pass: &str) {
         return;
     }
     // a change since the document was read wins (a conflict); the next login tries again
-    if let Ok(rs) = h.db.update_docs(vec![d], lounge_db::UpdateOptions::default()) {
+    if let Ok(rs) = h.db.update_docs(vec![d], fairdb_db::UpdateOptions::default()) {
         if rs.iter().any(Result::is_ok) {
             if let Ok(info) = h.db.info() {
                 h.notify(info.update_seq);
@@ -411,19 +411,19 @@ fn decode_hex(t: &str) -> Option<Vec<u8>> {
 fn jwt_user(couch: &Couch, req: &Req) -> Option<Result<UserCtx, ApiError>> {
     let token = req.header("authorization")?.strip_prefix("Bearer ")?;
     let get = |k: &str| crate::node::setting(couch, "jwt_auth", k);
-    let to_api = |e: lounge_auth::jwt::JwtError| match e {
-        lounge_auth::jwt::JwtError::BadRequest(m) => ApiError::bad_request(m),
-        lounge_auth::jwt::JwtError::Unauthorized(m) => ApiError::new(401, "unauthorized", m),
-        lounge_auth::jwt::JwtError::NotFound(m) => ApiError::not_found(m),
-        lounge_auth::jwt::JwtError::Misconfigured(m) => ApiError::new(500, "misconfigured_server", m),
+    let to_api = |e: fairdb_auth::jwt::JwtError| match e {
+        fairdb_auth::jwt::JwtError::BadRequest(m) => ApiError::bad_request(m),
+        fairdb_auth::jwt::JwtError::Unauthorized(m) => ApiError::new(401, "unauthorized", m),
+        fairdb_auth::jwt::JwtError::NotFound(m) => ApiError::not_found(m),
+        fairdb_auth::jwt::JwtError::Misconfigured(m) => ApiError::new(500, "misconfigured_server", m),
     };
     let required =
-        match lounge_auth::jwt::parse_required_claims(&get("required_claims").unwrap_or_else(|| "exp".into())) {
+        match fairdb_auth::jwt::parse_required_claims(&get("required_claims").unwrap_or_else(|| "exp".into())) {
             Ok(r) => r,
             Err(e) => return Some(Err(to_api(e))),
         };
     let key = |kty: &str, kid: &str| crate::node::setting(couch, "jwt_keys", &format!("{kty}:{kid}"));
-    let st = lounge_auth::jwt::JwtSettings {
+    let st = fairdb_auth::jwt::JwtSettings {
         required,
         roles_claim_path: get("roles_claim_path"),
         roles_claim_name: get("roles_claim_name").unwrap_or_else(|| "_couchdb.roles".into()),
@@ -431,7 +431,7 @@ fn jwt_user(couch: &Couch, req: &Req) -> Option<Result<UserCtx, ApiError>> {
         now: now(),
     };
     Some(
-        lounge_auth::jwt::verify(token, &st)
+        fairdb_auth::jwt::verify(token, &st)
             .map(|(name, roles)| UserCtx {
                 name: Some(name),
                 roles,

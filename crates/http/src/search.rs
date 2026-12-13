@@ -1,5 +1,5 @@
 //! Full-text search: CouchDB's `_search` (dreyfus, Lucene in Clouseau) and `_nouveau` APIs,
-//! answered by [`lounge_search`] in-process.
+//! answered by [`fairdb_search`] in-process.
 //!
 //! - `GET|POST /{db}/_design/{ddoc}/_search/{index}`, `.../_search_info/{index}`,
 //!   `.../_search_disk_size/{index}`, `POST /{db}/_search_cleanup`, `/_search_analyze`;
@@ -11,22 +11,22 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::http::Method;
-use lounge_db::OpenOptions;
-use lounge_jvalue::{JValue, Object};
-use lounge_search::analyzer::Flavor;
-use lounge_search::engine::{Engine, SearchDef};
-use lounge_search::search::{self, Request};
+use fairdb_db::OpenOptions;
+use fairdb_jvalue::{JValue, Object};
+use fairdb_search::analyzer::Flavor;
+use fairdb_search::engine::{Engine, SearchDef};
+use fairdb_search::search::{self, Request};
 
 use crate::couch::{Couch, DbHandle};
 use crate::util::{json, obj, ok_with, s, ApiError, ApiResult, Req};
 
-pub fn search_error(e: lounge_search::Error) -> ApiError {
+pub fn search_error(e: fairdb_search::Error) -> ApiError {
     match e {
-        lounge_search::Error::BadRequest(m) => ApiError::new(400, "bad_request", m),
-        lounge_search::Error::NotFound(m) => ApiError::new(404, "not_found", m),
-        lounge_search::Error::Internal(m) => ApiError::new(500, "search_error", m),
-        lounge_search::Error::Js(e) => ApiError::new(500, "os_process_error", e.to_string()),
-        lounge_search::Error::Db(e) => ApiError::new(e.status(), e.error(), e.reason()),
+        fairdb_search::Error::BadRequest(m) => ApiError::new(400, "bad_request", m),
+        fairdb_search::Error::NotFound(m) => ApiError::new(404, "not_found", m),
+        fairdb_search::Error::Internal(m) => ApiError::new(500, "search_error", m),
+        fairdb_search::Error::Js(e) => ApiError::new(500, "os_process_error", e.to_string()),
+        fairdb_search::Error::Db(e) => ApiError::new(e.status(), e.error(), e.reason()),
     }
 }
 
@@ -384,7 +384,7 @@ pub(crate) fn run_search(
     Ok((merged, latency))
 }
 
-/// `GET|POST /{db}/_design/{ddoc}/_view/{view}/_search?q=...` (LoungeDB): full-text search
+/// `GET|POST /{db}/_design/{ddoc}/_view/{view}/_search?q=...` (FairDB): full-text search
 /// over a view's rows. Each row is indexed by its key (`key`, `key.0`, ...), value (`value`,
 /// `value.name`, ...) and document id (`id`), every string also in the default field; the
 /// query, sort, bookmarks, counts and ranges are `_search`'s. Rows answer as a view's do,
@@ -572,7 +572,7 @@ pub fn info_req(h: &DbHandle, ddoc: &str, name: &str, flavor: Flavor, disk_only:
 
 /// The design documents of a database.
 fn ddocs(h: &DbHandle) -> Result<Vec<(String, Object)>, ApiError> {
-    let q = lounge_db::AllDocsQuery {
+    let q = fairdb_db::AllDocsQuery {
         start: Some("_design/".into()),
         end: Some("_design0".into()),
         inclusive_end: false,
@@ -599,7 +599,7 @@ pub fn cleanup_req(h: &DbHandle, flavor: Flavor, req: &Req) -> ApiResult {
         .map(|d| d.signature())
         .collect();
     for d in h.db.local_shards() {
-        lounge_search::engine::cleanup(d, flavor, &live);
+        fairdb_search::engine::cleanup(d, flavor, &live);
     }
     Ok(json(202, &ok_with(vec![])))
 }
@@ -616,8 +616,8 @@ pub fn index_info_req(h: &DbHandle, req: &Req) -> ApiResult {
     let mut nouveau = Vec::new();
     for (id, d) in ddocs(h)? {
         if want("view") {
-            if let Ok(Some(ix)) = lounge_views::ViewIndex::from_ddoc(&id, &d) {
-                let info = lounge_views::info_shards(&ix, h.db.shards()).map_err(crate::views::view_error)?;
+            if let Ok(Some(ix)) = fairdb_views::ViewIndex::from_ddoc(&id, &d) {
+                let info = fairdb_views::info_shards(&ix, h.db.shards()).map_err(crate::views::view_error)?;
                 views.push(obj(vec![("ddoc", s(&id)), ("ok", JValue::Bool(true)), ("info", info)]));
             }
         }
@@ -671,7 +671,7 @@ pub fn analyze_req(flavor: Flavor, req: &Req) -> ApiResult {
         Some(_) => return Err(ApiError::bad_request("text parameter must be a string")),
         None => return Err(ApiError::bad_request("text parameter is mandatory")),
     };
-    let terms = lounge_search::analyzer::analyze(&analyzer, &text, flavor).map_err(search_error)?;
+    let terms = fairdb_search::analyzer::analyze(&analyzer, &text, flavor).map_err(search_error)?;
     Ok(json(
         200,
         &obj(vec![("tokens", JValue::Array(terms.into_iter().map(s).collect()))]),

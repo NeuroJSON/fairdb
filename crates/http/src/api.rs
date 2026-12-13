@@ -2,19 +2,19 @@
 //! `db_doc_req/3`, `chttpd_misc`).
 
 use axum::http::{header, HeaderValue, Method};
-use lounge_changes::format_seq;
-use lounge_db::{AllDocs, AllDocsQuery, AttData, Doc, OpenOptions, OpenRevs, UpdateOptions};
-use lounge_jvalue::{JValue, Object};
-use lounge_revtree::Rev;
+use fairdb_changes::format_seq;
+use fairdb_db::{AllDocs, AllDocsQuery, AttData, Doc, OpenOptions, OpenRevs, UpdateOptions};
+use fairdb_jvalue::{JValue, Object};
+use fairdb_revtree::Rev;
 
-use lounge_search::analyzer::Flavor;
+use fairdb_search::analyzer::Flavor;
 
 use crate::access;
 use crate::couch::{validate_db_name, Couch, DbHandle};
 use crate::multipart;
 use crate::util::{json, obj, ok_with, s, with_etag, ApiError, ApiResult, Req};
 
-/// The CouchDB version loungedb answers as (also in the `Server` header, lib.rs).
+/// The CouchDB version fairdb answers as (also in the `Server` header, lib.rs).
 const VERSION: &str = "3.5.0";
 
 /// `couch_util:url_encode`: all but letters, digits and `_.-:` as `%XX`.
@@ -192,7 +192,7 @@ pub fn dispatch(couch: &Couch, req: Req) -> ApiResult {
                         crate::smoosh::compact_now(&c, &h, db);
                     }
                     // the shards of other nodes compact there
-                    let remote: Vec<lounge_fabric::Remote> = h
+                    let remote: Vec<fairdb_fabric::Remote> = h
                         .db
                         .shards()
                         .iter()
@@ -214,7 +214,7 @@ pub fn dispatch(couch: &Couch, req: Req) -> ApiResult {
                         crate::smoosh::compact_view_now(&c, &h, db, ix.sig);
                     }
                     // the shards of other nodes compact there
-                    let remotes: Vec<lounge_fabric::Remote> =
+                    let remotes: Vec<fairdb_fabric::Remote> =
                         h.db.shards()
                             .iter()
                             .flat_map(|r| r.copies().iter().filter_map(|s| s.remote().cloned()))
@@ -223,7 +223,7 @@ pub fn dispatch(couch: &Couch, req: Req) -> ApiResult {
                         let ix = ix.clone();
                         std::thread::spawn(move || {
                             for r in remotes {
-                                let _ = lounge_views::remote::remote_compact(&r, &ix);
+                                let _ = fairdb_views::remote::remote_compact(&r, &ix);
                             }
                         });
                     }
@@ -342,12 +342,12 @@ fn welcome(couch: &Couch, req: &Req) -> ApiResult {
             &obj(vec![
                 ("couchdb", s("Welcome")),
                 ("version", s(VERSION)),
-                ("git_sha", s("loungedb")),
+                ("git_sha", s("fairdb")),
                 ("uuid", s(&couch.uuid)),
                 ("features", JValue::Array(vec![])),
                 (
                     "vendor",
-                    obj(vec![("name", s("loungedb")), ("version", s(env!("CARGO_PKG_VERSION")))]),
+                    obj(vec![("name", s("fairdb")), ("version", s(env!("CARGO_PKG_VERSION")))]),
                 ),
             ]),
         ))
@@ -442,8 +442,8 @@ pub(crate) fn db_info(couch: &Couch, h: &DbHandle) -> Result<JValue, ApiError> {
                 ("r", JValue::Int(1)),
             ])
         }),
-        // what a LoungeDB replicator may ask of this database beyond CouchDB's protocol
-        ("loungedb", obj(vec![("features", JValue::Array(vec![s("times")]))])),
+        // what a FairDB replicator may ask of this database beyond CouchDB's protocol
+        ("fairdb", obj(vec![("features", JValue::Array(vec![s("times")]))])),
     ]))
 }
 
@@ -495,7 +495,7 @@ fn db_req(couch: &Couch, db: &str, req: &Req) -> ApiResult {
             }
             let id = body.get("_id").and_then(JValue::as_str).unwrap_or_default().to_string();
             let body = JValue::Object(body);
-            let len = req.body.len().saturating_sub(lounge_db::jdata::payload_len(&body));
+            let len = req.body.len().saturating_sub(fairdb_db::jdata::payload_len(&body));
             put_doc(couch, &h, &id, Doc::from_json(body)?, len, req, None)
         }
         _ => Err(ApiError::method_not_allowed("DELETE,GET,HEAD,POST,PUT")),
@@ -627,7 +627,7 @@ pub(crate) fn doc_req(couch: &Couch, h: &DbHandle, id: &str, req: &Req) -> ApiRe
                 let mut seen = h.db.open_doc(id, &OpenOptions::default())?;
                 access::after_read(couch, h, req, &mut seen)?;
                 if rev.is_none() {
-                    return Err(lounge_db::Error::Conflict.into());
+                    return Err(fairdb_db::Error::Conflict.into());
                 }
             }
             put_doc(couch, h, id, Doc::from_json(JValue::Object(o))?, 0, req, None).map(|r| {
@@ -643,7 +643,7 @@ pub(crate) fn doc_req(couch: &Couch, h: &DbHandle, id: &str, req: &Req) -> ApiRe
 /// `POST /{db}/{doc}` with `multipart/form-data` (chttpd_db:db_doc_req/3, an HTML form):
 /// a `_doc` field (the document) or a `_rev` one, and files in `_attachments` fields.
 fn form_post(couch: &Couch, h: &DbHandle, id: &str, req: &Req) -> ApiResult {
-    lounge_db::validate_doc_id(id)?;
+    fairdb_db::validate_doc_id(id)?;
     let ct = req.header("content-type").unwrap_or_default();
     if !multipart::is_type(ct, "multipart/form-data") {
         return Err(ApiError::new(
@@ -667,7 +667,7 @@ fn form_post(couch: &Couch, h: &DbHandle, id: &str, req: &Req) -> ApiResult {
         (None, Some(r)) => {
             let rev = parse_rev(std::str::from_utf8(r.body).unwrap_or_default().trim())?;
             let mut d = h.db.get_doc(id, Some(&rev))?;
-            d.revs = lounge_db::Revs {
+            d.revs = fairdb_db::Revs {
                 start: rev.pos,
                 ids: vec![rev.id.clone()],
             };
@@ -685,11 +685,11 @@ fn form_post(couch: &Couch, h: &DbHandle, id: &str, req: &Req) -> ApiResult {
         let Some(name) = p.filename().filter(|n| !n.is_empty()) else {
             continue;
         };
-        let att = lounge_db::Att {
+        let att = fairdb_db::Att {
             name: name.clone(),
             content_type: p
                 .header("content-type")
-                .unwrap_or(lounge_db::atts::DEFAULT_CONTENT_TYPE)
+                .unwrap_or(fairdb_db::atts::DEFAULT_CONTENT_TYPE)
                 .to_string(),
             revpos: None,
             length: Some(p.body.len() as u64),
@@ -737,7 +737,7 @@ fn copy_doc(couch: &Couch, h: &DbHandle, id: &str, req: &Req) -> ApiResult {
     let src_rev = req.param("rev").map(parse_rev).transpose()?;
     let mut doc = copy_of(h, id, src_rev.as_ref(), &target)?;
     if let Some(r) = target_rev {
-        doc.revs = lounge_db::Revs {
+        doc.revs = fairdb_db::Revs {
             start: r.pos,
             ids: vec![r.id],
         };
@@ -774,7 +774,7 @@ pub(crate) fn copy_of(h: &DbHandle, id: &str, src_rev: Option<&Rev>, target: &st
     }
     let doc = Doc {
         id: target.to_string(),
-        revs: lounge_db::Revs::default(),
+        revs: fairdb_db::Revs::default(),
         deleted: false,
         body: src.body,
         atts: src.atts,
@@ -1024,14 +1024,14 @@ fn att_req(couch: &Couch, h: &DbHandle, id: &str, name: &str, req: &Req) -> ApiR
             let mut doc = match &rev {
                 Some(r) => h.db.get_doc(id, Some(r)).map_err(|e| match e {
                     // as chttpd answers it: 409, but not_found/missing_rev
-                    lounge_db::Error::NotFound(_) if deleting => ApiError::new(409, "not_found", "missing_rev"),
-                    lounge_db::Error::NotFound(_) => lounge_db::Error::Conflict.into(),
+                    fairdb_db::Error::NotFound(_) if deleting => ApiError::new(409, "not_found", "missing_rev"),
+                    fairdb_db::Error::NotFound(_) => fairdb_db::Error::Conflict.into(),
                     e => e.into(),
                 })?,
-                None if req.method == Method::DELETE => return Err(lounge_db::Error::Conflict.into()),
+                None if req.method == Method::DELETE => return Err(fairdb_db::Error::Conflict.into()),
                 // a new document, unless one is there (then a rev is needed)
                 None => match h.db.get_doc(id, None) {
-                    Ok(_) => return Err(lounge_db::Error::Conflict.into()),
+                    Ok(_) => return Err(fairdb_db::Error::Conflict.into()),
                     Err(_) => Doc {
                         id: id.to_string(),
                         ..Default::default()
@@ -1039,7 +1039,7 @@ fn att_req(couch: &Couch, h: &DbHandle, id: &str, name: &str, req: &Req) -> ApiR
                 },
             };
             if let Some(r) = &rev {
-                doc.revs = lounge_db::Revs {
+                doc.revs = fairdb_db::Revs {
                     start: r.pos,
                     ids: vec![r.id.clone()],
                 };
@@ -1049,11 +1049,11 @@ fn att_req(couch: &Couch, h: &DbHandle, id: &str, name: &str, req: &Req) -> ApiR
                 let i = existing.ok_or_else(|| ApiError::not_found("Document is missing attachment"))?;
                 doc.atts.remove(i);
             } else {
-                let att = lounge_db::Att {
+                let att = fairdb_db::Att {
                     name: name.to_string(),
                     content_type: req
                         .header("content-type")
-                        .unwrap_or(lounge_db::atts::DEFAULT_CONTENT_TYPE)
+                        .unwrap_or(fairdb_db::atts::DEFAULT_CONTENT_TYPE)
                         .to_string(),
                     revpos: None,
                     length: Some(req.body.len() as u64),
@@ -1182,7 +1182,7 @@ fn doc_from_put(req: &Req) -> Result<(Doc, usize), ApiError> {
     if !multipart::is_type(ct, "multipart/related") {
         let v = req.json_body()?;
         // JData array payloads are stored apart: the limit is for the rest
-        let len = req.body.len().saturating_sub(lounge_db::jdata::payload_len(&v));
+        let len = req.body.len().saturating_sub(fairdb_db::jdata::payload_len(&v));
         return Ok((Doc::from_json(v)?, len));
     }
     let boundary =
@@ -1194,7 +1194,7 @@ fn doc_from_put(req: &Req) -> Result<(Doc, usize), ApiError> {
     let json: serde_json::Value = serde_json::from_slice(first.body)
         .map_err(|_| ApiError::bad_request("the first part must be the JSON document"))?;
     let json: JValue = json.into();
-    let json_len = first.body.len().saturating_sub(lounge_db::jdata::payload_len(&json));
+    let json_len = first.body.len().saturating_sub(fairdb_db::jdata::payload_len(&json));
     let mut doc = Doc::from_json(json)?;
     let mut in_order = doc
         .atts
@@ -1232,7 +1232,7 @@ pub(crate) fn put_doc(
         return Err(ApiError::new(413, "document_too_large", id));
     }
     doc.id = id.to_string();
-    lounge_db::validate_doc_id(id)?;
+    fairdb_db::validate_doc_id(id)?;
     validate_att_names(&doc)?;
     match (&rev, doc.rev()) {
         (Some(a), Some(b)) if *a != b => {
@@ -1245,7 +1245,7 @@ pub(crate) fn put_doc(
             ));
         }
         (Some(a), None) => {
-            doc.revs = lounge_db::Revs {
+            doc.revs = fairdb_db::Revs {
                 start: a.pos,
                 ids: vec![a.id.clone()],
             }
@@ -1397,7 +1397,7 @@ fn bulk_docs(couch: &Couch, h: &DbHandle, req: &Req) -> ApiResult {
     Ok(json(201, &JValue::Array(out)))
 }
 
-fn error_row(id: &str, e: &lounge_db::Error) -> JValue {
+fn error_row(id: &str, e: &fairdb_db::Error) -> JValue {
     obj(vec![("id", s(id)), ("error", s(e.error())), ("reason", s(e.reason()))])
 }
 
@@ -1634,29 +1634,29 @@ fn bulk_get(h: &DbHandle, req: &Req) -> ApiResult {
     }
     if req.wants_bjdata() {
         // {"results":[...]} in BJData, the documents' bytes put in place
-        let wo = lounge_bjdata::WriteOptions::storage();
+        let wo = fairdb_bjdata::WriteOptions::storage();
         let enc = |v: &JValue, out: &mut Vec<u8>| {
-            lounge_bjdata::encode_into(v, &wo, out)
+            fairdb_bjdata::encode_into(v, &wo, out)
                 .map_err(|e| ApiError::new(500, "internal_server_error", e.to_string()))
         };
         let mut out = vec![b'{'];
-        lounge_bjdata::write_key(&mut out, "results");
+        fairdb_bjdata::write_key(&mut out, "results");
         out.push(b'[');
         for (id, found) in texts {
             out.push(b'{');
-            lounge_bjdata::write_key(&mut out, "id");
+            fairdb_bjdata::write_key(&mut out, "id");
             match id {
-                Some(id) => lounge_bjdata::write_string(&mut out, &id),
+                Some(id) => fairdb_bjdata::write_string(&mut out, &id),
                 None => out.push(b'Z'),
             }
-            lounge_bjdata::write_key(&mut out, "docs");
+            fairdb_bjdata::write_key(&mut out, "docs");
             out.push(b'[');
             for f in found {
                 match f {
                     Found::Value(v) => enc(&v, &mut out)?,
                     Found::Text(b) => {
                         out.push(b'{');
-                        lounge_bjdata::write_key(&mut out, "ok");
+                        fairdb_bjdata::write_key(&mut out, "ok");
                         out.extend_from_slice(&b);
                         out.push(b'}');
                     }
@@ -1675,7 +1675,7 @@ fn bulk_get(h: &DbHandle, req: &Req) -> ApiResult {
         }
         out.extend_from_slice(b"{\"id\":");
         match id {
-            Some(id) => lounge_jvalue::write_json_str(&id, &mut out),
+            Some(id) => fairdb_jvalue::write_json_str(&id, &mut out),
             None => out.extend_from_slice(b"null"),
         }
         out.extend_from_slice(b",\"docs\":[");
@@ -1736,7 +1736,7 @@ fn key_param(req: &Req, body: &Object, names: &[&str]) -> Result<Option<String>,
 
 fn all_docs(h: &std::sync::Arc<DbHandle>, req: &Req, listing: Listing) -> ApiResult {
     let max = req.max_inline;
-    // LoungeDB: each row's size
+    // FairDB: each row's size
     if req.flag_or("sizes", false)? {
         let listed = all_docs_listed(h, req, listing, Docs::Values, max)?;
         let mut v = listed.value(h)?;
@@ -1810,7 +1810,7 @@ struct Listed {
     with_seq: bool,
     /// The documents are read as the rows are written, with these options
     /// ([`Docs::Later`]).
-    open: Option<lounge_db::OpenOptions>,
+    open: Option<fairdb_db::OpenOptions>,
 }
 
 /// How a listing reads its rows' documents.
@@ -1949,7 +1949,7 @@ fn all_docs_listed_all(
             let mut rows = Vec::new();
             for id in &ids {
                 let d = h.db.get_local(id).ok();
-                rows.push(lounge_db::DocRow {
+                rows.push(fairdb_db::DocRow {
                     id: id.clone(),
                     rev: d
                         .as_ref()
@@ -1966,7 +1966,7 @@ fn all_docs_listed_all(
                 rows,
             }
         } else {
-            let o = lounge_db::OpenOptions {
+            let o = fairdb_db::OpenOptions {
                 conflicts,
                 binary: req.wants_bjdata(),
                 attachments: bool_of("attachments", false)?,
@@ -2007,7 +2007,7 @@ fn all_docs_listed_all(
         times: bool_of("times", false)?,
         max_inline,
     };
-    // LoungeDB: the documents under a folder (`folder=a/b`, `delimiter=` as for `_tree`)
+    // FairDB: the documents under a folder (`folder=a/b`, `delimiter=` as for `_tree`)
     let folder = req
         .param("folder")
         .map(String::from)
@@ -2037,7 +2037,7 @@ fn all_docs_listed_all(
             include_docs: false,
             ..q.clone()
         })?;
-        let o = lounge_db::OpenOptions {
+        let o = fairdb_db::OpenOptions {
             conflicts: q.conflicts,
             attachments: q.attachments,
             att_encoding_info: q.att_encoding_info,
@@ -2077,8 +2077,8 @@ fn all_docs_listed_all(
 /// call per shard; none for a row without a revision, a deleted one, or one gone since.
 fn page_docs(
     h: &DbHandle,
-    page: &[(usize, lounge_db::DocRow)],
-    o: &lounge_db::OpenOptions,
+    page: &[(usize, fairdb_db::DocRow)],
+    o: &fairdb_db::OpenOptions,
     bjdata: bool,
 ) -> Result<Vec<Option<Vec<u8>>>, ApiError> {
     let mut list = Vec::new();
@@ -2101,7 +2101,7 @@ fn page_docs(
     for t in read {
         match t {
             Ok(t) => found.push(Some(t)),
-            Err(lounge_db::Error::NotFound(_)) => found.push(None),
+            Err(fairdb_db::Error::NotFound(_)) => found.push(None),
             Err(e) => return Err(e.into()),
         }
     }
@@ -2120,7 +2120,7 @@ impl Listed {
         seq: Option<&str>,
         out: &mut crate::chunked::Out,
     ) -> Result<(), crate::chunked::Stop> {
-        use lounge_jvalue::write_json_str;
+        use fairdb_jvalue::write_json_str;
         use std::fmt::Write as _;
         let Listed {
             res,
@@ -2143,7 +2143,7 @@ impl Listed {
         let mut rev_text = String::new();
         let mut rows = res.rows.into_iter().enumerate().peekable();
         while rows.peek().is_some() {
-            let page: Vec<(usize, lounge_db::DocRow)> = rows.by_ref().take(DOC_PAGE).collect();
+            let page: Vec<(usize, fairdb_db::DocRow)> = rows.by_ref().take(DOC_PAGE).collect();
             let mut docs = match (include_docs, &open) {
                 (true, Some(o)) => page_docs(h, &page, o, false)?,
                 _ => Vec::new(),
@@ -2229,7 +2229,7 @@ impl Listed {
         let mut rev_text = String::new();
         let mut rows = res.rows.into_iter().enumerate().peekable();
         while rows.peek().is_some() {
-            let page: Vec<(usize, lounge_db::DocRow)> = rows.by_ref().take(DOC_PAGE).collect();
+            let page: Vec<(usize, fairdb_db::DocRow)> = rows.by_ref().take(DOC_PAGE).collect();
             let mut docs = match (include_docs, &open) {
                 (true, Some(o)) => page_docs(h, &page, o, true)?,
                 _ => Vec::new(),

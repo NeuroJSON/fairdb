@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds Apache Fauxton, CouchDB's web interface, into share/www, which loungedb serves at
+# Builds Apache Fauxton, CouchDB's web interface, into share/www, which fairdb serves at
 # /_utils (`[chttpd] docroot`, or COUCHDB_FAUXTON_DOCROOT, else ./share/www).
 #
 #   scripts/build-fauxton.sh            # the version CouchDB pins (FAUXTON_VERSION to change)

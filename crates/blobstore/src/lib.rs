@@ -1,5 +1,5 @@
-//! lounge-blobstore: content-addressed blobs (attachment bodies now, N-D array tiles later) in
-//! a lounge-storage store, written in the same transactions as the documents that use them.
+//! fairdb-blobstore: content-addressed blobs (attachment bodies now, N-D array tiles later) in
+//! a fairdb-storage store, written in the same transactions as the documents that use them.
 //!
 //! A blob is named by the SHA-256 of its bytes ([`BlobId`]). It is stored as chunks of up to
 //! [`CHUNK`] bytes, each also named by its SHA-256, plus a manifest listing them. Equal blobs,
@@ -10,7 +10,7 @@
 use std::collections::HashSet;
 use std::ops::Bound;
 
-use lounge_storage::{Reader, Table, Write};
+use fairdb_storage::{Reader, Table, Write};
 use sha2::{Digest, Sha256};
 
 /// Manifests: blob id -> length (8 bytes) and the chunk ids.
@@ -37,7 +37,7 @@ impl BlobId {
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
-    Storage(#[from] lounge_storage::Error),
+    Storage(#[from] fairdb_storage::Error),
     #[error("blobstore: {0}")]
     Corrupt(String),
 }
@@ -280,7 +280,7 @@ pub fn sweep(w: &mut dyn Write, live: &HashSet<BlobId>) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lounge_storage::Store;
+    use fairdb_storage::Store;
 
     #[test]
     fn put_get_range_sweep() {

@@ -1,12 +1,12 @@
-//! LoungeDB's selective downloads: files of a digest picked by path, pattern or metadata,
+//! FairDB's selective downloads: files of a digest picked by path, pattern or metadata,
 //! as a zip (checked with Python's zipfile), a JSON manifest or an aria2 input file; from
 //! the document as it is and from a snapshot.
 
 use axum::body::Body;
 use axum::http::Request;
 use base64::Engine;
+use fairdb_http::{router, Config, Couch};
 use http_body_util::BodyExt;
-use lounge_http::{router, Config, Couch};
 use md5::Digest as _;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -71,7 +71,7 @@ fn put(root: &std::path::Path, hex: &str, data: &[u8]) {
 /// The names and the contents of some members of a zip, read by Python's zipfile (None
 /// where there is no python3).
 fn unzip(bytes: &[u8], members: &[&str]) -> Option<Value> {
-    let f = std::env::temp_dir().join(format!("lounge-bundle-{}-{}.zip", std::process::id(), bytes.len()));
+    let f = std::env::temp_dir().join(format!("fairdb-bundle-{}-{}.zip", std::process::id(), bytes.len()));
     std::fs::write(&f, bytes).unwrap();
     let script = format!(
         "import zipfile,sys,json\nz=zipfile.ZipFile(sys.argv[1])\nassert z.testzip() is None\n\
@@ -91,7 +91,7 @@ fn unzip(bytes: &[u8], members: &[&str]) -> Option<Value> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bundles() {
-    let base = std::env::temp_dir().join(format!("lounge-bundle-{}", std::process::id()));
+    let base = std::env::temp_dir().join(format!("fairdb-bundle-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let root = base.join("md5");
     let files: Vec<(&str, Vec<u8>)> = vec![
@@ -119,9 +119,9 @@ async fn bundles() {
                 admins: vec![("adm".into(), "pass".into())],
                 iterations: 10,
                 ini: vec![
-                    ("loungedb".into(), "cas".into(), format!("md5:{}", root.display())),
+                    ("fairdb".into(), "cas".into(), format!("md5:{}", root.display())),
                     (
-                        "loungedb".into(),
+                        "fairdb".into(),
                         "raw_fallback".into(),
                         "https://s3.example.org/{doc}/{file}".into(),
                     ),

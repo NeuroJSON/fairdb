@@ -4,10 +4,10 @@
 
 use std::ops::Bound;
 
-use lounge_db::{Database, Error as DbError};
-use lounge_fabric::wire::{as_bytes, as_u64, b, bytes, get, get_bool, get_list, get_str, get_u64, obj, opt, s, u};
-use lounge_fabric::Remote;
-use lounge_jvalue::{JValue, Object};
+use fairdb_db::{Database, Error as DbError};
+use fairdb_fabric::wire::{as_bytes, as_u64, b, bytes, get, get_bool, get_list, get_str, get_u64, obj, opt, s, u};
+use fairdb_fabric::Remote;
+use fairdb_jvalue::{JValue, Object};
 
 use crate::query::{Row, Update, ViewQuery, ViewResult};
 use crate::{Error, ViewIndex};
@@ -140,7 +140,7 @@ pub fn query_of(v: &JValue) -> Result<ViewQuery, Error> {
         filter: match opt(v, "filter") {
             None | Some(JValue::Null) => None,
             Some(f) => Some(crate::RowFilter {
-                selector: lounge_mango::Selector::parse(f.get("selector").ok_or_else(|| bad("filter"))?)
+                selector: fairdb_mango::Selector::parse(f.get("selector").ok_or_else(|| bad("filter"))?)
                     .map_err(|_| bad("filter"))?,
                 key_names: f
                     .get("key_names")

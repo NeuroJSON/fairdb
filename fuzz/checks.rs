@@ -10,12 +10,12 @@ use std::task::{Context, Poll};
 
 use axum::body::Body;
 use axum::http::Request;
+use fairdb_bjdata::{decode_at, decode_with, encode, get_path, skip, ReadOptions, Step, WriteOptions};
+use fairdb_collate::{compare_with, sort_key_with, Collation};
+use fairdb_http::lenient::LenientIo;
+use fairdb_jdata::{Codec, Layout};
+use fairdb_jvalue::JValue;
 use http_body_util::BodyExt;
-use lounge_bjdata::{decode_at, decode_with, encode, get_path, skip, ReadOptions, Step, WriteOptions};
-use lounge_collate::{compare_with, sort_key_with, Collation};
-use lounge_http::lenient::LenientIo;
-use lounge_jdata::{Codec, Layout};
-use lounge_jvalue::JValue;
 use tokio::io::{AsyncRead, ReadBuf};
 use tower::ServiceExt;
 
@@ -82,8 +82,8 @@ fn server() -> &'static (tokio::runtime::Runtime, axum::Router) {
             .enable_all()
             .build()
             .unwrap();
-        let couch: Arc<lounge_http::Couch> = lounge_http::Couch::in_memory();
-        let app = lounge_http::router(couch);
+        let couch: Arc<fairdb_http::Couch> = fairdb_http::Couch::in_memory();
+        let app = fairdb_http::router(couch);
         // something to work on
         rt.block_on(async {
             for (m, p, b) in [
@@ -194,8 +194,8 @@ pub fn json_doc(data: &[u8]) {
     let mut out2 = Vec::new();
     JValue::from(back).write_json(&mut out2);
     assert_eq!(out, out2, "JSON does not round-trip");
-    let _ = lounge_db::Doc::from_json(v.clone());
-    if let Ok(sel) = lounge_mango::Selector::parse(&v) {
+    let _ = fairdb_db::Doc::from_json(v.clone());
+    if let Ok(sel) = fairdb_mango::Selector::parse(&v) {
         let _ = sel.matches(&v);
         let _ = sel.fields();
         let _ = sel.conjuncts();
@@ -310,7 +310,7 @@ pub fn lenient(data: &[u8]) {
 /// Records as the store holds them, damaged: a stored body and a document's revision
 /// information decode to an error rather than a panic.
 pub fn stored(data: &[u8]) {
-    let _ = lounge_db::atts::StoredBody::decode(data);
-    let _ = lounge_db::atts::StoredBody::fields_bytes(data);
-    let _ = lounge_db::FullDocInfo::decode("doc", data);
+    let _ = fairdb_db::atts::StoredBody::decode(data);
+    let _ = fairdb_db::atts::StoredBody::fields_bytes(data);
+    let _ = fairdb_db::FullDocInfo::decode("doc", data);
 }

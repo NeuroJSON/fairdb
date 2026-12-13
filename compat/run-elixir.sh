@@ -1,5 +1,5 @@
 #!/bin/sh
-# CouchDB's own HTTP integration suite (test/elixir, ExUnit) pointed at loungedb.
+# CouchDB's own HTTP integration suite (test/elixir, ExUnit) pointed at fairdb.
 #
 #   compat/run-elixir.sh                      # every test in suite.elixir minus our skip list
 #   compat/run-elixir.sh test/elixir/test/basics_test.exs   # extra args go to `mix test`
@@ -9,22 +9,22 @@
 #                                             # suite talks to the first
 #   SUITE=search compat/run-elixir.sh         # the search tests (search.elixir: _search,
 #   SUITE=nouveau compat/run-elixir.sh        # Mango text indexes) or nouveau.elixir
-#   LOUNGE_MEM=6g MIX_MEM=4g compat/run-elixir.sh  # memory limits of the containers (default)
+#   FAIRDB_MEM=6g MIX_MEM=4g compat/run-elixir.sh  # memory limits of the containers (default)
 #
 # Needs Docker and network access the first time (elixir image, hex packages, the gun and jiffy
 # sources). The suite is copied from a CouchDB checkout into target/elixir, so the checkout is
-# not written to. loungedb runs in a container on a private network, as in run-interop.sh.
+# not written to. fairdb runs in a container on a private network, as in run-interop.sh.
 set -eu
 cd "$(dirname "$0")/.."
 ROOT=$PWD
 SRC=${COUCHDB_SRC:-/drives/bixi1/users/fangq/git/Temp/couchdb}
 IMAGE=${ELIXIR_IMAGE:-elixir:1.18}
 HOST_IMAGE=${COUCHDB_IMAGE:-couchdb:3}
-NET=lounge-elixir
-LOUNGE=lounge-elixir-lounge
-RUNNER=lounge-elixir-mix
+NET=fairdb-elixir
+FAIRDB=fairdb-elixir-fairdb
+RUNNER=fairdb-elixir-mix
 W=$ROOT/target/elixir
-LOUNGE_MEM=${LOUNGE_MEM:-6g}
+FAIRDB_MEM=${FAIRDB_MEM:-6g}
 MIX_MEM=${MIX_MEM:-4g}
 
 CLUSTER=${CLUSTER:-1}
@@ -32,27 +32,27 @@ CLUSTER=${CLUSTER:-1}
 others() {
     i=2
     while [ "$i" -le "$CLUSTER" ]; do
-        echo "$LOUNGE-$i"
+        echo "$FAIRDB-$i"
         i=$((i + 1))
     done
 }
 
 cleanup() {
     if [ "${KEEP:-0}" != 1 ]; then
-        docker rm -f "$LOUNGE" "$RUNNER" $(others) >/dev/null 2>&1 || true
+        docker rm -f "$FAIRDB" "$RUNNER" $(others) >/dev/null 2>&1 || true
         docker network rm "$NET" >/dev/null 2>&1 || true
     fi
 }
 trap cleanup EXIT
 
-cargo build -q --release -p loungedb
+cargo build -q --release -p fairdb
 
 # The suite and its mix project, refreshed on every run; dependencies are cached.
 mkdir -p "$W/src"
 rm -rf "$W/test"
 mkdir -p "$W/test"
 cp -r "$SRC/test/elixir" "$W/test/elixir"
-cp "$ROOT/compat/skip-loungedb.elixir" "$W/test/elixir/test/config/skip-loungedb.elixir"
+cp "$ROOT/compat/skip-fairdb.elixir" "$W/test/elixir/test/config/skip-fairdb.elixir"
 # test/elixir/lib/utils.ex extracts records from this header at compile time.
 mkdir -p "$W/src/couch"
 rm -rf "$W/src/couch/include"
@@ -71,7 +71,7 @@ done
 # the suite addresses /_node/node1@127.0.0.1, the node name of CouchDB's dev cluster, and
 # CouchDB's `make elixir` runs it with default_security=admin_local and iterations=9, and
 # test/elixir/test/config/test-config.ini turns on the jwt and proxy handlers
-cat >"$W/lounge.ini" <<'EOF'
+cat >"$W/fairdb.ini" <<'EOF'
 [couchdb]
 node_name = node1@127.0.0.1
 default_security = admin_local
@@ -83,38 +83,38 @@ authentication_handlers = jwt, proxy, cookie, default
 iterations = 9
 EOF
 # Q=4: new databases get 4 shards (as CouchDB's cluster gives them q=2 by default)
-if [ -n "${Q:-}" ] || [ "$CLUSTER" -gt 1 ]; then printf '\n[cluster]\nq = %s\n' "${Q:-$CLUSTER}" >>"$W/lounge.ini"; fi
-# CLUSTER=3: nodes node1@127.0.0.1 (alias lounge), node2@127.0.0.1 (lounge2), ... as CouchDB's
+if [ -n "${Q:-}" ] || [ "$CLUSTER" -gt 1 ]; then printf '\n[cluster]\nq = %s\n' "${Q:-$CLUSTER}" >>"$W/fairdb.ini"; fi
+# CLUSTER=3: nodes node1@127.0.0.1 (alias fairdb), node2@127.0.0.1 (fairdb2), ... as CouchDB's
 # dev cluster names them, each with the others in [cluster] nodes
 if [ "$CLUSTER" -gt 1 ]; then
     nodes=""
     i=1
     while [ "$i" -le "$CLUSTER" ]; do
-        host=lounge; [ "$i" -gt 1 ] && host=lounge$i
+        host=fairdb; [ "$i" -gt 1 ] && host=fairdb$i
         nodes="$nodes${nodes:+, }node$i@127.0.0.1=http://$host:15984"
         i=$((i + 1))
     done
-    printf 'nodes = %s\nsecret = %s\n' "$nodes" "elixir-cluster-$(date +%s)" >>"$W/lounge.ini"
+    printf 'nodes = %s\nsecret = %s\n' "$nodes" "elixir-cluster-$(date +%s)" >>"$W/fairdb.ini"
 fi
 
-docker rm -f "$LOUNGE" "$RUNNER" $(others) >/dev/null 2>&1 || true
+docker rm -f "$FAIRDB" "$RUNNER" $(others) >/dev/null 2>&1 || true
 docker network inspect "$NET" >/dev/null 2>&1 || docker network create "$NET" >/dev/null
 i=1
 while [ "$i" -le "$CLUSTER" ]; do
-    name=$LOUNGE; host=lounge
-    if [ "$i" -gt 1 ]; then name=$LOUNGE-$i; host=lounge$i; fi
-    sed "s/^node_name = .*/node_name = node$i@127.0.0.1/" "$W/lounge.ini" >"$W/lounge$i.ini"
+    name=$FAIRDB; host=fairdb
+    if [ "$i" -gt 1 ]; then name=$FAIRDB-$i; host=fairdb$i; fi
+    sed "s/^node_name = .*/node_name = node$i@127.0.0.1/" "$W/fairdb.ini" >"$W/fairdb$i.ini"
     docker run -d --name "$name" --network "$NET" --network-alias "$host" \
-        --memory "$LOUNGE_MEM" --memory-swap "$LOUNGE_MEM" \
-        -v "$ROOT/target/release/loungedb:/usr/local/bin/loungedb:ro" -v "$W/lounge$i.ini:/etc/lounge.ini:ro" \
-        --entrypoint /usr/local/bin/loungedb "$HOST_IMAGE" \
-        --config /etc/lounge.ini --data /tmp/lounge-data --bind 0.0.0.0:15984 --admin adm:pass ${LOUNGE_LOG:+--log} >/dev/null
+        --memory "$FAIRDB_MEM" --memory-swap "$FAIRDB_MEM" \
+        -v "$ROOT/target/release/fairdb:/usr/local/bin/fairdb:ro" -v "$W/fairdb$i.ini:/etc/fairdb.ini:ro" \
+        --entrypoint /usr/local/bin/fairdb "$HOST_IMAGE" \
+        --config /etc/fairdb.ini --data /tmp/fairdb-data --bind 0.0.0.0:15984 --admin adm:pass ${FAIRDB_LOG:+--log} >/dev/null
     i=$((i + 1))
 done
 
 docker run --rm --name "$RUNNER" --network "$NET" -v "$W:/w" -w /w \
     --memory "$MIX_MEM" --memory-swap "$MIX_MEM" \
-    -e MIX_ENV=integration -e ELIXIR_ERL_OPTIONS=+fnu -e EX_COUCH_URL=http://lounge:15984 \
+    -e MIX_ENV=integration -e ELIXIR_ERL_OPTIONS=+fnu -e EX_COUCH_URL=http://fairdb:15984 \
     -e EX_USERNAME=adm -e EX_PASSWORD=pass -e SUITE="${SUITE:-suite}" -e HOME=/w/.home -u "$(id -u):$(id -g)" "$IMAGE" sh -euc '
         mix local.hex --force --if-missing >/dev/null
         mix local.rebar --force --if-missing >/dev/null
@@ -133,8 +133,8 @@ docker run --rm --name "$RUNNER" --network "$NET" -v "$W:/w" -w /w \
         done
         mix deps.get >/dev/null
         mix compile >/dev/null
-        until curl -sf http://lounge:15984/_up >/dev/null 2>&1; do sleep 0.5; done
+        until curl -sf http://fairdb:15984/_up >/dev/null 2>&1; do sleep 0.5; done
         # --trace alone makes the test timeout infinite: a hung test would stop the run
         mix test --trace --timeout 120000 --include test/elixir/test/config/$SUITE.elixir \
-            --exclude test/elixir/test/config/skip-loungedb.elixir "$@"
+            --exclude test/elixir/test/config/skip-fairdb.elixir "$@"
     ' mix "$@"

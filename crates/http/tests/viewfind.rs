@@ -1,11 +1,11 @@
-//! LoungeDB's `_find` on a view: Mango selectors over view rows, with named key items, a
+//! FairDB's `_find` on a view: Mango selectors over view rows, with named key items, a
 //! key range from the leading conditions, bookmarks, fields and sort; checked against the
 //! same filter done by hand, on one shard and on four.
 
 use axum::body::Body;
 use axum::http::Request;
+use fairdb_http::{router, Couch};
 use http_body_util::BodyExt;
-use lounge_http::{router, Couch};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 

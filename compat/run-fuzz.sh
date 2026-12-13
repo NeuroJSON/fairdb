@@ -1,5 +1,5 @@
 #!/bin/sh
-# Fuzzes loungedb's parsers with cargo-fuzz (libFuzzer) in a nightly-Rust Docker container.
+# Fuzzes fairdb's parsers with cargo-fuzz (libFuzzer) in a nightly-Rust Docker container.
 #
 #   compat/run-fuzz.sh                 # every target, 60 s each
 #   compat/run-fuzz.sh http 600        # one target, 600 s

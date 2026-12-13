@@ -3,11 +3,11 @@
 
 use std::cmp::Ordering;
 
-use lounge_collate::{
+use fairdb_collate::{
     compare, compare_rows, compare_strings, compare_strings_utf8, compare_with, sort_key, sort_key_with, view_row_key,
     Collation, MAX_SORT_KEY,
 };
-use lounge_jvalue::{DType, JValue, NdArray, Order};
+use fairdb_jvalue::{DType, JValue, NdArray, Order};
 use proptest::prelude::*;
 
 fn j(text: &str) -> JValue {
@@ -207,7 +207,7 @@ fn deep_nesting() {
     let mut obj = j(r#""v""#);
     for _ in 0..50 {
         list = JValue::Array(vec![list]);
-        let mut m = lounge_jvalue::Object::new();
+        let mut m = fairdb_jvalue::Object::new();
         m.insert("k".into(), obj);
         obj = JValue::Object(m);
     }
@@ -295,8 +295,8 @@ proptest! {
             _ => a.replace(' ', ""),
         };
         prop_assert_eq!(
-            lounge_collate::strings_equal(&a, &b),
-            lounge_collate::compare_strings(&a, &b) == Ordering::Equal,
+            fairdb_collate::strings_equal(&a, &b),
+            fairdb_collate::compare_strings(&a, &b) == Ordering::Equal,
             "{:?} {:?}", a, b
         );
     }
@@ -329,7 +329,7 @@ proptest! {
     /// prop_sort_key_nif_matches_less: string sort keys agree with string comparison
     #[test]
     fn string_keys_match_compare(a in text(), b in text()) {
-        let (ka, kb) = (lounge_collate::string_sort_key(&a), lounge_collate::string_sort_key(&b));
+        let (ka, kb) = (fairdb_collate::string_sort_key(&a), fairdb_collate::string_sort_key(&b));
         prop_assert_eq!(ka.cmp(&kb), compare_strings(&a, &b));
     }
 
@@ -356,8 +356,8 @@ fn printable_ascii_characters_all_weigh_apart() {
             for p in ["", "x", " "] {
                 let (x, y) = (format!("{p}{}", a as char), format!("{p}{}", b as char));
                 assert_eq!(
-                    lounge_collate::strings_equal(&x, &y),
-                    lounge_collate::compare_strings(&x, &y) == Ordering::Equal,
+                    fairdb_collate::strings_equal(&x, &y),
+                    fairdb_collate::compare_strings(&x, &y) == Ordering::Equal,
                     "{x:?} {y:?}"
                 );
             }

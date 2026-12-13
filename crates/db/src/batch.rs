@@ -13,7 +13,7 @@ use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Condvar, Mutex, MutexGuard};
 
-use lounge_storage::WriteTxn;
+use fairdb_storage::WriteTxn;
 
 use crate::Error;
 

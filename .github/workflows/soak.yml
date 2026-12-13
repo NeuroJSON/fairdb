@@ -37,4 +37,4 @@ jobs:
           CRASH_SEED: ${{ github.run_id }}
         run: |
           echo "seed $CRASH_SEED (CRASH_SEED=$CRASH_SEED repeats this run's documents)"
-          cargo test --release --locked -p loungedb --test crash -- --nocapture
+          cargo test --release --locked -p fairdb --test crash -- --nocapture

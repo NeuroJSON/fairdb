@@ -1,9 +1,9 @@
 //! Views, after CouchDB's view_collation_test, reduce_test, view_update_seq_test and the
 //! basics of couch_mrview.
 
-use lounge_db::{Database, Doc, UpdateOptions};
-use lounge_jvalue::{JValue, Object};
-use lounge_views::{result_json, Update, ViewIndex, ViewQuery, ViewResult};
+use fairdb_db::{Database, Doc, UpdateOptions};
+use fairdb_jvalue::{JValue, Object};
+use fairdb_views::{result_json, Update, ViewIndex, ViewQuery, ViewResult};
 use serde_json::{json, Value};
 
 fn j(v: Value) -> JValue {
@@ -437,7 +437,7 @@ fn signatures_cleanup_and_linked_docs() {
     let mut changed = ix.clone();
     changed.sig[0] ^= 1;
     assert_eq!(
-        lounge_views::cleanup(&db).unwrap(),
+        fairdb_views::cleanup(&db).unwrap(),
         1,
         "by_n/by_tag/plain index is not the stored ddoc's"
     );
@@ -477,7 +477,7 @@ fn signatures_cleanup_and_linked_docs() {
         ix.query(&db, "plain", &ViewQuery::default()).unwrap(),
         ViewResult::Map { .. }
     ));
-    let info = lounge_views::info(&ix, &db).unwrap();
+    let info = fairdb_views::info(&ix, &db).unwrap();
     assert_eq!(info.get("signature").unwrap().as_str().unwrap().len(), 32);
 }
 
@@ -533,7 +533,7 @@ fn writes_during_a_first_build() {
 /// between an index's commit and the database's sync) is built again, not taken as current.
 #[test]
 fn index_past_its_database() {
-    let dir = std::env::temp_dir().join(format!("lounge-ahead-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fairdb-ahead-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.redb");
@@ -556,7 +556,7 @@ fn index_past_its_database() {
         }
         assert_eq!(rows(&ix, &db, "all", &all)["total_rows"], 20);
         // closed, as the server closes a database
-        lounge_views::files::forget(db.instance(), None, false);
+        fairdb_views::files::forget(db.instance(), None, false);
     }
     std::fs::rename(dir.join("copy"), &file).unwrap();
     let db = Database::open("a", &file).unwrap();

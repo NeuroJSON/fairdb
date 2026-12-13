@@ -1,6 +1,6 @@
 //! JSON parsed straight into a value is the value going through `serde_json::Value` gives.
 
-use lounge_jvalue::JValue;
+use fairdb_jvalue::JValue;
 use proptest::prelude::*;
 
 fn via_value(text: &str) -> Result<JValue, ()> {

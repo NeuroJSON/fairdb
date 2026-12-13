@@ -1,4 +1,4 @@
-//! Snapshots (LoungeDB): a document and every file it lists, frozen for citation (a DOI).
+//! Snapshots (FairDB): a document and every file it lists, frozen for citation (a DOI).
 //!
 //! `POST /{db}/{doc}/_snapshot {"version": "1.0.2"}` (database admins) writes, to the companion
 //! database `{db}$snapshots`, a document `{doc}@{version}` with three attachments:
@@ -28,8 +28,8 @@ use std::io::Read;
 use axum::body::Body;
 use axum::http::{header, HeaderValue, Method};
 use axum::response::Response;
-use lounge_db::{Att, AttData, Doc, UpdateOptions};
-use lounge_jvalue::{JValue, Object};
+use fairdb_db::{Att, AttData, Doc, UpdateOptions};
+use fairdb_jvalue::{JValue, Object};
 use md5::Digest;
 
 use crate::couch::{Couch, DbHandle};
@@ -178,7 +178,7 @@ pub fn create(couch: &Couch, h: &DbHandle, id: &str, req: &Req) -> ApiResult {
     meta.insert("version".into(), s(&version));
     meta.insert("snapshot".into(), s(&sid));
     meta.insert("source_rev".into(), s(text.rev.to_string()));
-    meta.insert("created".into(), s(lounge_db::time::iso(lounge_db::time::now_ms())));
+    meta.insert("created".into(), s(fairdb_db::time::iso(fairdb_db::time::now_ms())));
     meta.insert("files".into(), JValue::UInt(index.len() as u64));
     meta.insert("bytes".into(), JValue::UInt(total));
     if let Some(n) = body.get("note") {
@@ -198,7 +198,7 @@ pub fn create(couch: &Couch, h: &DbHandle, id: &str, req: &Req) -> ApiResult {
     // written as the server: the companion takes no edits from requests
     match comp.db.update_docs(vec![doc], UpdateOptions::default())?.remove(0) {
         Ok(_) => {}
-        Err(lounge_db::Error::Conflict) => {
+        Err(fairdb_db::Error::Conflict) => {
             return Err(ApiError::new(
                 409,
                 "conflict",
@@ -326,7 +326,7 @@ fn list(couch: &Couch, h: &DbHandle, id: &str, req: &Req) -> ApiResult {
     let mut rows = Vec::new();
     if let Ok(comp) = couch.get_db(&companion(h.db.name())) {
         let prefix = format!("{id}@");
-        let r = comp.db.all_docs(&lounge_db::AllDocsQuery {
+        let r = comp.db.all_docs(&fairdb_db::AllDocsQuery {
             start: Some(prefix.clone()),
             end: Some(crate::tree::successor(&prefix)),
             inclusive_end: false,
@@ -351,7 +351,7 @@ fn withdraw(couch: &Couch, h: &DbHandle, id: &str, version: &str, req: &Req) -> 
     let rev = doc.rev().ok_or_else(|| ApiError::not_found("missing"))?;
     let gone = Doc {
         id: doc.id.clone(),
-        revs: lounge_db::Revs {
+        revs: fairdb_db::Revs {
             start: rev.pos,
             ids: vec![rev.id],
         },
@@ -499,7 +499,7 @@ pub fn pinned(couch: &Couch, req: &Req) -> ApiResult {
             loop {
                 let rows = comp
                     .db
-                    .all_docs(&lounge_db::AllDocsQuery {
+                    .all_docs(&fairdb_db::AllDocsQuery {
                         start: after.clone(),
                         skip: u64::from(after.is_some()),
                         limit: Some(page),
@@ -529,7 +529,7 @@ pub fn pinned(couch: &Couch, req: &Req) -> ApiResult {
             let mut after: Option<String> = None;
             loop {
                 let rows =
-                    h.db.all_docs(&lounge_db::AllDocsQuery {
+                    h.db.all_docs(&fairdb_db::AllDocsQuery {
                         start: after.clone(),
                         skip: u64::from(after.is_some()),
                         limit: Some(page),

@@ -1,6 +1,6 @@
 //! One request in a loop, for profiling (valgrind --tool=callgrind, or timing):
 //!
-//!   cargo run --release -p lounge-http --example hot -- <op> [docs] [iterations]
+//!   cargo run --release -p fairdb-http --example hot -- <op> [docs] [iterations]
 //!
 //! ops: get, all_docs, all_docs_docs, view, reduce, find, find_scan, changes, bulk, put, jpath,
 //! bulk_get, bulk_get_rev, revs_diff
@@ -13,8 +13,8 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use axum::body::Body;
 use axum::http::Request;
+use fairdb_http::{router, Config, Couch};
 use http_body_util::BodyExt;
-use lounge_http::{router, Config, Couch};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -49,7 +49,7 @@ async fn main() {
     let op = args.first().map_or("get", String::as_str).to_string();
     let n: usize = args.get(1).and_then(|v| v.parse().ok()).unwrap_or(10000);
     let iters: usize = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(2000);
-    let dir = std::env::temp_dir().join(format!("lounge-hot-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fairdb-hot-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let app = router(
         Couch::new(Config {

@@ -1,5 +1,5 @@
 [package]
-name = "lounge-storage"
+name = "fairdb-storage"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

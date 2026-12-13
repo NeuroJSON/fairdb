@@ -1,7 +1,7 @@
 //! Property tests: exact round trips, and no panics on hostile input.
 
-use lounge_bjdata::{decode, decode_with, encode, write_json_members, ReadOptions, WriteOptions};
-use lounge_jvalue::{DType, JValue, NdArray, Object, Order};
+use fairdb_bjdata::{decode, decode_with, encode, write_json_members, ReadOptions, WriteOptions};
+use fairdb_jvalue::{DType, JValue, NdArray, Object, Order};
 use proptest::prelude::*;
 
 fn scalar() -> impl Strategy<Value = JValue> {
@@ -155,7 +155,7 @@ proptest! {
         }
         let _ = decode(&bytes);
         let mut at = 0;
-        let _ = lounge_bjdata::skip(&bytes, &mut at, &ReadOptions::default());
+        let _ = fairdb_bjdata::skip(&bytes, &mut at, &ReadOptions::default());
     }
 }
 
@@ -196,7 +196,7 @@ fn hostile_sizes_are_rejected_without_allocating() {
     let very_deep = "[".repeat(100_000);
     assert!(decode(very_deep.as_bytes()).is_err());
     let mut at = 0;
-    assert!(lounge_bjdata::skip(very_deep.as_bytes(), &mut at, &ReadOptions::default()).is_err());
+    assert!(fairdb_bjdata::skip(very_deep.as_bytes(), &mut at, &ReadOptions::default()).is_err());
 }
 
 #[test]

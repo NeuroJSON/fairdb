@@ -1,4 +1,4 @@
-//! loungedb's NeuroJSON extensions:
+//! fairdb's NeuroJSON extensions:
 //!
 //! - `GET /{db}/{doc}/_jpath/{path}`: one member of a document, by JSON-Mmap path (`$.a.b[2]`),
 //!   without the rest (its array payloads are only read when they are in the member).
@@ -13,16 +13,16 @@
 //! `i:i+1`, and a missing `r` is the whole array.
 
 use axum::http::{HeaderValue, Method};
-use lounge_db::{Doc, UpdateOptions};
-use lounge_jdata::path::{self, Step};
-use lounge_jdata::Layout;
-use lounge_jvalue::{JValue, NdArray, Order};
+use fairdb_db::{Doc, UpdateOptions};
+use fairdb_jdata::path::{self, Step};
+use fairdb_jdata::Layout;
+use fairdb_jvalue::{JValue, NdArray, Order};
 
 use crate::api::{explicit_rev, parse_rev, raw};
 use crate::couch::{Couch, DbHandle};
 use crate::util::{json, ok_with, s, ApiError, ApiResult, Req};
 
-fn jerr(e: lounge_jdata::Error) -> ApiError {
+fn jerr(e: fairdb_jdata::Error) -> ApiError {
     ApiError::bad_request(e.to_string())
 }
 
@@ -53,11 +53,11 @@ pub fn jpath(h: &DbHandle, id: &str, p: &str, req: &Req) -> ApiResult {
         _ => false,
     };
     let found = if lazy {
-        let st: Vec<lounge_bjdata::Step> = steps
+        let st: Vec<fairdb_bjdata::Step> = steps
             .iter()
             .map(|s| match s {
-                Step::Member(m) => lounge_bjdata::Step::Key(m),
-                Step::Item(i) => lounge_bjdata::Step::Index(*i as usize),
+                Step::Member(m) => fairdb_bjdata::Step::Key(m),
+                Step::Item(i) => fairdb_bjdata::Step::Index(*i as usize),
             })
             .collect();
         h.db.get_path(id, rev.as_ref(), &st)?
@@ -107,7 +107,7 @@ pub(crate) fn parse_region(r: Option<&str>, dims: &[u64]) -> Result<(Vec<u64>, V
     Ok((lo, hi))
 }
 
-fn array_at<'a>(v: &'a JValue, steps: &[Step], p: &str) -> Result<&'a lounge_jvalue::Object, ApiError> {
+fn array_at<'a>(v: &'a JValue, steps: &[Step], p: &str) -> Result<&'a fairdb_jvalue::Object, ApiError> {
     match path::lookup(v, steps) {
         Some(JValue::Object(o)) if o.contains_key("_ArrayZipData_") => Ok(o),
         Some(_) => Err(ApiError::bad_request(format!(
@@ -121,7 +121,7 @@ fn array_at<'a>(v: &'a JValue, steps: &[Step], p: &str) -> Result<&'a lounge_jva
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct TileKey {
     blob: [u8; 32],
-    codec: lounge_jdata::Codec,
+    codec: fairdb_jdata::Codec,
     shuffle: usize,
     bytes: usize,
 }
@@ -185,16 +185,16 @@ fn read(h: &DbHandle, id: &str, p: &str, req: &Req) -> ApiResult {
     let v = doc_value(&doc);
     let o = array_at(&v, &steps_of(p)?, p)?;
     let l = Layout::of(o).map_err(jerr)?;
-    let items = lounge_jdata::array::payloads(o);
+    let items = fairdb_jdata::array::payloads(o);
     let (lo, hi) = parse_region(req.param("r"), &l.dims)?;
     let bytes = l
         .read_region_tiles(&lo, &hi, |c| {
             let fetch = || {
                 h.db.payload_data(id, items[c])
-                    .map_err(|e| lounge_jdata::Error::Corrupt(e.reason()))
+                    .map_err(|e| fairdb_jdata::Error::Corrupt(e.reason()))
             };
             // a tile stored apart is named by its content: decoded once, kept a while
-            match lounge_db::jdata::as_blob_ref(items[c]) {
+            match fairdb_db::jdata::as_blob_ref(items[c]) {
                 Some((blob, _)) => {
                     let key = TileKey {
                         blob: blob.0,
@@ -243,9 +243,9 @@ fn read(h: &DbHandle, id: &str, p: &str, req: &Req) -> ApiResult {
 }
 
 fn write(couch: &Couch, h: &DbHandle, id: &str, p: &str, req: &Req) -> ApiResult {
-    let rev = explicit_rev(req)?.ok_or_else(|| ApiError::from(lounge_db::Error::Conflict))?;
+    let rev = explicit_rev(req)?.ok_or_else(|| ApiError::from(fairdb_db::Error::Conflict))?;
     let mut doc = h.db.get_doc(id, Some(&rev)).map_err(|e| match e {
-        lounge_db::Error::NotFound(_) => lounge_db::Error::Conflict,
+        fairdb_db::Error::NotFound(_) => fairdb_db::Error::Conflict,
         e => e,
     })?;
     let steps = steps_of(p)?;
@@ -254,7 +254,7 @@ fn write(couch: &Couch, h: &DbHandle, id: &str, p: &str, req: &Req) -> ApiResult
     let (l, items) = {
         let o = array_at(&v, &steps, p)?;
         let l = Layout::of(o).map_err(jerr)?;
-        let items: Vec<JValue> = lounge_jdata::array::payloads(o).into_iter().cloned().collect();
+        let items: Vec<JValue> = fairdb_jdata::array::payloads(o).into_iter().cloned().collect();
         (l, items)
     };
     let (lo, hi) = parse_region(req.param("r"), &l.dims)?;
@@ -278,7 +278,7 @@ fn write(couch: &Couch, h: &DbHandle, id: &str, p: &str, req: &Req) -> ApiResult
     let changed = l
         .write_region(&lo, &hi, &data, |c| {
             h.db.payload_data(id, &items[c])
-                .map_err(|e| lounge_jdata::Error::Corrupt(e.reason()))
+                .map_err(|e| fairdb_jdata::Error::Corrupt(e.reason()))
         })
         .map_err(jerr)?;
     let mut new_items = items;
@@ -300,7 +300,7 @@ fn write(couch: &Couch, h: &DbHandle, id: &str, p: &str, req: &Req) -> ApiResult
         unreachable!("an object")
     };
     doc.body = body;
-    doc.revs = lounge_db::Revs {
+    doc.revs = fairdb_db::Revs {
         start: rev.pos,
         ids: vec![rev.id.clone()],
     };

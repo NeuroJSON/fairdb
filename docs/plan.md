@@ -1,4 +1,4 @@
-# LoungeDB: a CouchDB-compatible document database in Rust, with a BJData core
+# FairDB: a CouchDB-compatible document database in Rust, with a BJData core
 
 ## Context
 
@@ -35,7 +35,7 @@ Reference sources:
 ### Workspace layout
 
 ```
-loungedb/
+fairdb/
 ├── Cargo.toml                 # workspace, shared deps/lints, rust-version = "1.85"
 ├── crates/
 │   ├── bjdata/                # BJData Draft 4 codec (pure Rust)
@@ -52,7 +52,7 @@ loungedb/
 │   ├── auth/                  # users, sessions, JWT, _security
 │   ├── replicator/            # replication client + _replicator db + _scheduler
 │   ├── http/                  # axum router mirroring chttpd
-│   └── server/                # `loungedb` binary: config, startup, system dbs
+│   └── server/                # `fairdb` binary: config, startup, system dbs
 ├── compat/                    # scripts to run CouchDB's Elixir suite + PouchDB tests at us
 ├── fixtures/                  # BJData conformance vectors (regenerated, license-clean)
 └── docs/                      # design notes, compatibility matrix
@@ -165,7 +165,7 @@ Port from `jdi/src/bjdata_read.cpp` and `jdi/src/bjdata_write.cpp`:
 - Conformance: fixtures generated with `jdaiconv` from JSON inputs (`fixtures/bjdata/gen.sh`);
   jdai's own `tests/reference/led-bjdata` may also be reused (the user wrote jdai and cleared
   its code and fixtures for use). Round-trip tests:
-  JSON → jdaiconv → .bjd → LoungeDB decode == serde_json decode; LoungeDB encode →
+  JSON → jdaiconv → .bjd → FairDB decode == serde_json decode; FairDB encode →
   jdaiconv decode == original.
 
 ### Phase 2: `revtree`, `collate` (≈2 weeks)
@@ -218,7 +218,7 @@ Port from `jdi/src/bjdata_read.cpp` and `jdi/src/bjdata_write.cpp`:
     `_local` docs, `_security`, compaction (copy live revs into a new redb file, swap atomically).
 - `changes`: `tokio::sync::broadcast` per db for update events.
   - Sequences: CouchDB even on one node emits `"<sum>-<base64url(opaque)>"`
-    (`fabric_view_changes.erl:420-424`). LoungeDB emits `"<n>-<base64url(bjdata{v:1,seq:n})>"`,
+    (`fabric_view_changes.erl:420-424`). FairDB emits `"<n>-<base64url(bjdata{v:1,seq:n})>"`,
     with the numeric prefix increasing. The format is versioned so Phase 8 can put a shard
     vector there.
   - `since` accepts an integer, `"0"`, `"now"`, or any string. An undecodable seq rewinds
@@ -276,7 +276,7 @@ source (CouchDB runs the replication). PouchDB syncs both ways.
     (`util.js`, `state.js`, `views.js`, `filter.js`, `validate.js`, `render.js`,
     `mimeparse.js`, `rewrite_fun.js`, `loop.js`) the way `src/couch_quickjs/build_js.escript:52-67`
     does, but replace `dispatch-quickjs.js` with a small shim. The shim exposes a
-    `loungedb_dispatch(cmdJSON) -> respJSON` function that runs the `loop.js` dispatch table
+    `fairdb_dispatch(cmdJSON) -> respJSON` function that runs the `loop.js` dispatch table
     (`:126-135`: `reset`, `add_fun`, `add_lib`, `map_doc`, `reduce`, `rereduce`, `ddoc` →
     `views|filters|validate_doc_update|updates|shows|lists|rewrites`). Commands then cross
     in-process instead of over a stdin pipe, but the protocol is identical, so behaviour
@@ -298,7 +298,7 @@ source (CouchDB runs the replication). PouchDB syncs both ways.
   $regex $and $or $nor $not $all $elemMatch $allMatch $keyMapMatch $beginsWith`), matcher
   over `JRef` (lazy BJData), `_index` (json type; text/nouveau out of scope), index selection
   matching CouchDB's rules, `_find` (fields, sort, limit, skip, bookmark, use_index,
-  execution_stats), `_explain`. Port tests from `src/mango/test/*.py` by pointing them at LoungeDB.
+  execution_stats), `_explain`. Port tests from `src/mango/test/*.py` by pointing them at FairDB.
 - Design-doc handling: `_design/*` docs, `_info`, `_view/*`, `language: query`.
 
 ### Phase 6: `auth`, `replicator`, server polish (≈4 weeks)
@@ -321,24 +321,24 @@ source (CouchDB runs the replication). PouchDB syncs both ways.
   metrics, `/_active_tasks`, `/_db_updates`, logs, graceful shutdown, `_up` health.
 
 ### Phase 7: compatibility hardening (ongoing, ≈3 weeks focused)
-- Run CouchDB's Elixir suite (`test/elixir`) against LoungeDB. It's configured by
+- Run CouchDB's Elixir suite (`test/elixir`) against FairDB. It's configured by
   `EX_COUCH_URL` (default `http://127.0.0.1:15984`, `test/elixir/lib/couch/http.ex:77`) and
   `EX_USERNAME`/`EX_PASSWORD` (default `adm`/`pass`), with `MIX_ENV=integration`, plus
   `--include test/config/suite.elixir --exclude test/config/skip.elixir` (`Makefile:248-257`).
-  `compat/run-elixir.sh` starts LoungeDB on port 15984 with admin `adm:pass`, then runs mix with
-  our own exclude file `compat/skip-loungedb.elixir`.
+  `compat/run-elixir.sh` starts FairDB on port 15984 with admin `adm:pass`, then runs mix with
+  our own exclude file `compat/skip-fairdb.elixir`.
   - Core target set (from Phase 3 on, growing per phase): basics, all_docs, bulk_docs,
     conflicts, rev_stemming, changes, local_docs, attachments*, uuids, view*, reduce*,
     view_collation*, security_validation, users_db, cookie_auth, replication, mango/*.
   - Skipped: cluster_with/without_quorum, reshard_*, partition_*, search/dreyfus/nouveau,
     erlang_views, coffee, proxyauth, disk_monitor. jwtauth stays skipped until Phase 6.
   - Track the pass rate per file in `docs/compat-matrix.md`.
-- PouchDB's HTTP-adapter test suite against LoungeDB.
+- PouchDB's HTTP-adapter test suite against FairDB.
 - Fuzz the HTTP layer (request smuggling, huge headers, malformed multipart) and BJData.
 
 ### Phase 8: clustering (late, design-level only)
 - Shards: `q` shards per db (hash of doc_id with CouchDB's crc32 ranges), each shard an
-  ordinary LoungeDB `db` instance. Node membership in a `_nodes` db; shard map in `_dbs`,
+  ordinary FairDB `db` instance. Node membership in a `_nodes` db; shard map in `_dbs`,
   mirroring `mem3`.
 - Coordinator (`fabric` equivalent): fan out to `n` replicas, quorum `r`/`w`, merge results
   (k-way merge for `_all_docs` and views, min-seq vectors for `_changes`). The opaque seq
@@ -381,11 +381,11 @@ Each later phase is a separate session, which starts by re-reading this plan.
 - Server smoke test: `cargo run -p server -- --config dev.ini`, then
   `curl -X PUT admin:pw@localhost:5984/db`, PUT/GET a doc, `_changes`, `_all_docs`.
 - Interop: `docker run couchdb:3`; `POST /_replicate` in both directions between CouchDB and
-  LoungeDB, then compare `_all_docs?include_docs=true&conflicts=true` on both sides.
+  FairDB, then compare `_all_docs?include_docs=true&conflicts=true` on both sides.
 - CouchDB suite: `compat/run-elixir.sh`, i.e. in
   `/drives/bixi1/users/fangq/git/Temp/couchdb`:
   `EX_COUCH_URL=http://127.0.0.1:15984 EX_USERNAME=adm EX_PASSWORD=pass MIX_ENV=integration
-  mix test --include test/elixir/test/config/suite.elixir --exclude <LoungeDB skip file>`
+  mix test --include test/elixir/test/config/suite.elixir --exclude <FairDB skip file>`
   (needs Elixir/mix installed). The same suite run against real CouchDB (`make elixir`) is
   the baseline.
 - NeuroJSON: store a NIfTI-derived JData doc via jsonlab/jdai Python, fetch it as JSON and

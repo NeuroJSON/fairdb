@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use lounge_changes::Notifier;
-use lounge_db::{Database, Doc};
-use lounge_jvalue::JValue;
+use fairdb_changes::Notifier;
+use fairdb_db::{Database, Doc};
+use fairdb_jvalue::JValue;
 
 use crate::ApiError;
 
@@ -55,7 +55,7 @@ impl Default for Config {
             max_document_size: 8_000_000,
             max_http_request_size: 256 << 20,
             log_requests: false,
-            iterations: lounge_auth::password::DEFAULT_ITERATIONS,
+            iterations: fairdb_auth::password::DEFAULT_ITERATIONS,
             public_fields: Vec::new(),
             require_valid_user: false,
             node_name: crate::node::NODE.to_string(),
@@ -71,7 +71,7 @@ impl Default for Config {
 /// An open database and its change notifier.
 pub struct DbHandle {
     /// The database, of one shard or several.
-    pub db: lounge_fabric::Db,
+    pub db: fairdb_fabric::Db,
     pub notifier: Notifier,
     /// A `_compact` runs (`compact_running` in the database's info).
     pub(crate) compacting: std::sync::atomic::AtomicBool,
@@ -144,9 +144,9 @@ pub struct Couch {
     /// Authentication failures by name, and since when (`couch_auth_lockout`).
     pub(crate) lockouts: Mutex<HashMap<String, (u32, std::time::Instant)>>,
     /// The validation functions of each database, with the design revisions they come from.
-    pub(crate) vdus: Mutex<HashMap<String, (Vec<(String, String)>, Arc<Vec<(String, lounge_jvalue::Object)>>)>>,
+    pub(crate) vdus: Mutex<HashMap<String, (Vec<(String, String)>, Arc<Vec<(String, fairdb_jvalue::Object)>>)>>,
     /// The running replications.
-    pub replicator: lounge_replicator::Scheduler,
+    pub replicator: fairdb_replicator::Scheduler,
     /// This server, for tasks that outlive a request.
     pub(crate) me: std::sync::Weak<Couch>,
     /// `/_node/_local/_config` (made on first use).
@@ -155,12 +155,12 @@ pub struct Couch {
     pub(crate) db_events: Arc<crate::db_updates::Events>,
     /// `_stats` and `_prometheus`.
     pub(crate) stats: crate::stats::Stats,
-    /// Usage counts of databases, documents and attachments (LoungeDB).
+    /// Usage counts of databases, documents and attachments (FairDB).
     pub(crate) usage: Arc<crate::usage::Usage>,
     /// The shard map (`_dbs`), opened on first use.
-    pub(crate) shard_dbs: std::sync::OnceLock<lounge_fabric::Shard>,
+    pub(crate) shard_dbs: std::sync::OnceLock<fairdb_fabric::Shard>,
     /// The clients of the other nodes of the cluster.
-    pub(crate) rpcs: Mutex<HashMap<String, Arc<dyn lounge_fabric::Rpc>>>,
+    pub(crate) rpcs: Mutex<HashMap<String, Arc<dyn fairdb_fabric::Rpc>>>,
     /// Shard files this node no longer holds (a copy moved away, a range split), with when
     /// they were let go: after a moment they are drained into the shards that hold their
     /// range now, then removed.
@@ -228,8 +228,8 @@ impl Drop for OpenDbs {
         for h in dbs.values() {
             h.notifier.close();
             for d in h.db.local_shards() {
-                lounge_views::files::forget(d.instance(), None, false);
-                lounge_search::engine::forget(d.instance());
+                fairdb_views::files::forget(d.instance(), None, false);
+                fairdb_search::engine::forget(d.instance());
             }
         }
     }
@@ -241,20 +241,20 @@ impl Couch {
             std::fs::create_dir_all(dir)?;
         }
         let usage = crate::usage::Usage::new(config.data_dir.as_deref());
-        // `[loungedb] usage_stats = false`: no usage counts
+        // `[fairdb] usage_stats = false`: no usage counts
         let off = config
             .ini
             .iter()
             .rev()
-            .find(|(s, k, _)| s == "loungedb" && k == "usage_stats")
+            .find(|(s, k, _)| s == "fairdb" && k == "usage_stats")
             .is_some_and(|(_, _, v)| v.trim() == "false");
         usage.enabled.store(!off, std::sync::atomic::Ordering::Relaxed);
-        // `[loungedb] usage_days`: days of daily counts kept
+        // `[fairdb] usage_days`: days of daily counts kept
         if let Some(n) = config
             .ini
             .iter()
             .rev()
-            .find(|(s, k, _)| s == "loungedb" && k == "usage_days")
+            .find(|(s, k, _)| s == "fairdb" && k == "usage_days")
             .and_then(|(_, _, v)| v.trim().parse::<u32>().ok())
         {
             usage.keep_days.store(n, std::sync::atomic::Ordering::Relaxed);
@@ -270,7 +270,7 @@ impl Couch {
             uuid_state: Default::default(),
             lockouts: Mutex::new(HashMap::new()),
             vdus: Mutex::new(HashMap::new()),
-            replicator: lounge_replicator::Scheduler::new(),
+            replicator: fairdb_replicator::Scheduler::new(),
             me: std::sync::Weak::new(),
             node_config: crate::node::NodeConfig::new(),
             db_events: Default::default(),
@@ -331,10 +331,10 @@ impl Couch {
     }
 
     /// `[chttpd_auth] pbkdf2_prf` now: the PRF of new password hashes (sha256 by default).
-    pub fn pbkdf2_prf(&self) -> lounge_auth::password::Prf {
+    pub fn pbkdf2_prf(&self) -> fairdb_auth::password::Prf {
         crate::node::setting(self, "chttpd_auth", "pbkdf2_prf")
-            .and_then(|v| lounge_auth::password::Prf::parse(v.trim()))
-            .unwrap_or(lounge_auth::password::Prf::Sha256)
+            .and_then(|v| fairdb_auth::password::Prf::parse(v.trim()))
+            .unwrap_or(fairdb_auth::password::Prf::Sha256)
     }
 
     /// The database of users (`[chttpd_auth] authentication_db`, or the older
@@ -346,14 +346,14 @@ impl Couch {
     /// Whether a database gets the users rules (`fabric_util:is_users_db/1`): the
     /// authentication database, or one whose last path segment is `_users`.
     pub fn is_users_db(&self, name: &str) -> bool {
-        name.rsplit('/').next() == Some(lounge_auth::users::DB) || name == crate::node::hot(self).users_db
+        name.rsplit('/').next() == Some(fairdb_auth::users::DB) || name == crate::node::hot(self).users_db
     }
 
     /// Makes sure an authentication database has `_design/_auth` with the users validation
     /// function (`chttpd_auth_cache:ensure_auth_ddoc_exists/2`).
     pub fn ensure_auth_ddoc(&self, h: &DbHandle) {
         const ID: &str = "_design/_auth";
-        let vdu = lounge_auth::users::VALIDATE;
+        let vdu = fairdb_auth::users::VALIDATE;
         let current = h.db.get_doc(ID, None).ok().filter(|d| !d.deleted);
         if current
             .as_ref()
@@ -366,7 +366,7 @@ impl Couch {
             ..Default::default()
         });
         if let Some(r) = doc.rev() {
-            doc.revs = lounge_db::Revs {
+            doc.revs = fairdb_db::Revs {
                 start: r.pos,
                 ids: vec![r.id],
             };
@@ -383,7 +383,7 @@ impl Couch {
 
     pub fn new_uuid(&self) -> String {
         self.counter.fetch_add(1, Ordering::Relaxed);
-        lounge_auth::password::random_salt()
+        fairdb_auth::password::random_salt()
     }
 
     /// Where a database of one file keeps it.
@@ -403,7 +403,7 @@ impl Couch {
     pub(crate) fn handle_for(
         &self,
         name: &str,
-        db: lounge_fabric::Db,
+        db: fairdb_fabric::Db,
         map: Option<crate::shardmap::ShardMap>,
     ) -> Result<Arc<DbHandle>, ApiError> {
         self.handle(name, db, map)
@@ -412,7 +412,7 @@ impl Couch {
     fn handle(
         &self,
         name: &str,
-        db: lounge_fabric::Db,
+        db: fairdb_fabric::Db,
         map: Option<crate::shardmap::ShardMap>,
     ) -> Result<Arc<DbHandle>, ApiError> {
         // the feeds' starting point, from this node's shards: opening a database asks no other
@@ -453,7 +453,7 @@ impl Couch {
         }
         match self.path_of(name) {
             Some(p) if p.is_file() => {
-                let h = self.handle(name, lounge_fabric::Db::single(Database::open(name, &p)?), None)?;
+                let h = self.handle(name, fairdb_fabric::Db::single(Database::open(name, &p)?), None)?;
                 dbs.insert(name.into(), h.clone());
                 Ok(h)
             }
@@ -461,7 +461,7 @@ impl Couch {
         }
     }
 
-    /// Creates a database (of `[cluster] q` shards, else `LOUNGEDB_Q`, else 1);
+    /// Creates a database (of `[cluster] q` shards, else `FAIRDB_Q`, else 1);
     /// `file_exists` when it already does.
     pub fn create_db(&self, name: &str) -> Result<Arc<DbHandle>, ApiError> {
         self.create_db_q(name, None)
@@ -484,7 +484,7 @@ impl Couch {
         let q = q
             .or_else(|| crate::node::setting(self, "cluster", "q").and_then(|v| v.trim().parse().ok()))
             // the default for a whole server (and for running the tests on sharded databases)
-            .or_else(|| std::env::var("LOUNGEDB_Q").ok().and_then(|v| v.trim().parse().ok()))
+            .or_else(|| std::env::var("FAIRDB_Q").ok().and_then(|v| v.trim().parse().ok()))
             .unwrap_or(1)
             .max(1);
         // system databases keep one shard (they are small, and their names are no document
@@ -508,7 +508,7 @@ impl Couch {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs());
             let map = crate::shardmap::ShardMap {
-                ranges: lounge_fabric::ranges(q),
+                ranges: fairdb_fabric::ranges(q),
                 suffix: format!(".{secs}"),
                 // over the cluster's nodes, in turn (all here on a node of its own)
                 placement: self.placement(q, n),
@@ -526,10 +526,10 @@ impl Couch {
             opened_map = Some(map);
             db
         } else {
-            lounge_fabric::Db::single(match self.path_of(name) {
+            fairdb_fabric::Db::single(match self.path_of(name) {
                 Some(p) => {
                     // indexes left by a database of this name that is gone
-                    lounge_views::files::forget(0, Some(&p), true);
+                    fairdb_views::files::forget(0, Some(&p), true);
                     Database::open(name, &p)?
                 }
                 None => Database::in_memory(name)?,
@@ -613,12 +613,12 @@ impl Couch {
         if let Some(h) = &open {
             h.notifier.close();
             for d in h.db.local_shards() {
-                lounge_views::files::forget(d.instance(), None, false);
-                lounge_search::engine::forget(d.instance());
+                fairdb_views::files::forget(d.instance(), None, false);
+                fairdb_search::engine::forget(d.instance());
             }
         }
         if let Some(p) = self.path_of(name) {
-            lounge_views::files::forget(0, Some(&p), true);
+            fairdb_views::files::forget(0, Some(&p), true);
         }
         if let Some(map) = self.shard_map(name)? {
             drop(open);
@@ -627,7 +627,7 @@ impl Couch {
             // the file of one it was split from, not drained yet
             if let Some(p) = self.path_of(name).filter(|p| p.exists()) {
                 self.retired.lock().unwrap_or_else(|e| e.into_inner()).remove(&p);
-                let _ = lounge_storage::remove_files(&p);
+                let _ = fairdb_storage::remove_files(&p);
             }
             drop(dbs);
             self.db_event("deleted", name);
@@ -635,7 +635,7 @@ impl Couch {
         }
         match self.path_of(name) {
             Some(p) if p.exists() => {
-                lounge_storage::remove_files(&p)
+                fairdb_storage::remove_files(&p)
                     .map_err(|e| ApiError::new(500, "internal_server_error", e.to_string()))?;
                 drop(dbs);
                 self.db_event("deleted", name);
@@ -680,7 +680,7 @@ impl Couch {
 
     /// The size of a database's files: the database file and its value log (0 in memory).
     pub fn file_size(&self, name: &str) -> u64 {
-        let size = |p: &std::path::Path| lounge_storage::disk_size(p);
+        let size = |p: &std::path::Path| fairdb_storage::disk_size(p);
         if let Some(p) = self.path_of(name).filter(|p| p.is_file()) {
             return size(&p);
         }

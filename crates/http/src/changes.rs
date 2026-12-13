@@ -7,9 +7,9 @@ use std::time::Duration;
 use axum::body::{Body, Bytes};
 use axum::http::{header, HeaderValue, Method};
 use axum::response::Response;
-use lounge_changes::{parse_since_vec, SeqVec, SinceVec};
-use lounge_db::{ChangesStyle, OpenOptions};
-use lounge_jvalue::{write_json_str, JValue, Object};
+use fairdb_changes::{parse_since_vec, SeqVec, SinceVec};
+use fairdb_db::{ChangesStyle, OpenOptions};
+use fairdb_jvalue::{write_json_str, JValue, Object};
 use tokio::sync::mpsc;
 
 use crate::couch::{Couch, DbHandle};
@@ -31,7 +31,7 @@ enum Filter {
     DocIds(Vec<String>),
     Design,
     /// `_selector`: Mango.
-    Selector(lounge_mango::Selector),
+    Selector(fairdb_mango::Selector),
     /// A design document's filter function (or, for `_view`, a map function: the document
     /// passes when it emits). With the design document, for `require`.
     Js {
@@ -55,11 +55,11 @@ struct Args {
     attachments: bool,
     att_encoding_info: bool,
     conflicts: bool,
-    /// `times=true` (LoungeDB): each row's `time`, and `_times` in its document.
+    /// `times=true` (FairDB): each row's `time`, and `_times` in its document.
     times: bool,
-    /// `since_time` (LoungeDB): only the changes written then or later (ms since 1970).
+    /// `since_time` (FairDB): only the changes written then or later (ms since 1970).
     since_time: Option<u64>,
-    /// `folder` (LoungeDB): only the documents under this id prefix.
+    /// `folder` (FairDB): only the documents under this id prefix.
     folder: Option<String>,
     /// The response budget per document.
     max_inline: Option<u64>,
@@ -142,7 +142,7 @@ fn parse_args(h: &DbHandle, req: &Req) -> Result<Args, ApiError> {
                 .split_once('/')
                 .ok_or_else(|| ApiError::bad_request("`view` must be of the form `designname/viewname`"))?;
             let ddoc =
-                h.db.open_doc(&format!("_design/{d}"), &lounge_db::OpenOptions::default())
+                h.db.open_doc(&format!("_design/{d}"), &fairdb_db::OpenOptions::default())
                     .map_err(|_| ApiError::not_found(format!("missing design document _design/{d}")))?;
             let src = ddoc
                 .get("views")
@@ -164,7 +164,7 @@ fn parse_args(h: &DbHandle, req: &Req) -> Result<Args, ApiError> {
                 .split_once('/')
                 .ok_or_else(|| ApiError::bad_request("`filter` must be of the form `designname/filtername`"))?;
             let ddoc =
-                h.db.open_doc(&format!("_design/{d}"), &lounge_db::OpenOptions::default())
+                h.db.open_doc(&format!("_design/{d}"), &fairdb_db::OpenOptions::default())
                     .map_err(|_| ApiError::not_found(format!("missing design document _design/{d}")))?;
             let src = ddoc.get("filters").and_then(|fs| fs.get(name)).and_then(JValue::as_str);
             let src = src
@@ -215,7 +215,7 @@ fn parse_args(h: &DbHandle, req: &Req) -> Result<Args, ApiError> {
         },
         since_time: match req.param("since_time") {
             None => None,
-            Some(t) => Some(lounge_db::time::parse_since(t).ok_or_else(|| {
+            Some(t) => Some(fairdb_db::time::parse_since(t).ok_or_else(|| {
                 ApiError::bad_request(
                     "since_time must be an ISO 8601 time (2026-12-10T09:30:00Z) or a span back from now (30s, 15m, 2h, 7d, 1w)",
                 )
@@ -258,7 +258,7 @@ struct Batch {
 fn collect(h: &DbHandle, a: &Args, since: &SeqVec, limit: u64) -> Result<Batch, ApiError> {
     // the changes kept, each with the feed's sequence at it: where it was, with its shard's
     // part at the change
-    let mut found: Vec<(SeqVec, lounge_db::Change)> = Vec::new();
+    let mut found: Vec<(SeqVec, fairdb_db::Change)> = Vec::new();
     let mut progress = if a.descending {
         SeqVec::zero(h.db.q())
     } else {
@@ -269,7 +269,7 @@ fn collect(h: &DbHandle, a: &Args, since: &SeqVec, limit: u64) -> Result<Batch, 
     // a filter function's context, for this batch
     let js = match &a.filter {
         Filter::Js { ddoc, src, .. } => {
-            let js = lounge_js::Js::with_defaults().map_err(js_error)?;
+            let js = fairdb_js::Js::with_defaults().map_err(js_error)?;
             js.set_ddoc(ddoc).map_err(js_error)?;
             let f = js.compile(src).map_err(js_error)?;
             Some((js, f))
@@ -308,7 +308,7 @@ fn collect(h: &DbHandle, a: &Args, since: &SeqVec, limit: u64) -> Result<Batch, 
                 let rev = c.revs.first().cloned();
                 match h.db.open_doc(
                     &c.id,
-                    &lounge_db::OpenOptions {
+                    &fairdb_db::OpenOptions {
                         rev,
                         ..Default::default()
                     },
@@ -322,7 +322,7 @@ fn collect(h: &DbHandle, a: &Args, since: &SeqVec, limit: u64) -> Result<Batch, 
                 let rev = c.revs.first().cloned();
                 let doc = match h.db.open_doc(
                     &c.id,
-                    &lounge_db::OpenOptions {
+                    &fairdb_db::OpenOptions {
                         rev,
                         ..Default::default()
                     },
@@ -381,7 +381,7 @@ fn collect(h: &DbHandle, a: &Args, since: &SeqVec, limit: u64) -> Result<Batch, 
             max_inline: a.max_inline,
             ..Default::default()
         };
-        let list: Vec<(String, Option<lounge_revtree::Rev>)> = found
+        let list: Vec<(String, Option<fairdb_revtree::Rev>)> = found
             .iter()
             .map(|(_, c)| (c.id.clone(), c.revs.first().cloned()))
             .collect();
@@ -400,7 +400,7 @@ fn collect(h: &DbHandle, a: &Args, since: &SeqVec, limit: u64) -> Result<Batch, 
             match docs.next() {
                 Some(Ok(d)) => Some(d),
                 // over the response budget: said, not shown as a missing document
-                Some(Err(e @ lounge_db::Error::Other { status: 413, .. })) => return Err(e.into()),
+                Some(Err(e @ fairdb_db::Error::Other { status: 413, .. })) => return Err(e.into()),
                 _ => None,
             }
         } else {
@@ -435,7 +435,7 @@ fn collect(h: &DbHandle, a: &Args, since: &SeqVec, limit: u64) -> Result<Batch, 
             if c.time == 0 {
                 text.extend_from_slice(b"null");
             } else {
-                write_json_str(&lounge_db::time::iso(c.time), &mut text);
+                write_json_str(&fairdb_db::time::iso(c.time), &mut text);
             }
         }
         if a.include_docs {
@@ -462,8 +462,8 @@ fn collect(h: &DbHandle, a: &Args, since: &SeqVec, limit: u64) -> Result<Batch, 
 }
 
 /// A change row as BJData, with the members and order of the JSON one.
-fn bjdata_row(a: &Args, seq: &str, c: &lounge_db::Change, doc: Option<Vec<u8>>, rev_text: &mut String) -> Vec<u8> {
-    use lounge_bjdata::{write_key, write_string};
+fn bjdata_row(a: &Args, seq: &str, c: &fairdb_db::Change, doc: Option<Vec<u8>>, rev_text: &mut String) -> Vec<u8> {
+    use fairdb_bjdata::{write_key, write_string};
     let mut b = Vec::with_capacity(96 + seq.len() + c.id.len() + doc.as_ref().map_or(0, Vec::len));
     b.push(b'{');
     write_key(&mut b, "seq");
@@ -490,7 +490,7 @@ fn bjdata_row(a: &Args, seq: &str, c: &lounge_db::Change, doc: Option<Vec<u8>>, 
         if c.time == 0 {
             b.push(b'Z');
         } else {
-            write_string(&mut b, &lounge_db::time::iso(c.time));
+            write_string(&mut b, &fairdb_db::time::iso(c.time));
         }
     }
     if a.include_docs {
@@ -507,7 +507,7 @@ fn bjdata_row(a: &Args, seq: &str, c: &lounge_db::Change, doc: Option<Vec<u8>>, 
 /// A row value in the feed's format.
 fn row_bytes(a: &Args, v: &JValue) -> Vec<u8> {
     if a.bjdata {
-        lounge_bjdata::encode(v, &lounge_bjdata::WriteOptions::storage()).unwrap_or_default()
+        fairdb_bjdata::encode(v, &fairdb_bjdata::WriteOptions::storage()).unwrap_or_default()
     } else {
         to_json(v).into_bytes()
     }
@@ -517,16 +517,16 @@ fn row_bytes(a: &Args, v: &JValue) -> Vec<u8> {
 /// members), without the closing brace.
 fn bjdata_tail(a: &Args, last_seq: &SeqVec, pending: u64) -> Vec<u8> {
     let mut b = Vec::with_capacity(96);
-    lounge_bjdata::write_key(&mut b, "last_seq");
-    lounge_bjdata::write_string(&mut b, &last_seq.format());
+    fairdb_bjdata::write_key(&mut b, "last_seq");
+    fairdb_bjdata::write_string(&mut b, &last_seq.format());
     if !matches!(a.filter, Filter::DbEvents) {
-        lounge_bjdata::write_key(&mut b, "pending");
-        let _ = lounge_bjdata::encode_into(&JValue::UInt(pending), &lounge_bjdata::WriteOptions::storage(), &mut b);
+        fairdb_bjdata::write_key(&mut b, "pending");
+        let _ = fairdb_bjdata::encode_into(&JValue::UInt(pending), &fairdb_bjdata::WriteOptions::storage(), &mut b);
     }
     b
 }
 
-fn js_error(e: lounge_js::Error) -> ApiError {
+fn js_error(e: fairdb_js::Error) -> ApiError {
     ApiError::new(500, "os_process_error", e.to_string())
 }
 
@@ -654,7 +654,7 @@ async fn normal_rest(h: Arc<DbHandle>, a: Args, first: Batch, page: u64, limit: 
 fn results_head(a: &Args) -> Vec<u8> {
     if a.bjdata {
         let mut b = vec![b'{'];
-        lounge_bjdata::write_key(&mut b, "results");
+        fairdb_bjdata::write_key(&mut b, "results");
         b.push(b'[');
         b
     } else {
@@ -864,11 +864,11 @@ async fn feed(h: Arc<DbHandle>, a: Args, tx: mpsc::Sender<Bytes>) {
                         (Feed::EventSource, false) => b"event: heartbeat\ndata: \n\n".to_vec(),
                         (Feed::Continuous, true) if a.bjdata => {
                             let mut b = vec![b'{'];
-                            lounge_bjdata::write_key(&mut b, "seq");
-                            lounge_bjdata::write_string(&mut b, &last_seq.format());
-                            lounge_bjdata::write_key(&mut b, "id");
+                            fairdb_bjdata::write_key(&mut b, "seq");
+                            fairdb_bjdata::write_string(&mut b, &last_seq.format());
+                            fairdb_bjdata::write_key(&mut b, "id");
                             b.push(b'Z');
-                            lounge_bjdata::write_key(&mut b, "changes");
+                            fairdb_bjdata::write_key(&mut b, "changes");
                             b.extend_from_slice(b"[]}");
                             b
                         }

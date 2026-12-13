@@ -13,11 +13,11 @@
 
 use std::cmp::Ordering;
 
-use lounge_collate::{compare_with, Collation};
-use lounge_db::OpenOptions;
-use lounge_fabric::{Range, Shard};
-use lounge_jvalue::{JValue, Object};
-use lounge_revtree::Rev;
+use fairdb_collate::{compare_with, Collation};
+use fairdb_db::OpenOptions;
+use fairdb_fabric::{Range, Shard};
+use fairdb_jvalue::{JValue, Object};
+use fairdb_revtree::Rev;
 
 use crate::index::{ViewIndex, OVERFLOW};
 use crate::query::{Row, ViewQuery, ViewResult};
@@ -25,7 +25,7 @@ use crate::reduce::{self, Reduce};
 use crate::Error;
 
 /// Opens a document of the sharded database: `(id, options)`.
-pub type OpenDoc<'a> = &'a dyn Fn(&str, &OpenOptions) -> Result<Object, lounge_db::Error>;
+pub type OpenDoc<'a> = &'a dyn Fn(&str, &OpenOptions) -> Result<Object, fairdb_db::Error>;
 
 fn row_order(a: &Row, b: &Row, c: Collation) -> Ordering {
     compare_with(&a.key, &b.key, c)
@@ -205,7 +205,7 @@ impl ViewIndex {
     fn rereduce(
         &self,
         red: &Reduce,
-        js: &mut Option<(lounge_js::Js, lounge_js::FnId)>,
+        js: &mut Option<(fairdb_js::Js, fairdb_js::FnId)>,
         mut values: Vec<JValue>,
     ) -> Result<JValue, Error> {
         // a shard whose reduce overflowed answers with the error
@@ -246,11 +246,11 @@ pub fn on_copies<T>(r: &Range, mut f: impl FnMut(&Shard) -> Result<T, Error>) ->
     let mut last = None;
     for c in r.copies() {
         match f(c) {
-            Err(Error::Db(lounge_db::Error::Unavailable(m))) => last = Some(m),
+            Err(Error::Db(fairdb_db::Error::Unavailable(m))) => last = Some(m),
             other => return other,
         }
     }
-    Err(Error::Db(lounge_db::Error::Unavailable(last.unwrap_or_default())))
+    Err(Error::Db(fairdb_db::Error::Unavailable(last.unwrap_or_default())))
 }
 
 /// `include_docs`: the row's document, or the one its value links to (`{"_id": ...}`).
@@ -275,7 +275,7 @@ fn linked(open: OpenDoc<'_>, row: &Row, q: &ViewQuery) -> Result<JValue, Error> 
     };
     match open(&id, &o) {
         Ok(d) => Ok(JValue::Object(d)),
-        Err(lounge_db::Error::NotFound(_)) => Ok(JValue::Null),
+        Err(fairdb_db::Error::NotFound(_)) => Ok(JValue::Null),
         Err(e) => Err(e.into()),
     }
 }

@@ -1,11 +1,11 @@
-//! LoungeDB's folders: ids as paths, `/{db}/_tree/...` URLs, listings with counts, folder
+//! FairDB's folders: ids as paths, `/{db}/_tree/...` URLs, listings with counts, folder
 //! filters on `_all_docs`, `_find`, `_changes` and view `_find`, usage per folder, moving
 //! and deleting folders; on one shard and on four.
 
 use axum::body::Body;
 use axum::http::Request;
+use fairdb_http::{router, Couch};
 use http_body_util::BodyExt;
-use lounge_http::{router, Couch};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 

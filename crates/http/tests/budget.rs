@@ -1,12 +1,12 @@
-//! LoungeDB's response budget: a document that would carry more attachment or array data
-//! than `[loungedb] max_inline_bytes` is refused (413) unless asked for with `large=true`;
+//! FairDB's response budget: a document that would carry more attachment or array data
+//! than `[fairdb] max_inline_bytes` is refused (413) unless asked for with `large=true`;
 //! replicators are not held to it; zips of bundles have `max_bundle_bytes`.
 
 use axum::body::Body;
 use axum::http::Request;
 use base64::Engine;
+use fairdb_http::{router, Config, Couch};
 use http_body_util::BodyExt;
-use lounge_http::{router, Config, Couch};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -40,7 +40,7 @@ fn app(ini: Vec<(&str, &str)>) -> T {
             Couch::new(Config {
                 ini: ini
                     .into_iter()
-                    .map(|(k, v)| ("loungedb".to_string(), k.to_string(), v.to_string()))
+                    .map(|(k, v)| ("fairdb".to_string(), k.to_string(), v.to_string()))
                     .collect(),
                 ..Default::default()
             })
@@ -186,7 +186,7 @@ async fn response_budget() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bundle_size_limit() {
-    let base = std::env::temp_dir().join(format!("lounge-budget-{}", std::process::id()));
+    let base = std::env::temp_dir().join(format!("fairdb-budget-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let root = base.join("md5");
     let mut manifest = String::new();
@@ -202,8 +202,8 @@ async fn bundle_size_limit() {
         app: router(
             Couch::new(Config {
                 ini: vec![
-                    ("loungedb".into(), "cas".into(), format!("md5:{}", root.display())),
-                    ("loungedb".into(), "max_bundle_bytes".into(), "5000".into()),
+                    ("fairdb".into(), "cas".into(), format!("md5:{}", root.display())),
+                    ("fairdb".into(), "max_bundle_bytes".into(), "5000".into()),
                 ],
                 ..Default::default()
             })

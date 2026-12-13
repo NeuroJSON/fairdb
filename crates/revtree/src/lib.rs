@@ -1,4 +1,4 @@
-//! lounge-revtree: document revision trees, a port of CouchDB's `couch_key_tree`, and the
+//! fairdb-revtree: document revision trees, a port of CouchDB's `couch_key_tree`, and the
 //! revision ids and leaf ordering of `couch_doc`.
 
 pub mod keytree;

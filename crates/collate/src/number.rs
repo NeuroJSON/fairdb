@@ -9,7 +9,7 @@
 
 use std::cmp::Ordering;
 
-use lounge_jvalue::JValue;
+use fairdb_jvalue::JValue;
 
 /// A finite number as 0.d1d2d3... x 10^exp, with no leading or trailing zero digits.
 /// Zero has no digits and is never negative.

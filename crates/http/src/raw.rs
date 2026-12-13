@@ -1,4 +1,4 @@
-//! Original files (LoungeDB): the files a digest describes, served from a content-addressed
+//! Original files (FairDB): the files a digest describes, served from a content-addressed
 //! store outside the database, by their paths in the dataset.
 //!
 //! A digest names each data file in a `_DataLink_`:
@@ -14,17 +14,17 @@
 //! cached by revision).
 //!
 //! The store is a directory per hash algorithm, `<root>/<h0:2>/<h2:4>/<hex>` (an encoded
-//! object possibly as `<hex><enc>`); set by `[loungedb] cas`, e.g.
+//! object possibly as `<hex><enc>`); set by `[fairdb] cas`, e.g.
 //! `sha256:/data/store/objects, md5:/data/cas-md5/objects`. It is read, never written.
 //!
 //! - `GET /{db}/{doc}/_raw/sub-01/anat/x.nii.gz`: the original file (`?enc=_zlib.bnii`: the
 //!   derived encoding), with byte ranges; when the store does not have it, a redirect to
-//!   `[raw_fallback] <db>` (or `[loungedb] raw_fallback`), a URL template with `{db}`,
+//!   `[raw_fallback] <db>` (or `[fairdb] raw_fallback`), a URL template with `{db}`,
 //!   `{doc}`, `{file}`, `{hash}`.
 //! - `GET /{db}/{doc}/_raw/sub-01/`: the files under a folder of the dataset.
 //! - `GET /_cas/<algo>:<hex>[<enc>]` and `GET /io/cas.cgi?hash=...&enc=...&db=...&doc=...`:
 //!   by hash. With `db` and `doc`, allowed when the request may read that document and it
-//!   lists the hash; otherwise only with `[loungedb] cas_public = true` (or to server admins).
+//!   lists the hash; otherwise only with `[fairdb] cas_public = true` (or to server admins).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use axum::body::Body;
 use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::response::Response;
-use lounge_jvalue::{JValue, Object};
+use fairdb_jvalue::{JValue, Object};
 
 use crate::couch::{Couch, DbHandle};
 use crate::util::{obj, s, ApiError, ApiResult, Req};
@@ -242,9 +242,9 @@ pub fn file_index(h: &DbHandle, id: &str) -> Result<Arc<FileIndex>, ApiError> {
     Ok(idx)
 }
 
-/// The store's directory for each algorithm (`[loungedb] cas`).
+/// The store's directory for each algorithm (`[fairdb] cas`).
 fn roots(couch: &Couch) -> Vec<(String, std::path::PathBuf)> {
-    crate::node::setting(couch, "loungedb", "cas")
+    crate::node::setting(couch, "fairdb", "cas")
         .unwrap_or_default()
         .split(',')
         .filter_map(|p| {
@@ -384,7 +384,7 @@ pub fn serve_file(req: &Req, path: &std::path::Path, etag: &str, filename: Optio
 /// Where a file the store does not have can be fetched: the fallback template filled in.
 fn fallback(couch: &Couch, db: &str, doc: &str, file: &str, e: &FileEntry) -> Option<String> {
     let t = crate::node::setting(couch, "raw_fallback", db)
-        .or_else(|| crate::node::setting(couch, "loungedb", "raw_fallback"))?;
+        .or_else(|| crate::node::setting(couch, "fairdb", "raw_fallback"))?;
     let enc = |x: &str| percent_encoding::utf8_percent_encode(x, PATH).to_string();
     Some(
         t.replace("{db}", &enc(db))
@@ -478,14 +478,14 @@ fn inside(req: &Req, file: &std::path::Path) -> ApiResult {
     };
     let skel = crate::bjfile::skeleton(file).map_err(ferr)?;
     let steps_of =
-        |p: &str| lounge_jdata::path::parse(p).map_err(|e| ApiError::bad_request(format!("bad path {p:?}: {e}")));
+        |p: &str| fairdb_jdata::path::parse(p).map_err(|e| ApiError::bad_request(format!("bad path {p:?}: {e}")));
     if let Some(r) = req.param("region") {
         let steps = steps_of(r)?;
-        let o = match lounge_jdata::path::lookup(&skel, &steps) {
+        let o = match fairdb_jdata::path::lookup(&skel, &steps) {
             Some(JValue::Object(o)) if o.contains_key("_ArrayType_") => o,
             _ => return Err(ApiError::not_found(format!("no JData array at {r}"))),
         };
-        let l = lounge_jdata::Layout::of(o).map_err(|e| ApiError::bad_request(e.to_string()))?;
+        let l = fairdb_jdata::Layout::of(o).map_err(|e| ApiError::bad_request(e.to_string()))?;
         let (lo, hi) = crate::ndarray::parse_region(req.param("r"), &l.dims)?;
         let (l, bytes, cost) = crate::bjfile::read_region(file, o, &lo, &hi).map_err(ferr)?;
         let dims: Vec<u64> = lo.iter().zip(&hi).map(|(a, b)| b - a).collect();
@@ -511,19 +511,19 @@ fn inside(req: &Req, file: &std::path::Path) -> ApiResult {
                 }
                 r
             } else {
-                let mut v = JValue::NdArray(Box::new(lounge_jvalue::NdArray {
+                let mut v = JValue::NdArray(Box::new(fairdb_jvalue::NdArray {
                     dtype: l.dtype,
                     dims,
                     order: if l.colmajor {
-                        lounge_jvalue::Order::ColMajor
+                        fairdb_jvalue::Order::ColMajor
                     } else {
-                        lounge_jvalue::Order::RowMajor
+                        fairdb_jvalue::Order::RowMajor
                     },
                     complex: false,
                     data: bytes,
                 }));
                 if !req.wants_bjdata() {
-                    lounge_db::jdata::annotate(&mut v);
+                    fairdb_db::jdata::annotate(&mut v);
                 }
                 req.reply(200, &v)
             };
@@ -539,7 +539,7 @@ fn inside(req: &Req, file: &std::path::Path) -> ApiResult {
         .map_err(ferr)?
         .ok_or_else(|| ApiError::not_found(format!("no value at {p}")))?;
     if !req.wants_bjdata() {
-        lounge_db::jdata::annotate(&mut v);
+        fairdb_db::jdata::annotate(&mut v);
     }
     Ok(req.reply(200, &v))
 }
@@ -627,7 +627,7 @@ pub fn cas_req(couch: &Couch, req: &Req, spec: Option<&str>) -> ApiResult {
         return Err(bad());
     }
     // who may have it: a reader of a document that lists it, or anyone when the store is public
-    let public = crate::node::setting(couch, "loungedb", "cas_public").as_deref() == Some("true");
+    let public = crate::node::setting(couch, "fairdb", "cas_public").as_deref() == Some("true");
     let file = req
         .param("file")
         .map(|f| f.split(":$").next().unwrap_or(f).trim_start_matches("./").to_string());

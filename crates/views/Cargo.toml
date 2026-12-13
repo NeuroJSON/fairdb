@@ -1,5 +1,5 @@
 [package]
-name = "lounge-views"
+name = "fairdb-views"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,15 +8,15 @@ authors.workspace = true
 
 [dependencies]
 regex = "1"
-lounge-jvalue.workspace = true
-lounge-bjdata.workspace = true
-lounge-collate.workspace = true
-lounge-db.workspace = true
-lounge-js.workspace = true
-lounge-mango.workspace = true
-lounge-storage.workspace = true
-lounge-fabric.workspace = true
-lounge-revtree.workspace = true
+fairdb-jvalue.workspace = true
+fairdb-bjdata.workspace = true
+fairdb-collate.workspace = true
+fairdb-db.workspace = true
+fairdb-js.workspace = true
+fairdb-mango.workspace = true
+fairdb-storage.workspace = true
+fairdb-fabric.workspace = true
+fairdb-revtree.workspace = true
 serde_json.workspace = true
 md-5 = "0.10"
 thiserror.workspace = true

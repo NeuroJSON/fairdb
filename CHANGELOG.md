@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to LoungeDB. Versions follow [Semantic Versioning](https://semver.org);
+All notable changes to FairDB. Versions follow [Semantic Versioning](https://semver.org);
 see the README's [Upgrades](README.md#upgrades) for what a version promises about files.
 
 ## [0.1.0] - 2026-12-13
@@ -17,7 +17,7 @@ replication protocol, and stores documents as BJData.
   clustering (shards, copies on several nodes, shard moves and splits).
 - CouchDB's Elixir integration suite passes in full (572 of 572) on one shard, four, and a
   node of a cluster; PouchDB's suites pass as they pass against CouchDB; CouchDB 3.5 and
-  LoungeDB replicate with each other both ways; Fauxton runs on it unchanged.
+  FairDB replicate with each other both ways; Fauxton runs on it unchanged.
 - Not implemented: partitioned databases, rewrite functions, `_temp_view`, Erlang and
   CoffeeScript query servers (see the README's
   [Compatibility](README.md#compatibility-with-couchdb)).
@@ -49,4 +49,4 @@ replication protocol, and stores documents as BJData.
   kills the server under writes and checks every acknowledged write afterwards (at length
   every night), and fault tests that make the disk fail.
 
-[0.1.0]: https://github.com/fangq/loungedb/releases/tag/v0.1.0
+[0.1.0]: https://github.com/NeuroJSON/fairdb/releases/tag/v0.1.0

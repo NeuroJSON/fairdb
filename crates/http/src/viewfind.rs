@@ -1,4 +1,4 @@
-//! `POST /{db}/_design/{ddoc}/_view/{view}/_find` (LoungeDB): a Mango selector over a view's
+//! `POST /{db}/_design/{ddoc}/_view/{view}/_find` (FairDB): a Mango selector over a view's
 //! rows, which CouchDB's view queries (one key range) cannot express.
 //!
 //! A row is matched as `{"id": ..., "key": ..., "value": ..., "doc": ...}`, plus a field for
@@ -11,10 +11,10 @@ use std::cmp::Ordering;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use lounge_db::OpenOptions;
-use lounge_jvalue::{JValue, Object};
-use lounge_mango::{Cond, Selector};
-use lounge_views::{RowFilter, Update, ViewQuery, ViewResult};
+use fairdb_db::OpenOptions;
+use fairdb_jvalue::{JValue, Object};
+use fairdb_mango::{Cond, Selector};
+use fairdb_views::{RowFilter, Update, ViewQuery, ViewResult};
 
 use crate::couch::DbHandle;
 use crate::util::{json, obj, s, ApiError, ApiResult, Req};
@@ -221,8 +221,8 @@ pub fn view_find(h: &DbHandle, ddoc: &str, view: &str, req: &Req) -> ApiResult {
 /// The view `_find`'s answer.
 /// The text of a selector's `$text` (at its top level), as a query of the view's default
 /// field.
-fn text_of(sel: &lounge_mango::Selector) -> Option<String> {
-    use lounge_mango::{Cond, Selector};
+fn text_of(sel: &fairdb_mango::Selector) -> Option<String> {
+    use fairdb_mango::{Cond, Selector};
     let text = |c: &Cond| match c {
         Cond::Text(JValue::Str(s)) => Some(s.to_string()),
         Cond::Text(v) => Some(v.to_json_string()),
@@ -289,12 +289,12 @@ pub fn view_find_value(h: &DbHandle, ddoc: &str, view: &str, req: &Req) -> Resul
         Some(JValue::Array(a)) => a
             .iter()
             .map(|x| match x {
-                JValue::Str(f) => Ok((lounge_mango::split_field(f), false)),
+                JValue::Str(f) => Ok((fairdb_mango::split_field(f), false)),
                 JValue::Object(o) if o.len() == 1 => {
                     let (f, d) = o.iter().next().expect("one");
                     match d.as_str() {
-                        Some("asc") => Ok((lounge_mango::split_field(f), false)),
-                        Some("desc") => Ok((lounge_mango::split_field(f), true)),
+                        Some("asc") => Ok((fairdb_mango::split_field(f), false)),
+                        Some("desc") => Ok((fairdb_mango::split_field(f), true)),
                         _ => Err(bad("sort direction must be \"asc\" or \"desc\"")),
                     }
                 }
@@ -326,7 +326,7 @@ pub fn view_find_value(h: &DbHandle, ddoc: &str, view: &str, req: &Req) -> Resul
         start_docid = Some(id.clone());
     }
     let sorted = !sort.is_empty();
-    // `$text`: the rows a full-text search of the view finds (LoungeDB); with it, as with a
+    // `$text`: the rows a full-text search of the view finds (FairDB); with it, as with a
     // sort, every match is read and the page cut after
     let text_q = text_of(&selector);
     let whole = sorted || text_q.is_some();
@@ -365,7 +365,7 @@ pub fn view_find_value(h: &DbHandle, ddoc: &str, view: &str, req: &Req) -> Resul
     };
     // rows of documents with readers the user is not among: left out
     let readers = crate::access::doc_filter(h, req)?;
-    let mut rows: Vec<(JValue, lounge_views::Row)> = rows
+    let mut rows: Vec<(JValue, fairdb_views::Row)> = rows
         .into_iter()
         .filter(|r| readers.as_ref().is_none_or(|f| f.admits_id(h, &r.id)))
         .map(|r| (filter.row_json(&r.id, &r.key, &r.value, r.doc.as_ref()), r))
@@ -378,8 +378,8 @@ pub fn view_find_value(h: &DbHandle, ddoc: &str, view: &str, req: &Req) -> Resul
     if sorted {
         rows.sort_by(|(a, _), (b, _)| {
             for (path, desc) in &sort {
-                let o = match (lounge_mango::get(a, path), lounge_mango::get(b, path)) {
-                    (Some(x), Some(y)) => lounge_collate::compare(x, y),
+                let o = match (fairdb_mango::get(a, path), fairdb_mango::get(b, path)) {
+                    (Some(x), Some(y)) => fairdb_collate::compare(x, y),
                     (None, Some(_)) => Ordering::Less,
                     (Some(_), None) => Ordering::Greater,
                     (None, None) => Ordering::Equal,
@@ -402,11 +402,11 @@ pub fn view_find_value(h: &DbHandle, ddoc: &str, view: &str, req: &Req) -> Resul
     // a full page in key order: where the next one starts
     let bookmark = match rows.last() {
         Some((_, last)) if !whole && rows.len() as u64 == limit => {
-            let at = |r: &lounge_views::Row| r.id == last.id && lounge_collate::compare(&r.key, &last.key).is_eq();
+            let at = |r: &fairdb_views::Row| r.id == last.id && fairdb_collate::compare(&r.key, &last.key).is_eq();
             let mut n = rows.iter().rev().take_while(|(_, r)| at(r)).count() as u64;
             // the page did not move past the last bookmark's place
             if let Some((k, id, before)) = &resume {
-                if *id == last.id && lounge_collate::compare(k, &last.key).is_eq() {
+                if *id == last.id && fairdb_collate::compare(k, &last.key).is_eq() {
                     n += before;
                 }
             }
@@ -420,8 +420,8 @@ pub fn view_find_value(h: &DbHandle, ddoc: &str, view: &str, req: &Req) -> Resul
             Some(fs) => {
                 let mut o = Object::new();
                 for f in fs {
-                    let path = lounge_mango::split_field(f);
-                    if let Some(v) = lounge_mango::get(&whole, &path) {
+                    let path = fairdb_mango::split_field(f);
+                    if let Some(v) = fairdb_mango::get(&whole, &path) {
                         put_path(&mut o, &path, v.clone());
                     }
                 }

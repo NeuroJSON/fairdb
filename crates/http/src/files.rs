@@ -1,4 +1,4 @@
-//! Folders of attachments (LoungeDB): attachment names that are paths, `func/run-1/bold.nii.gz`,
+//! Folders of attachments (FairDB): attachment names that are paths, `func/run-1/bold.nii.gz`,
 //! seen as a tree inside one document.
 //!
 //! - `GET /{db}/{doc}/_files/func/`: the folder's subfolders (with their file counts and
@@ -15,8 +15,8 @@
 use std::collections::BTreeMap;
 
 use axum::http::Method;
-use lounge_db::{Att, Doc, UpdateOptions};
-use lounge_jvalue::{JValue, Object};
+use fairdb_db::{Att, Doc, UpdateOptions};
+use fairdb_jvalue::{JValue, Object};
 
 use crate::couch::{Couch, DbHandle};
 use crate::tree::{delimiter, folder_prefix};
@@ -139,19 +139,19 @@ fn list(h: &DbHandle, id: &str, prefix: &str, delim: &str, req: &Req) -> ApiResu
 }
 
 /// The revision a change needs: `?rev=`, `If-Match` or the body's `rev`.
-fn needed_rev(req: &Req, body: Option<&Object>) -> Result<lounge_revtree::Rev, ApiError> {
+fn needed_rev(req: &Req, body: Option<&Object>) -> Result<fairdb_revtree::Rev, ApiError> {
     if let Some(r) = crate::api::explicit_rev(req)? {
         return Ok(r);
     }
     match body.and_then(|b| b.get("rev")).and_then(JValue::as_str) {
-        Some(r) => lounge_revtree::Rev::parse(r).map_err(|_| bad("Invalid rev format")),
-        None => Err(lounge_db::Error::Conflict.into()),
+        Some(r) => fairdb_revtree::Rev::parse(r).map_err(|_| bad("Invalid rev format")),
+        None => Err(fairdb_db::Error::Conflict.into()),
     }
 }
 
 /// Writes the changed document as the next revision of `rev`.
-fn write(couch: &Couch, h: &DbHandle, req: &Req, mut doc: Doc, rev: &lounge_revtree::Rev) -> Result<String, ApiError> {
-    doc.revs = lounge_db::Revs {
+fn write(couch: &Couch, h: &DbHandle, req: &Req, mut doc: Doc, rev: &fairdb_revtree::Rev) -> Result<String, ApiError> {
+    doc.revs = fairdb_db::Revs {
         start: rev.pos,
         ids: vec![rev.id.clone()],
     };
@@ -169,7 +169,7 @@ fn delete(couch: &Couch, h: &DbHandle, id: &str, prefix: &str, req: &Req) -> Api
     }
     let rev = needed_rev(req, None)?;
     let mut doc = h.db.get_doc(id, Some(&rev)).map_err(|e| match e {
-        lounge_db::Error::NotFound(_) => lounge_db::Error::Conflict.into(),
+        fairdb_db::Error::NotFound(_) => fairdb_db::Error::Conflict.into(),
         e => ApiError::from(e),
     })?;
     let before = doc.atts.len();
@@ -207,7 +207,7 @@ fn rename(couch: &Couch, h: &DbHandle, id: &str, prefix: &str, delim: &str, req:
     }
     let rev = needed_rev(req, Some(&body))?;
     let mut doc = h.db.get_doc(id, Some(&rev)).map_err(|e| match e {
-        lounge_db::Error::NotFound(_) => lounge_db::Error::Conflict.into(),
+        fairdb_db::Error::NotFound(_) => fairdb_db::Error::Conflict.into(),
         e => ApiError::from(e),
     })?;
     let taken: std::collections::HashSet<String> = doc

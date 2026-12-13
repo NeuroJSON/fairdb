@@ -5,11 +5,11 @@ use std::collections::HashMap;
 use std::ops::Bound;
 use std::sync::{Mutex, OnceLock};
 
-use lounge_collate::{compare_with, write_sort_key};
-use lounge_db::{Database, OpenOptions};
-use lounge_jvalue::{JValue, Object};
-use lounge_revtree::Rev;
-use lounge_storage::Reader;
+use fairdb_collate::{compare_with, write_sort_key};
+use fairdb_db::{Database, OpenOptions};
+use fairdb_jvalue::{JValue, Object};
+use fairdb_revtree::Rev;
+use fairdb_storage::Reader;
 
 use crate::index::{decode_row, push_doc_id, reduce_with, Meta, ViewIndex, ROWS};
 use crate::Error;
@@ -41,9 +41,9 @@ pub struct ViewQuery {
     pub attachments: bool,
     /// With `include_docs`: which attachments are stored gzip-encoded.
     pub att_encoding_info: bool,
-    /// With `include_docs`: `_times` (LoungeDB).
+    /// With `include_docs`: `_times` (FairDB).
     pub times: bool,
-    /// With `include_docs`: the response budget per document (LoungeDB).
+    /// With `include_docs`: the response budget per document (FairDB).
     pub max_inline: Option<u64>,
     /// `None`: reduce when the view has a reduce function.
     pub reduce: Option<bool>,
@@ -57,7 +57,7 @@ pub struct ViewQuery {
     /// other shards').
     #[doc(hidden)]
     pub unfinalized: bool,
-    /// LoungeDB's view `_find`: only the map rows that match, `skip` and `limit` counting
+    /// FairDB's view `_find`: only the map rows that match, `skip` and `limit` counting
     /// those.
     pub filter: Option<RowFilter>,
 }
@@ -66,7 +66,7 @@ pub struct ViewQuery {
 #[derive(Clone, Debug)]
 pub struct RowFilter {
     /// Matched against the row as an object ([`RowFilter::row_json`]).
-    pub selector: lounge_mango::Selector,
+    pub selector: fairdb_mango::Selector,
     /// Names of an array key's items, which the row then has as fields too.
     pub key_names: Vec<String>,
     /// The selector reads `doc`: each row's document is read to match it.
@@ -277,7 +277,7 @@ impl ViewIndex {
         }
         // a range that is upside down for its direction
         if let (None, Some(sk), Some(ek)) = (&q.keys, &q.start_key, &q.end_key) {
-            let o = lounge_collate::compare_with(sk, ek, def.collation).then_with(|| {
+            let o = fairdb_collate::compare_with(sk, ek, def.collation).then_with(|| {
                 match (&q.start_docid, &q.end_docid) {
                     (Some(a), Some(b)) => a.cmp(b),
                     _ => std::cmp::Ordering::Equal,
@@ -555,7 +555,7 @@ fn linked_doc(db: &Database, row: &Row, q: &ViewQuery) -> Result<JValue, Error> 
         },
     ) {
         Ok(d) => Ok(JValue::Object(d)),
-        Err(lounge_db::Error::NotFound(_)) => Ok(JValue::Null),
+        Err(fairdb_db::Error::NotFound(_)) => Ok(JValue::Null),
         Err(e) => Err(e.into()),
     }
 }
@@ -620,7 +620,7 @@ pub fn result_json(r: &ViewResult, with_seq: bool) -> JValue {
 /// [`result_json`] written as JSON text without building it, `update_seq` (when given)
 /// shown as the text it is.
 pub fn write_result_json(r: &ViewResult, update_seq: Option<&str>, out: &mut Vec<u8>) {
-    use lounge_jvalue::write_json_str;
+    use fairdb_jvalue::write_json_str;
     let seq = |out: &mut Vec<u8>| {
         if let Some(q) = update_seq {
             out.extend_from_slice(b"\"update_seq\":");

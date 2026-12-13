@@ -1,10 +1,10 @@
 //! Single-document updates from several threads at once, on a database file:
 //!
-//!   cargo run --release -p lounge-db --example putconc -- <dir> [threads] [per-thread]
+//!   cargo run --release -p fairdb-db --example putconc -- <dir> [threads] [per-thread]
 
 use std::time::Instant;
 
-use lounge_db::{Database, Doc, UpdateOptions};
+use fairdb_db::{Database, Doc, UpdateOptions};
 
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();

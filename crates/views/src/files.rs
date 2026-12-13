@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
-use lounge_db::Database;
-use lounge_storage::{ReadTxn, Store, WriteTxn};
+use fairdb_db::Database;
+use fairdb_storage::{ReadTxn, Store, WriteTxn};
 
 use crate::Error;
 
@@ -94,7 +94,7 @@ fn registry() -> &'static Registry {
 }
 
 fn hex(b: &[u8]) -> String {
-    lounge_revtree::rev::hex(b)
+    fairdb_revtree::rev::hex(b)
 }
 
 /// The directory of a database file's indexes.

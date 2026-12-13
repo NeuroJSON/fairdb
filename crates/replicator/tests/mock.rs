@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use lounge_replicator::{run, BoxFuture, JobState, Progress, RepError, Response, Scheduler, Spec, Start, Transport};
+use fairdb_replicator::{run, BoxFuture, JobState, Progress, RepError, Response, Scheduler, Spec, Start, Transport};
 use serde_json::{json, Value};
 
 type Handler = dyn Fn(&str, &str, Option<&Value>) -> (u16, Value) + Send + Sync;

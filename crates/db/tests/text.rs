@@ -1,8 +1,8 @@
 //! Documents read as JSON text are the text of the documents read as values.
 
-use lounge_db::{Database, Doc, OpenOptions, OpenRevs, UpdateOptions};
-use lounge_jvalue::JValue;
-use lounge_revtree::Rev;
+use fairdb_db::{Database, Doc, OpenOptions, OpenRevs, UpdateOptions};
+use fairdb_jvalue::JValue;
+use fairdb_revtree::Rev;
 
 fn j(t: &str) -> JValue {
     serde_json::from_str::<JValue>(t).unwrap()
@@ -38,7 +38,7 @@ fn options() -> Vec<OpenOptions> {
     out
 }
 
-fn text(v: Result<lounge_jvalue::Object, lounge_db::Error>) -> Result<String, String> {
+fn text(v: Result<fairdb_jvalue::Object, fairdb_db::Error>) -> Result<String, String> {
     v.map(|o| JValue::Object(o).to_json_string()).map_err(|e| e.to_string())
 }
 

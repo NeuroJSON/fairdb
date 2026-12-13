@@ -11,11 +11,11 @@ use std::sync::{Arc, OnceLock};
 use axum::body::Body;
 use axum::http::Method;
 use axum::response::Response;
+use fairdb_auth::UserCtx;
+use fairdb_db::{Doc, UpdateOptions};
+use fairdb_jvalue::JValue;
+use fairdb_replicator::{replication_id, BoxFuture, JobInfo, Remote, RepError, Spec, Start, Transport};
 use http_body_util::BodyExt;
-use lounge_auth::UserCtx;
-use lounge_db::{Doc, UpdateOptions};
-use lounge_jvalue::JValue;
-use lounge_replicator::{replication_id, BoxFuture, JobInfo, Remote, RepError, Spec, Start, Transport};
 use serde_json::{json, Value};
 
 use crate::access;
@@ -42,7 +42,7 @@ impl Transport for Local {
         method: &'a str,
         path: &'a str,
         body: Option<Vec<u8>>,
-    ) -> BoxFuture<'a, Result<lounge_replicator::Response, RepError>> {
+    ) -> BoxFuture<'a, Result<fairdb_replicator::Response, RepError>> {
         self.request_with(method, path, Vec::new(), body)
     }
 
@@ -52,7 +52,7 @@ impl Transport for Local {
         path: &'a str,
         extra: Vec<(String, String)>,
         body: Option<Vec<u8>>,
-    ) -> BoxFuture<'a, Result<lounge_replicator::Response, RepError>> {
+    ) -> BoxFuture<'a, Result<fairdb_replicator::Response, RepError>> {
         Box::pin(async move {
             let uri = format!("/{}{path}", encode_db(&self.db));
             let has = |n: &str| extra.iter().any(|(k, _)| k.eq_ignore_ascii_case(n));
@@ -78,7 +78,7 @@ impl Transport for Local {
                 .map_err(|e| RepError::Http(e.to_string()))?
                 .to_bytes()
                 .to_vec();
-            Ok(lounge_replicator::Response { status, body })
+            Ok(fairdb_replicator::Response { status, body })
         })
     }
 
@@ -212,7 +212,7 @@ pub fn is_replicator_db(name: &str) -> bool {
 }
 
 fn iso(secs: u64) -> String {
-    lounge_replicator::iso8601(secs)
+    fairdb_replicator::iso8601(secs)
 }
 
 /// Writes a document's outcome into it (`_replication_state` and friends).
@@ -231,7 +231,7 @@ fn record_state(couch: &Couch, db: &str, doc_id: &str, state: &str, extra: Vec<(
         doc.body.insert(k.into(), JValue::from(v));
     }
     if let Some(r) = rev {
-        doc.revs = lounge_db::Revs {
+        doc.revs = fairdb_db::Revs {
             start: r.pos,
             ids: vec![r.id],
         };
@@ -291,7 +291,7 @@ pub fn sync_doc(couch: &Arc<Couch>, db: &str, doc_id: &str) {
         if j.id == p.id
             && matches!(
                 j.state,
-                lounge_replicator::JobState::Running | lounge_replicator::JobState::Crashing
+                fairdb_replicator::JobState::Running | fairdb_replicator::JobState::Crashing
             )
         {
             return;
@@ -366,14 +366,14 @@ fn job_json(j: &JobInfo, docs: bool) -> Value {
             None => stats,
         };
         json!({
-            "database": database, "doc_id": doc_id, "id": j.id, "node": "loungedb@localhost",
+            "database": database, "doc_id": doc_id, "id": j.id, "node": "fairdb@localhost",
             "source": j.source, "target": j.target, "state": j.state.name(), "info": info,
             "error_count": j.error_count, "last_updated": iso(j.updated_on), "start_time": iso(j.started_on),
         })
     } else {
         json!({
             "database": database, "doc_id": doc_id, "id": j.id, "pid": format!("<0.{}.0>", j.started_on % 100000),
-            "node": "loungedb@localhost", "source": j.source, "target": j.target, "user": j.user,
+            "node": "fairdb@localhost", "source": j.source, "target": j.target, "user": j.user,
             "start_time": iso(j.started_on), "info": stats, "history": [
                 {"timestamp": iso(j.started_on), "type": "started"}
             ],
@@ -391,7 +391,7 @@ pub fn scheduler(couch: &Couch, path: &[&str], req: &Req) -> Result<Response, Ap
     let live = |j: &&JobInfo| {
         matches!(
             j.state,
-            lounge_replicator::JobState::Running | lounge_replicator::JobState::Crashing
+            fairdb_replicator::JobState::Running | fairdb_replicator::JobState::Crashing
         )
     };
     let v = match path {

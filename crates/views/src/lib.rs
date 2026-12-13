@@ -1,4 +1,4 @@
-//! lounge-views: CouchDB views (`couch_mrview`): design document map/reduce functions, indexed
+//! fairdb-views: CouchDB views (`couch_mrview`): design document map/reduce functions, indexed
 //! incrementally from a database's changes into a file of their own ([`files`]), and queried by
 //! collation order.
 //! Mango's json indexes are views of language "query".
@@ -30,9 +30,9 @@ pub enum Error {
     #[error("{0}")]
     Reduce(String),
     #[error("{0}")]
-    Js(#[from] lounge_js::Error),
+    Js(#[from] fairdb_js::Error),
     #[error("{0}")]
-    Db(#[from] lounge_db::Error),
+    Db(#[from] fairdb_db::Error),
     #[error("corrupt: {0}")]
     Corrupt(String),
     /// A design document the views cannot use (`invalid_design_doc`).
@@ -40,8 +40,8 @@ pub enum Error {
     InvalidDdoc(String),
 }
 
-impl From<lounge_storage::Error> for Error {
-    fn from(e: lounge_storage::Error) -> Self {
+impl From<fairdb_storage::Error> for Error {
+    fn from(e: fairdb_storage::Error) -> Self {
         Error::Db(e.into())
     }
 }

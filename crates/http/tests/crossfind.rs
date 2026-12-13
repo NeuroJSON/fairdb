@@ -1,11 +1,11 @@
-//! LoungeDB's `POST /_find` over many databases: patterns, who may read what, pages by
+//! FairDB's `POST /_find` over many databases: patterns, who may read what, pages by
 //! bookmark, merged sorts, and a view's `_find` in each database.
 
 use axum::body::Body;
 use axum::http::Request;
 use base64::Engine;
+use fairdb_http::{router, Config, Couch};
 use http_body_util::BodyExt;
-use lounge_http::{router, Config, Couch};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 

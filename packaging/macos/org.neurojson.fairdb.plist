@@ -3,14 +3,14 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>org.neurojson.loungedb</string>
+    <string>org.neurojson.fairdb</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/usr/local/bin/loungedb</string>
+        <string>/usr/local/bin/fairdb</string>
         <string>--config</string>
-        <string>/usr/local/etc/loungedb/loungedb.ini</string>
+        <string>/usr/local/etc/fairdb/fairdb.ini</string>
         <string>--data</string>
-        <string>/usr/local/var/loungedb</string>
+        <string>/usr/local/var/fairdb</string>
     </array>
     <key>UserName</key>
     <string>daemon</string>
@@ -22,7 +22,7 @@
         <false/>
     </dict>
     <key>StandardErrorPath</key>
-    <string>/usr/local/var/log/loungedb.log</string>
+    <string>/usr/local/var/log/fairdb.log</string>
     <key>SoftResourceLimits</key>
     <dict>
         <key>NumberOfFiles</key>

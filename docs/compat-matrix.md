@@ -67,17 +67,17 @@ Handler references are to apache/couchdb `src/chttpd/src/`.
 | `_design/{ddoc}/_search/{index}` (GET, POST: Lucene query syntax, sort, bookmark, counts, ranges, drilldown, groups, highlights, include_fields, stale), `_search_info`, `_search_disk_size`, `/{db}/_search_cleanup` | – | done | dreyfus_httpd; Elixir SearchTest 23/23, DreyfusPurgeTest 13/15 (purge checkpoint documents are not kept) |
 | `_design/{ddoc}/_nouveau/{index}` (GET, POST: locale, top_n, counts, ranges, update=false), `_nouveau_info`, `/{db}/_nouveau_cleanup` | – | done | nouveau_httpd; Elixir NouveauTest 34/34 run (4 skipped: partitions, the Java service's port) |
 | `/{db}/_index_info` (`type=view,search,nouveau`) | – | done | chttpd_db |
-| `PATCH /{db}/{doc}` (JSON Patch RFC 6902 with `incr`, JSON Merge Patch RFC 7386), `PUT`/`DELETE /{db}/{doc}/_jpath/{path}` (LoungeDB) | – | done | not in CouchDB |
-| Change hooks: `hooks` in design documents (URL, selector, transform, HMAC), `/{db}/_hooks`, `[hooks]` (LoungeDB) | – | done | not in CouchDB |
-| `POST`/`GET /{db}/_aggregate`, `/_aggregate/_explain`, `_design/{ddoc}/_aggregate/{name}`: MongoDB's pipeline (every stage but `$out`, `$merge`, `$densify`, `$geoNear`; `$search`/`$searchMeta` in Atlas Search's syntax) (LoungeDB) | – | done | not in CouchDB |
-| `_design/{ddoc}/_view/{view}/_search` (full-text search of a view's rows), `$text` in a view's `_find` (LoungeDB) | – | done | not in CouchDB |
-| Per-document readers: `doc_readers` in `_security`, enforced on document reads, `_all_docs`, `_changes`, `_bulk_get`, `_find`, views, search, folders, show/update (LoungeDB) | – | done | not in CouchDB (like CouchDB's per-document `_access` proposal, on a field of the database's choosing) |
+| `PATCH /{db}/{doc}` (JSON Patch RFC 6902 with `incr`, JSON Merge Patch RFC 7386), `PUT`/`DELETE /{db}/{doc}/_jpath/{path}` (FairDB) | – | done | not in CouchDB |
+| Change hooks: `hooks` in design documents (URL, selector, transform, HMAC), `/{db}/_hooks`, `[hooks]` (FairDB) | – | done | not in CouchDB |
+| `POST`/`GET /{db}/_aggregate`, `/_aggregate/_explain`, `_design/{ddoc}/_aggregate/{name}`: MongoDB's pipeline (every stage but `$out`, `$merge`, `$densify`, `$geoNear`; `$search`/`$searchMeta` in Atlas Search's syntax) (FairDB) | – | done | not in CouchDB |
+| `_design/{ddoc}/_view/{view}/_search` (full-text search of a view's rows), `$text` in a view's `_find` (FairDB) | – | done | not in CouchDB |
+| Per-document readers: `doc_readers` in `_security`, enforced on document reads, `_all_docs`, `_changes`, `_bulk_get`, `_find`, views, search, folders, show/update (FairDB) | – | done | not in CouchDB (like CouchDB's per-document `_access` proposal, on a field of the database's choosing) |
 | Mango `text` and `nouveau` indexes (`_index` types, `$text`, selectors as Lucene queries, sort, bookmarks, `_explain`, `use_index`) | – | done | mango_idx_text, mango_cursor_text, mango_selector_text, mango_native_proc, mango_*_nouveau; Elixir mango tests of search.elixir 46/46 |
 
 ## Known differences
 
 - Attachments of compressible types are stored gzip-encoded as CouchDB stores them. Their
-  digests are md5s of LoungeDB's own gzip output, so a revision stored independently on both
+  digests are md5s of FairDB's own gzip output, so a revision stored independently on both
   sides can carry different digests (CouchDB's differ across zlib versions in the same way);
   replicated revisions keep the digest they came with. Multi-range requests are answered with
   the whole attachment.
@@ -91,7 +91,7 @@ Handler references are to apache/couchdb `src/chttpd/src/`.
 - `_find`, views and `_jpath` are otherwise as CouchDB; replication ids are computed from
   CouchDB's inputs but are not byte-identical to CouchDB's.
 
-## LoungeDB extensions (Phase 4)
+## FairDB extensions (Phase 4)
 
 | Endpoint | Status |
 |---|---|
@@ -102,23 +102,23 @@ Handler references are to apache/couchdb `src/chttpd/src/`.
 ## Elixir suite (test/elixir/test) pass rate
 
 `compat/run-elixir.sh` runs CouchDB's own suite (from a CouchDB checkout, `main` as of
-2026-12) against LoungeDB in Docker. Last run (2026-12-10): **all 572 tests pass**; 6 more
+2026-12) against FairDB in Docker. Last run (2026-12-10): **all 572 tests pass**; 6 more
 are excluded by the suite itself. Replication with CouchDB 3.5.3 both ways, by either
 side's replicator: passing (`compat/run-interop.sh`).
 
 `compat/run-pouchdb.sh` runs PouchDB's own suites (from its master branch, 2026-12) against
-LoungeDB as PouchDB's CI runs them against CouchDB (`SERVER=couchdb-master`, Node): all pass,
+FairDB as PouchDB's CI runs them against CouchDB (`SERVER=couchdb-master`, Node): all pass,
 integration 1933 tests, find 340, mapreduce 209 (the pending ones are pending upstream).
 
 Both suites also run on databases of 4 shards (`Q=4`, docs/clustering.md step 1): the same
 results. The Elixir suite also runs against the first of three nodes with databases of six
 shards spread over them (`CLUSTER=3 Q=6 compat/run-elixir.sh`, step 2).
 
-Left out on purpose (`compat/skip-loungedb.elixir`): partitions; CoffeeScript and Erlang
+Left out on purpose (`compat/skip-fairdb.elixir`): partitions; CoffeeScript and Erlang
 views, filters and lists; rewrite functions; `_index_info`; the disk monitor; tests that read
 CouchDB internals (Erlang-encoded sequences, its own revision hashes, a dev cluster's
 `local.ini`). CouchDB's quorum and reshard modules are skipped too: they expect a CouchDB dev
-cluster and have not been tried against LoungeDB. LoungeDB's own tests cover the same ground
+cluster and have not been tried against FairDB. FairDB's own tests cover the same ground
 (`crates/http/tests/cluster.rs`, `crates/http/tests/reshard.rs`, `compat/run-cluster-faults.sh`).
 
 The seven that failed before (2026-12-09) and what fixed them: a 304 now carries
@@ -144,20 +144,20 @@ encoded.
 | Server admins (`[admins]`, plain or `-pbkdf2:` / `-hashed-` hashes) | 6 | done | |
 | `_users` db: pbkdf2-sha256 hashing on save, `couch_users_db` read/write rules, CouchDB's users VDU | 6 | done | `simple`, `pbkdf2` (`[chttpd_auth] pbkdf2_prf`: sha, sha224, sha256, sha384, sha512) and `simple+pbkdf2` verified; `upgrade_hash_on_auth` honoured |
 | `_security` members/admins (names and roles), `[couchdb] default_security` (`admin_only`, `everyone`, `admin_local`) | 6 | done | stored in each new database; `_users` security is not editable |
-| `/{db}/_access` levels (`public`, `readers`, `members`, `admin_only`, `open`), `_security.readers`, `/_access` page and list (LoungeDB) | – | done | not in CouchDB; readers read, members write |
-| `?times=true` (`_times`: created, modified), `_changes` `time` and `since_time`, times kept by LoungeDB-to-LoungeDB replication (LoungeDB) | – | done | not in CouchDB |
-| `POST /{db}/_design/{ddoc}/_view/{view}/_find`: Mango selectors over view rows, `key_names`, key range from leading conditions, bookmarks, fields, sort (LoungeDB) | – | done | not in CouchDB |
-| `POST /_find` across databases (`dbs` names and patterns, `view`, access-aware, bookmarks across databases, merged sort) (LoungeDB) | – | done | not in CouchDB |
-| Built-in `_DataLink_` map: `"map": "_datalinks"`, or NeuroJSON's `view_links.js` recognized by its source; same rows as the JavaScript (LoungeDB) | – | done | not in CouchDB |
-| Usage counts: `/{db}/_stats`, `/{db}/{doc}/_stats` (totals, daily, top), replication counted apart, `stats` visibility in `_access`, `loungedb_db_usage_total` in Prometheus (LoungeDB) | – | done | not in CouchDB |
-| Folders: `/{db}/_tree/...` path URLs, listings with counts, `folder` on `_all_docs`/`_find`/`_changes`/view `_find`, move, recursive delete, folder usage (LoungeDB) | – | done | not in CouchDB |
-| Folders of attachments: `/{db}/{doc}/_files/...` listings, `atts_under`, folder move (atomic, no data copied) and delete in one revision, folder usage (LoungeDB) | – | done | not in CouchDB |
-| Document sizes: `/{db}/{doc}/_size` (body, attachments, arrays, revisions; `json=true`), `sizes=true` on `_all_docs`/`_tree`/`_find`, `/{db}/_sizes?top=` (LoungeDB) | – | done | not in CouchDB |
-| Original files: `_DataLink_`/`manifest.tsv` file index, `/{db}/{doc}/_raw/...` from an external content store (ranges, ETags) or redirected, `/_cas/...`, `/io/cas.cgi` (LoungeDB) | – | done | not in CouchDB |
-| Snapshots: `POST /{db}/{doc}/_snapshot`, `{db}$snapshots` (immutable), `digest.json` + `files.tsv` + `SHA256SUMS` with a checkable identifier, `_snapshots/{v}/_raw`, `_verify`, `/_snapshots/_pinned` (LoungeDB) | – | done | not in CouchDB |
-| Bundles: `/{db}/{doc}/_bundle` (and from snapshots) by paths, globs or a Mango selector on file entries; streamed ZIP64 zip with MANIFEST/MISSING, JSON manifest, aria2 input (LoungeDB) | – | done | not in CouchDB |
-| Inside stored JData files: `_raw/...?enc=&jpath=` and `&region=&r=`, decoding only the `_ArrayChunks_` tiles or `_ArrayZipOffsets_` zlib blocks needed (LoungeDB) | – | done | not in CouchDB |
-| Response budget: `[loungedb] max_inline_bytes` (413 `response_too_large` unless `large=true`; replicators exempt) on doc GET, `_bulk_get`, `include_docs`, `_find`; `max_bundle_bytes` for zips (LoungeDB) | – | done | not in CouchDB |
+| `/{db}/_access` levels (`public`, `readers`, `members`, `admin_only`, `open`), `_security.readers`, `/_access` page and list (FairDB) | – | done | not in CouchDB; readers read, members write |
+| `?times=true` (`_times`: created, modified), `_changes` `time` and `since_time`, times kept by FairDB-to-FairDB replication (FairDB) | – | done | not in CouchDB |
+| `POST /{db}/_design/{ddoc}/_view/{view}/_find`: Mango selectors over view rows, `key_names`, key range from leading conditions, bookmarks, fields, sort (FairDB) | – | done | not in CouchDB |
+| `POST /_find` across databases (`dbs` names and patterns, `view`, access-aware, bookmarks across databases, merged sort) (FairDB) | – | done | not in CouchDB |
+| Built-in `_DataLink_` map: `"map": "_datalinks"`, or NeuroJSON's `view_links.js` recognized by its source; same rows as the JavaScript (FairDB) | – | done | not in CouchDB |
+| Usage counts: `/{db}/_stats`, `/{db}/{doc}/_stats` (totals, daily, top), replication counted apart, `stats` visibility in `_access`, `fairdb_db_usage_total` in Prometheus (FairDB) | – | done | not in CouchDB |
+| Folders: `/{db}/_tree/...` path URLs, listings with counts, `folder` on `_all_docs`/`_find`/`_changes`/view `_find`, move, recursive delete, folder usage (FairDB) | – | done | not in CouchDB |
+| Folders of attachments: `/{db}/{doc}/_files/...` listings, `atts_under`, folder move (atomic, no data copied) and delete in one revision, folder usage (FairDB) | – | done | not in CouchDB |
+| Document sizes: `/{db}/{doc}/_size` (body, attachments, arrays, revisions; `json=true`), `sizes=true` on `_all_docs`/`_tree`/`_find`, `/{db}/_sizes?top=` (FairDB) | – | done | not in CouchDB |
+| Original files: `_DataLink_`/`manifest.tsv` file index, `/{db}/{doc}/_raw/...` from an external content store (ranges, ETags) or redirected, `/_cas/...`, `/io/cas.cgi` (FairDB) | – | done | not in CouchDB |
+| Snapshots: `POST /{db}/{doc}/_snapshot`, `{db}$snapshots` (immutable), `digest.json` + `files.tsv` + `SHA256SUMS` with a checkable identifier, `_snapshots/{v}/_raw`, `_verify`, `/_snapshots/_pinned` (FairDB) | – | done | not in CouchDB |
+| Bundles: `/{db}/{doc}/_bundle` (and from snapshots) by paths, globs or a Mango selector on file entries; streamed ZIP64 zip with MANIFEST/MISSING, JSON manifest, aria2 input (FairDB) | – | done | not in CouchDB |
+| Inside stored JData files: `_raw/...?enc=&jpath=` and `&region=&r=`, decoding only the `_ArrayChunks_` tiles or `_ArrayZipOffsets_` zlib blocks needed (FairDB) | – | done | not in CouchDB |
+| Response budget: `[fairdb] max_inline_bytes` (413 `response_too_large` unless `large=true`; replicators exempt) on doc GET, `_bulk_get`, `include_docs`, `_find`; `max_bundle_bytes` for zips (FairDB) | – | done | not in CouchDB |
 | `[chttpd_auth] authentication_db` (any database, changed at runtime), `_design/_auth` made as CouchDB makes it | 6 | done | |
 | Admins added at runtime under `/_node/../_config/admins` (hashed) | 6 | done | |
 | `[chttpd_auth_lockout]`, `[couch_httpd_auth] password_regexp` | 6 | done | |

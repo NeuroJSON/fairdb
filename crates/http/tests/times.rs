@@ -1,12 +1,12 @@
-//! LoungeDB's document times: `_times` (created, modified) on request, `time` in `_changes`,
-//! `since_time`, and times kept by replication between LoungeDB databases.
+//! FairDB's document times: `_times` (created, modified) on request, `time` in `_changes`,
+//! `since_time`, and times kept by replication between FairDB databases.
 
 use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::Request;
+use fairdb_http::{router, Couch};
 use http_body_util::BodyExt;
-use lounge_http::{router, Couch};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -36,11 +36,11 @@ impl T {
 }
 
 fn ms(v: &Value) -> u64 {
-    lounge_db::time::parse(v.as_str().unwrap_or_else(|| panic!("a time: {v}"))).unwrap()
+    fairdb_db::time::parse(v.as_str().unwrap_or_else(|| panic!("a time: {v}"))).unwrap()
 }
 
 fn now() -> u64 {
-    lounge_db::time::now_ms()
+    fairdb_db::time::now_ms()
 }
 
 async fn pause() {
@@ -115,7 +115,7 @@ async fn document_and_change_times() {
     assert!(t.ok("GET", "/a/_changes", None).await["results"][0]
         .get("time")
         .is_none());
-    let iso = lounge_db::time::iso(mid);
+    let iso = fairdb_db::time::iso(mid);
     let c = t
         .ok(
             "GET",
@@ -160,7 +160,7 @@ async fn document_and_change_times() {
     let o = t.ok("GET", "/a/old?times=true", None).await;
     assert!(ms(&o["_times"]["created"]) >= back, "{o}");
 
-    // replication between LoungeDB databases keeps the times
+    // replication between FairDB databases keeps the times
     pause().await;
     let v = t
         .ok(
@@ -177,5 +177,5 @@ async fn document_and_change_times() {
     }
     // the database info says so
     let info = t.ok("GET", "/b", None).await;
-    assert_eq!(info["loungedb"]["features"], json!(["times"]));
+    assert_eq!(info["fairdb"]["features"], json!(["times"]));
 }

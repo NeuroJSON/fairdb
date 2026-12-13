@@ -22,11 +22,11 @@
 //! "searchScore"}`, in the order of the search (best first, or `sort`); only the fields
 //! later stages read are read.
 
-use lounge_jvalue::{JValue, Object};
-use lounge_search::analyzer::Flavor;
-use lounge_search::engine::SearchDef;
-use lounge_search::mango;
-use lounge_search::search::{KeyVal, Request};
+use fairdb_jvalue::{JValue, Object};
+use fairdb_search::analyzer::Flavor;
+use fairdb_search::engine::SearchDef;
+use fairdb_search::mango;
+use fairdb_search::search::{KeyVal, Request};
 
 use crate::aggregate::{bad, field_path, Ctx, SCORE};
 use crate::util::{obj, s, ApiError};
@@ -318,7 +318,7 @@ const OPERATORS: &[&str] = &[
     "compound",
 ];
 
-/// A stage's options besides its operator: LoungeDB's (`view`) and Atlas Search's (those
+/// A stage's options besides its operator: FairDB's (`view`) and Atlas Search's (those
 /// not used here are accepted and ignored).
 const STAGE_OPTIONS: &[&str] = &[
     "index",
@@ -337,7 +337,7 @@ const STAGE_OPTIONS: &[&str] = &[
 
 /// The search index a stage names (`ddoc/name`, or a name), or the only one.
 fn index_def(ctx: &Ctx, name: Option<&str>) -> Result<SearchDef, ApiError> {
-    let q = lounge_db::AllDocsQuery {
+    let q = fairdb_db::AllDocsQuery {
         start: Some("_design/".into()),
         end: Some("_design0".into()),
         inclusive_end: false,
@@ -467,7 +467,7 @@ pub(crate) fn search_stage(
         Some(v) => {
             let (ddoc, view) = v.split_once('/').ok_or_else(|| bad("view is ddoc/view"))?;
             let ddoc = format!("_design/{}", ddoc.trim_start_matches("_design/"));
-            let d = ctx.h.db.open_doc(&ddoc, &lounge_db::OpenOptions::default())?;
+            let d = ctx.h.db.open_doc(&ddoc, &fairdb_db::OpenOptions::default())?;
             (
                 SearchDef::for_view(&ddoc, &d, view).map_err(crate::search::search_error)?,
                 Naming {
@@ -633,9 +633,9 @@ pub(crate) fn search_stage(
         }
         return Ok((vec![JValue::Object(out)], info));
     }
-    let ro = lounge_bjdata::ReadOptions::default();
+    let ro = fairdb_bjdata::ReadOptions::default();
     // a hit as a document (None: not there, or hidden from the user)
-    let one = |mut hit: lounge_search::search::Hit| -> Result<Option<JValue>, ApiError> {
+    let one = |mut hit: fairdb_search::search::Hit| -> Result<Option<JValue>, ApiError> {
         if filter.as_ref().is_some_and(|f| !f.admits_id(ctx.h, &hit.id)) {
             return Ok(None);
         }
@@ -668,7 +668,7 @@ pub(crate) fn search_stage(
                         if p.len() == 1 && p[0] == "_id" {
                             continue;
                         }
-                        let steps: Vec<lounge_bjdata::Step> = p.iter().map(|x| lounge_bjdata::Step::Key(x)).collect();
+                        let steps: Vec<fairdb_bjdata::Step> = p.iter().map(|x| fairdb_bjdata::Step::Key(x)).collect();
                         if let Ok(Some(v)) = raw.get_path(&steps, &ro) {
                             let mut v = v;
                             ctx.h.db.render_value(&hit.id, &mut v, false)?;
@@ -677,9 +677,9 @@ pub(crate) fn search_stage(
                     }
                     o
                 }
-                None => match ctx.h.db.open_doc(&hit.id, &lounge_db::OpenOptions::default()) {
+                None => match ctx.h.db.open_doc(&hit.id, &fairdb_db::OpenOptions::default()) {
                     Ok(d) => d,
-                    Err(lounge_db::Error::NotFound(_)) => return Ok(None),
+                    Err(fairdb_db::Error::NotFound(_)) => return Ok(None),
                     Err(e) => return Err(e.into()),
                 },
             }
@@ -701,7 +701,7 @@ pub(crate) fn search_stage(
     } else {
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8);
         let size = hits.len().div_ceil(threads).max(PER_THREAD);
-        let mut runs: Vec<Vec<lounge_search::search::Hit>> = Vec::new();
+        let mut runs: Vec<Vec<fairdb_search::search::Hit>> = Vec::new();
         while !hits.is_empty() {
             let rest = hits.split_off(size.min(hits.len()));
             runs.push(std::mem::replace(&mut hits, rest));

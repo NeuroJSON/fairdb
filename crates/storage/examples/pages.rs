@@ -1,8 +1,8 @@
 //! How much file a value of a given size takes in redb (after compaction), in a table that
 //! does not spill: redb rounds a large value up to a power of two (see the `log` module).
 //!
-//!   cargo run --release -p lounge-storage --example pages -- <directory>
-use lounge_storage::{Reader, Store, Table};
+//!   cargo run --release -p fairdb-storage --example pages -- <directory>
+use fairdb_storage::{Reader, Store, Table};
 const T: Table = Table::new("t");
 fn main() {
     let dir = std::path::PathBuf::from(std::env::args().nth(1).unwrap());

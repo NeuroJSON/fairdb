@@ -16,8 +16,8 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 
-use lounge_jdata::{Codec, Layout};
-use lounge_jvalue::{DType, JValue, NdArray, Object, Order};
+use fairdb_jdata::{Codec, Layout};
+use fairdb_jvalue::{DType, JValue, NdArray, Object, Order};
 
 /// Typed arrays at least this large are noted by position, not read.
 pub const SPAN_MIN: u64 = 64 << 10;
@@ -408,15 +408,15 @@ fn read_span(file: &mut File, (at, len): (u64, u64)) -> Result<Vec<u8>, Error> {
     Ok(b)
 }
 
-/// The value at a path (lounge-jdata steps), its payloads read from the file, at most
+/// The value at a path (fairdb-jdata steps), its payloads read from the file, at most
 /// `max` bytes of them.
 pub fn value_at(
     path: &std::path::Path,
     skel: &JValue,
-    steps: &[lounge_jdata::path::Step],
+    steps: &[fairdb_jdata::path::Step],
     max: u64,
 ) -> Result<Option<JValue>, Error> {
-    let Some(v) = lounge_jdata::path::lookup(skel, steps) else {
+    let Some(v) = fairdb_jdata::path::lookup(skel, steps) else {
         return Ok(None);
     };
     let mut v = v.clone();
@@ -471,7 +471,7 @@ fn decode_arrays(v: &mut JValue) {
     if let JValue::Object(o) = v {
         if o.contains_key("_ArrayType_") && o.contains_key("_ArrayZipData_") {
             if let Ok(l) = Layout::of(o) {
-                let items = lounge_jdata::array::payloads(o);
+                let items = fairdb_jdata::array::payloads(o);
                 let bytes: Option<Vec<Vec<u8>>> = items.iter().map(|p| payload_bytes(p)).collect();
                 if let Some(bytes) = bytes {
                     let lo = vec![0; l.dims.len()];
@@ -573,10 +573,10 @@ pub fn read_region(
     lo: &[u64],
     hi: &[u64],
 ) -> Result<(Layout, Vec<u8>, Cost), Error> {
-    let jerr = |e: lounge_jdata::Error| Error::JData(e.to_string());
+    let jerr = |e: fairdb_jdata::Error| Error::JData(e.to_string());
     let l = Layout::of(o).map_err(jerr)?;
     // each payload: where it is in the file, or (a small one) its bytes
-    let parts: Vec<Result<(u64, u64), Vec<u8>>> = lounge_jdata::array::payloads(o)
+    let parts: Vec<Result<(u64, u64), Vec<u8>>> = fairdb_jdata::array::payloads(o)
         .into_iter()
         .map(|p| match span(p) {
             Some(sp) => Ok(Ok(sp)),
@@ -691,7 +691,7 @@ pub fn read_region(
             match &parts[c] {
                 Ok(sp) => {
                     read += sp.1;
-                    read_span(&mut file, *sp).map_err(|e| lounge_jdata::Error::Corrupt(e.to_string()))
+                    read_span(&mut file, *sp).map_err(|e| fairdb_jdata::Error::Corrupt(e.to_string()))
                 }
                 Err(b) => Ok(b.clone()),
             }
@@ -743,7 +743,7 @@ mod tests {
 
     impl Tmp {
         fn new(name: &str, bytes: &[u8]) -> Tmp {
-            let p = std::env::temp_dir().join(format!("lounge-bjfile-{}-{name}", std::process::id()));
+            let p = std::env::temp_dir().join(format!("fairdb-bjfile-{}-{name}", std::process::id()));
             std::fs::write(&p, bytes).unwrap();
             Tmp(p)
         }
@@ -921,12 +921,12 @@ mod tests {
         b.push(b'}');
         let t = Tmp::new("payload", &b);
         let skel = skeleton(&t.0).unwrap();
-        let data = lounge_jdata::path::lookup(&skel, &lounge_jdata::path::parse("$.vol._ArrayData_").unwrap()).unwrap();
+        let data = fairdb_jdata::path::lookup(&skel, &fairdb_jdata::path::parse("$.vol._ArrayData_").unwrap()).unwrap();
         assert_eq!(span(data), Some((at, n as u64)));
         // a member without payloads; one too large for the budget; read within it
-        let name = value_at(&t.0, &skel, &lounge_jdata::path::parse("$.name").unwrap(), 10).unwrap();
+        let name = value_at(&t.0, &skel, &fairdb_jdata::path::parse("$.name").unwrap(), 10).unwrap();
         assert_eq!(name.map(|v| json(&v)), Some("\"hi\"".into()));
-        let vol = lounge_jdata::path::parse("$.vol").unwrap();
+        let vol = fairdb_jdata::path::parse("$.vol").unwrap();
         assert!(matches!(value_at(&t.0, &skel, &vol, 100), Err(Error::JData(_))));
         let got = value_at(&t.0, &skel, &vol, u64::MAX).unwrap().unwrap();
         let JValue::Object(o) = &got else {
@@ -938,7 +938,7 @@ mod tests {
         assert_eq!(a.data.len(), n as usize);
         assert_eq!(a.data[300], (300 % 251) as u8);
         assert!(
-            value_at(&t.0, &skel, &lounge_jdata::path::parse("$.nothing").unwrap(), 10)
+            value_at(&t.0, &skel, &fairdb_jdata::path::parse("$.nothing").unwrap(), 10)
                 .unwrap()
                 .is_none()
         );

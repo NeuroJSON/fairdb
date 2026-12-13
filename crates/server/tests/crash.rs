@@ -3,7 +3,7 @@
 //! run and indexes build; after each restart every acknowledged write must be there, and
 //! the database's listings, changes, view and Mango index must agree with each other.
 //!
-//! `CRASH_ROUNDS=200 CRASH_DOCS=100 CRASH_SEED=7 cargo test -p loungedb --test crash -- --nocapture` soaks.
+//! `CRASH_ROUNDS=200 CRASH_DOCS=100 CRASH_SEED=7 cargo test -p fairdb --test crash -- --nocapture` soaks.
 
 #![cfg(unix)]
 
@@ -144,7 +144,7 @@ impl Drop for Server {
 }
 
 fn start(dir: &Path) -> (Server, String) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_loungedb"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fairdb"))
         .args([
             "--data",
             dir.to_str().unwrap(),
@@ -430,7 +430,7 @@ fn acknowledged_writes_survive_kills() {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(0x5EED);
-    let dir = std::env::temp_dir().join(format!("lounge-crash-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fairdb-crash-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let (mut child, addr) = start(&dir);
     assert_eq!(must(&addr, "PUT", &format!("/{DB}"), b"").status, 201);

@@ -1,4 +1,4 @@
-//! Head-to-head HTTP benchmark: the same requests against CouchDB and loungedb.
+//! Head-to-head HTTP benchmark: the same requests against CouchDB and fairdb.
 //!
 //!   h2h load  <name> <url>          # make the databases (timed once)
 //!   h2h run   <name> <url> <round>  # the read and write tests
@@ -7,7 +7,7 @@
 //! Prints one JSON object per measurement. `compat/run-h2h.sh` runs it in a container next to
 //! both servers and `compat/h2h-report.py` makes the tables. Small documents and array
 //! documents both; arrays are stored as CouchDB users store them (a JSON list, one binary
-//! attachment, or one attachment per tile) and, on loungedb, also as a chunked JData array.
+//! attachment, or one attachment per tile) and, on fairdb, also as a chunked JData array.
 
 use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,9 +15,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
-use lounge_jdata::codec::{shuffle, Codec};
-use lounge_jdata::Grid;
-use lounge_jvalue::{DType, JValue, NdArray, Order};
+use fairdb_jdata::codec::{shuffle, Codec};
+use fairdb_jdata::Grid;
+use fairdb_jvalue::{DType, JValue, NdArray, Order};
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{json, Value};
 
@@ -92,8 +92,8 @@ impl T {
         self.json(self.req(Method::PUT, &format!("/{db}?q=1&n=1"))).await;
     }
 
-    fn lounge(&self) -> bool {
-        self.name.starts_with("lounge")
+    fn fairdb(&self) -> bool {
+        self.name.starts_with("fairdb")
     }
 }
 
@@ -324,12 +324,12 @@ fn with(mut v: Value, k: &str, x: Value) -> Value {
 }
 
 fn bj(v: &JValue) -> Vec<u8> {
-    lounge_bjdata::encode(v, &lounge_bjdata::WriteOptions::storage()).unwrap()
+    fairdb_bjdata::encode(v, &fairdb_bjdata::WriteOptions::storage()).unwrap()
 }
 
 const BJ: &str = "application/bjdata";
 /// The forms a volume is stored in, a database each: a JSON list, one attachment, one
-/// attachment per tile, and (loungedb) JData tiles sent as BJData and as JSON, and a BJData
+/// attachment per tile, and (fairdb) JData tiles sent as BJData and as JSON, and a BJData
 /// typed array.
 const FORMS: [&str; 6] = ["json", "att", "tiles", "jd", "jdj", "nd"];
 
@@ -465,7 +465,7 @@ async fn load_all(t: &T) {
 
     // big volumes, in each representation
     for f in FORMS {
-        if t.lounge() || !matches!(f, "jd" | "jdj" | "nd") {
+        if t.fairdb() || !matches!(f, "jd" | "jdj" | "nd") {
             t.recreate(&format!("v_{f}")).await;
         }
     }
@@ -516,7 +516,7 @@ async fn load_all(t: &T) {
         );
         t.put_json(&format!("/v_tiles/v{i}"), &d).await;
         secs[2] += t0.elapsed().as_secs_f64();
-        if t.lounge() {
+        if t.fairdb() {
             // a chunked JData array, sent as BJData, and as JSON
             let JValue::Object(mut o) = JValue::from(m.clone()) else {
                 unreachable!()
@@ -580,7 +580,7 @@ async fn load_all(t: &T) {
         }
     }
     for f in FORMS {
-        if t.lounge() || !matches!(f, "jd" | "jdj" | "nd") {
+        if t.fairdb() || !matches!(f, "jd" | "jdj" | "nd") {
             emit(
                 t,
                 0,
@@ -594,7 +594,7 @@ async fn load_all(t: &T) {
 
     // documents with a smaller array, for scans
     for form in ["scan_json", "scan_att", "scan_jd"] {
-        if form == "scan_jd" && !t.lounge() {
+        if form == "scan_jd" && !t.fairdb() {
             continue;
         }
         t.recreate(form).await;
@@ -671,7 +671,7 @@ async fn run_all(t: &T, round: usize) {
         }
     })
     .await;
-    if t.lounge() {
+    if t.fairdb() {
         let tt = t.clone();
         bench(t, round, "GET doc (Accept: bjdata)", 16, 100_000, move |i| {
             let t = tt.clone();
@@ -892,7 +892,7 @@ async fn run_all(t: &T, round: usize) {
         |i| format!("/v_att/v{i}"),
         none
     );
-    if t.lounge() {
+    if t.fairdb() {
         get!(
             "volume, whole: JData doc as JSON",
             1,
@@ -977,7 +977,7 @@ async fn run_all(t: &T, round: usize) {
             },
         )
         .await;
-        if t.lounge() {
+        if t.fairdb() {
             let tt = t.clone();
             bench(t, round, &format!("region {label}: _region"), 1, 500, move |i| {
                 let t = tt.clone();
@@ -1028,7 +1028,7 @@ async fn run_all(t: &T, round: usize) {
             }
         })
         .await;
-        if t.lounge() {
+        if t.fairdb() {
             let tt = t.clone();
             bench(t, round, "update 16^3: PUT _region", 1, 100, move |i| {
                 let t = tt.clone();
@@ -1051,7 +1051,7 @@ async fn run_all(t: &T, round: usize) {
         }
     }
     for f in ["att", "tiles", "jd"] {
-        if t.lounge() || f != "jd" {
+        if t.fairdb() || f != "jd" {
             emit(
                 t,
                 round,
@@ -1064,7 +1064,7 @@ async fn run_all(t: &T, round: usize) {
     }
     // scans over documents carrying arrays
     for form in ["scan_json", "scan_att", "scan_jd"] {
-        if form == "scan_jd" && !t.lounge() {
+        if form == "scan_jd" && !t.fairdb() {
             continue;
         }
         let tt = t.clone();

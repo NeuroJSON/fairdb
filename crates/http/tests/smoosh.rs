@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use axum::body::Body;
 use axum::http::Request;
 use base64::Engine;
+use fairdb_http::{router, Config, Couch};
 use http_body_util::BodyExt;
-use lounge_http::{router, Config, Couch};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -38,7 +38,7 @@ fn noise(seed: u64, n: usize) -> String {
 
 /// A server on a data directory of its own, with automatic compaction running.
 fn server(name: &str, ini: &[(&str, &str, &str)]) -> axum::Router {
-    let dir = std::env::temp_dir().join(format!("lounge-smoosh-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fairdb-smoosh-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let couch = Couch::new(Config {
         data_dir: Some(dir),
@@ -49,7 +49,7 @@ fn server(name: &str, ini: &[(&str, &str, &str)]) -> axum::Router {
         ..Default::default()
     })
     .unwrap();
-    lounge_http::start_compaction(&couch);
+    fairdb_http::start_compaction(&couch);
     router(couch)
 }
 

@@ -61,7 +61,7 @@ impl JobInfo {
         m.insert("replication_id".into(), json!(self.id));
         m.insert("doc_id".into(), json!(self.doc.as_ref().map(|d| d.1.clone())));
         m.insert("database".into(), json!(self.doc.as_ref().map(|d| d.0.clone())));
-        m.insert("node".into(), json!("loungedb@localhost"));
+        m.insert("node".into(), json!("fairdb@localhost"));
         m.insert("pid".into(), json!(pid));
         m.insert("source".into(), json!(self.source));
         m.insert("target".into(), json!(self.target));
