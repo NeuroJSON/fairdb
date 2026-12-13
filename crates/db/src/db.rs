@@ -410,7 +410,28 @@ impl Database {
         Ok(self.store().write()?)
     }
 
+    /// The store; opened again first when an I/O error (a full disk, a failed sync) left it
+    /// unable to go on (redb refuses new transactions after one), as CouchDB's database
+    /// process starts again after one.
     pub(crate) fn store(&self) -> RwLockReadGuard<'_, Store> {
+        let g = self.store.read().unwrap_or_else(|e| e.into_inner());
+        if g.is_broken() {
+            drop(g);
+            return self.recover();
+        }
+        g
+    }
+
+    fn recover(&self) -> RwLockReadGuard<'_, Store> {
+        if let Some(path) = &self.path {
+            let mut w = self.store_mut();
+            if w.is_broken() {
+                match w.reopen(path) {
+                    Ok(()) => eprintln!("database {}: opened again after an I/O error", self.name),
+                    Err(e) => eprintln!("database {}: cannot open it again after an I/O error: {e}", self.name),
+                }
+            }
+        }
         self.store.read().unwrap_or_else(|e| e.into_inner())
     }
 

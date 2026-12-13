@@ -18,6 +18,7 @@
 //! the values either way.
 
 mod blocks;
+pub mod faults;
 mod log;
 pub use blocks::CountBlocks;
 pub use log::{log_files, SPILL_MIN};
@@ -107,8 +108,18 @@ from_redb!(
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+impl Error {
+    /// A failed read, write or sync of a file, or redb refusing to go on after one (it does
+    /// until the database is opened again: [`Store::reopen`]).
+    pub fn is_io(&self) -> bool {
+        matches!(*self.0, redb::Error::Io(_) | redb::Error::PreviousIo)
+    }
+}
+
 /// One database file.
 pub struct Store {
+    /// Left by a [`Store::reopen`] that failed: every transaction fails until one succeeds.
+    unavailable: bool,
     db: std::sync::Arc<redb::Database>,
     idle: std::sync::Arc<std::sync::Mutex<Idle>>,
     group: std::sync::Arc<Group>,
@@ -126,9 +137,21 @@ struct Group {
     committed: std::sync::atomic::AtomicU64,
     /// The highest commit number known durable; held while a sync is made.
     synced: std::sync::Mutex<u64>,
+    /// A commit or sync failed on an I/O error: redb takes no more writes until the file is
+    /// opened again ([`Store::reopen`]).
+    broken: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Group {
+    /// Marks the store broken after an I/O error.
+    fn note<T>(&self, r: &Result<T>) {
+        if let Err(e) = r {
+            if e.is_io() {
+                self.broken.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
+
     /// Makes commit `me` and every one before it durable, with one disk sync for the callers
     /// that wait together.
     fn sync(&self, db: &redb::Database, logs: &Logs, me: u64) -> Result<()> {
@@ -139,13 +162,17 @@ impl Group {
         }
         // with the write transaction held no one appends to the log or commits: every commit
         // numbered up to here is made, and every value they spilled is in the log
-        let sync = db.begin_write()?;
-        let upto = self.committed.load(std::sync::atomic::Ordering::SeqCst);
-        // the values spilled before the B-tree that points at them
-        logs.sync()?;
-        sync.commit()?;
-        *synced = upto;
-        Ok(())
+        let r = (|| -> Result<()> {
+            let sync = db.begin_write()?;
+            let upto = self.committed.load(std::sync::atomic::Ordering::SeqCst);
+            // the values spilled before the B-tree that points at them
+            logs.sync()?;
+            sync.commit()?;
+            *synced = upto;
+            Ok(())
+        })();
+        self.note(&r);
+        r
     }
 }
 
@@ -172,24 +199,32 @@ fn lock(idle: &std::sync::Mutex<Idle>) -> std::sync::MutexGuard<'_, Idle> {
 impl Store {
     /// Opens the file at `path`, creating it when it does not exist.
     pub fn open(path: impl AsRef<Path>) -> Result<Store> {
-        let db = redb::Database::create(path.as_ref())?;
+        // redb's file backend, through the fault checks (off unless a test turns them on)
+        let broken = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let backend = faults::Backend::open(path.as_ref(), broken.clone())
+            .map_err(|e| redb::DatabaseError::Storage(redb::StorageError::Io(e)))?;
+        let db = redb::Database::builder().create_with_backend(backend)?;
         let logs = Logs::open(Some(path.as_ref()), &db.begin_read()?)?;
-        Store::with(db, logs)
+        Store::with(db, logs, broken)
     }
 
     /// A database held in memory, gone when dropped.
     pub fn in_memory() -> Result<Store> {
         let db = redb::Database::builder().create_with_backend(redb::backends::InMemoryBackend::new())?;
         let logs = Logs::open(None, &db.begin_read()?)?;
-        Store::with(db, logs)
+        Store::with(db, logs, Default::default())
     }
 
-    fn with(db: redb::Database, logs: Logs) -> Result<Store> {
+    fn with(db: redb::Database, logs: Logs, broken: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<Store> {
         let fresh = logs.fresh;
         let s = Store {
+            unavailable: false,
             db: std::sync::Arc::new(db),
             idle: Default::default(),
-            group: Default::default(),
+            group: std::sync::Arc::new(Group {
+                broken,
+                ..Default::default()
+            }),
             logs: std::sync::Arc::new(logs),
         };
         if fresh {
@@ -203,6 +238,9 @@ impl Store {
 
     /// A snapshot of everything committed so far.
     pub fn read(&self) -> Result<ReadTxn> {
+        if self.unavailable {
+            return Err(redb::StorageError::PreviousIo.into());
+        }
         let (generation, kept) = {
             let mut idle = lock(&self.idle);
             (idle.generation, idle.txns.pop())
@@ -238,9 +276,40 @@ impl Store {
         self.group.sync(&self.db, &self.logs, upto)
     }
 
+    /// Whether an I/O error left the store unable to go on until [`Store::reopen`] (redb
+    /// begins no new transactions after one; those begun before still read).
+    pub fn is_broken(&self) -> bool {
+        self.unavailable || self.group.broken.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Opens the file again after an I/O error (a full disk, a failed sync): redb takes no
+    /// writes after one until then. What was committed durably is there; the value log is
+    /// cut back to it. Fails while a write transaction is open (try again later), or when the
+    /// file cannot be opened (the store then refuses every transaction until a later call
+    /// succeeds). Waits for no one: while a transaction of the old file is open (a reader
+    /// could meet pages the new one reuses), it fails, to be tried again.
+    pub fn reopen(&mut self, path: &Path) -> Result<()> {
+        lock(&self.idle).txns.clear();
+        // every open transaction holds the idle list (and a writer the database)
+        if std::sync::Arc::strong_count(&self.db) > 1 || std::sync::Arc::strong_count(&self.idle) > 1 {
+            return Err(redb::StorageError::PreviousIo.into());
+        }
+        // the old database closed first: it holds the file's lock
+        let mut placeholder = Store::in_memory()?;
+        placeholder.unavailable = true;
+        drop(std::mem::replace(self, placeholder));
+        *self = Store::open(path)?;
+        Ok(())
+    }
+
     /// Starts the write transaction (waits while another one is open).
     pub fn write(&self) -> Result<WriteTxn> {
-        let txn = self.db.begin_write()?;
+        if self.unavailable {
+            return Err(redb::StorageError::PreviousIo.into());
+        }
+        let txn = self.db.begin_write().map_err(Error::from);
+        self.group.note(&txn);
+        let txn = txn?;
         Ok(WriteTxn {
             txn,
             idle: self.idle.clone(),
@@ -846,7 +915,14 @@ impl WriteTxn {
 
     /// Makes the changes visible, and durable (unless [`WriteTxn::set_durable`] said not to)
     /// before it returns: see [`Group`].
-    pub fn commit(mut self) -> Result<()> {
+    pub fn commit(self) -> Result<()> {
+        let group = self.group.clone();
+        let r = self.commit_inner();
+        group.note(&r);
+        r
+    }
+
+    fn commit_inner(mut self) -> Result<()> {
         use std::sync::atomic::Ordering::SeqCst;
         self.log.get_mut().save(&self.txn)?;
         if let Some(keep) = self.finish.take() {

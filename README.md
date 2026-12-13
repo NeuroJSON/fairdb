@@ -1637,10 +1637,17 @@ compat/run-fuzz.sh                  # fuzzing (min: keep the corpus that cargo t
 CRASH_ROUNDS=200 CRASH_DOCS=200 cargo test -p loungedb --test crash  # kill -9 under writes
 ```
 
-The crash test (`crates/server/tests/crash.rs`, 4 rounds in `make test`) kills the server at
-random moments while writers update documents (small and large bodies, attachments,
-deletions), compactions run and indexes build. After each restart, every acknowledged write
-must be there, and `_all_docs`, `_changes`, a view, a Mango index and a text index must agree.
+The crash test (`crates/server/tests/crash.rs`, 4 rounds in `make test`, 100 every night in
+CI) kills the server at random moments while writers update documents (small and large
+bodies, attachments, deletions), compactions run and indexes build. After each restart, every
+acknowledged write must be there, and `_all_docs`, `_changes`, a view, a Mango index and a
+text index must agree.
+
+The fault tests (`crates/db/tests/faults.rs`, `crates/views/tests/faults.rs`) make the disk
+fail on purpose (`lounge_storage::faults`: writes, syncs, resizes and reads of chosen files,
+as a full disk does): the request under way gets an error, nothing panics, acknowledged writes
+stay, and once the disk works again the database and its indexes open their files again and
+go on by themselves, without a restart.
 
 The `compat` scripts run in Docker; the Elixir suite comes from a checkout of CouchDB's source
 (`COUCHDB_SRC`); see [compat/README.md](compat/README.md).

@@ -42,7 +42,10 @@ replication protocol, and stores documents as BJData.
   to override); request headers and idle connections time out (`[chttpd] header_timeout`);
   `/_node/_local/_config` changes are saved in `<data dir>/local.ini`; SIGTERM stops the
   server cleanly.
-- Tested beyond the suites: fuzzing (corpus replayed by `cargo test`), and a crash test that
-  kills the server under writes and checks every acknowledged write afterwards.
+- A database whose disk fails (full, a failed sync) answers errors meanwhile and opens its
+  files again by itself once it works, without a restart.
+- Tested beyond the suites: fuzzing (corpus replayed by `cargo test`), a crash test that
+  kills the server under writes and checks every acknowledged write afterwards (at length
+  every night), and fault tests that make the disk fail.
 
 [0.1.0]: https://github.com/fangq/loungedb/releases/tag/v0.1.0

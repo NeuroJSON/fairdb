@@ -26,11 +26,38 @@ pub struct IndexFile {
 
 impl IndexFile {
     pub fn read(&self) -> Result<ReadTxn, Error> {
+        {
+            let g = self.store.read().unwrap_or_else(|e| e.into_inner());
+            if !g.is_broken() {
+                return Ok(g.read()?);
+            }
+        }
+        self.recover();
         Ok(self.store.read().unwrap_or_else(|e| e.into_inner()).read()?)
     }
 
     pub fn write(&self) -> Result<WriteTxn, Error> {
+        {
+            let g = self.store.read().unwrap_or_else(|e| e.into_inner());
+            if !g.is_broken() {
+                return Ok(g.write()?);
+            }
+        }
+        self.recover();
         Ok(self.store.read().unwrap_or_else(|e| e.into_inner()).write()?)
+    }
+
+    /// Opens the file again after an I/O error left the store unable to go on (as the
+    /// database's own file is).
+    fn recover(&self) {
+        if let Some(p) = &self.path {
+            let mut w = self.store.write().unwrap_or_else(|e| e.into_inner());
+            if w.is_broken() {
+                if let Err(e) = w.reopen(p) {
+                    eprintln!("index {}: cannot open it again after an I/O error: {e}", p.display());
+                }
+            }
+        }
     }
 
     /// `(file, active)` bytes: the file's length (in memory: what it holds, free space

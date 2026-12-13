@@ -133,10 +133,21 @@ impl LogFile {
         }
     }
 
+    /// The fault checks (crate::faults) for an operation on the file.
+    fn check(&self, op: crate::faults::Op) -> Result<()> {
+        match &self.path {
+            Some(p) => crate::faults::check(p, op).map_err(io),
+            None => Ok(()),
+        }
+    }
+
     pub(crate) fn write_at(&self, off: u64, data: &[u8]) -> Result<()> {
         self.dirty.store(true, Ordering::Release);
         match &self.backing {
-            Backing::File(f) => write_all_at(f, data, off).map_err(io),
+            Backing::File(f) => {
+                self.check(crate::faults::Op::Write)?;
+                write_all_at(f, data, off).map_err(io)
+            }
             Backing::Mem(m) => {
                 let mut m = m.write().unwrap_or_else(std::sync::PoisonError::into_inner);
                 let end = off as usize + data.len();
@@ -152,7 +163,10 @@ impl LogFile {
     fn read_at(&self, off: u64, len: usize) -> Result<Vec<u8>> {
         let mut out = vec![0u8; len];
         match &self.backing {
-            Backing::File(f) => read_exact_at(f, &mut out, off).map_err(io)?,
+            Backing::File(f) => {
+                self.check(crate::faults::Op::Read)?;
+                read_exact_at(f, &mut out, off).map_err(io)?
+            }
             Backing::Mem(m) => {
                 let m = m.read().unwrap_or_else(std::sync::PoisonError::into_inner);
                 let src = m
@@ -168,9 +182,12 @@ impl LogFile {
     fn sync(&self) -> Result<()> {
         if self.dirty.swap(false, Ordering::AcqRel) {
             if let Backing::File(f) = &self.backing {
-                if let Err(e) = f.sync_data() {
+                if let Err(e) = self
+                    .check(crate::faults::Op::Sync)
+                    .and_then(|()| f.sync_data().map_err(io))
+                {
                     self.dirty.store(true, Ordering::Release);
-                    return Err(io(e));
+                    return Err(e);
                 }
             }
         }
@@ -181,6 +198,7 @@ impl LogFile {
         match &self.backing {
             Backing::File(f) => {
                 if f.metadata().map_err(io)?.len() > len {
+                    self.check(crate::faults::Op::SetLen)?;
                     f.set_len(len).map_err(io)?;
                     f.sync_all().map_err(io)?;
                 }

@@ -1,0 +1,40 @@
+name: Soak
+
+# Every night: the crash test at length (the server killed under writes, 100 times, with a
+# new seed each night), on Linux and macOS. `make test` runs it 4 times.
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: "kills per run"
+        default: "100"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  crash:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: crash test
+        env:
+          CRASH_ROUNDS: ${{ inputs.rounds || '100' }}
+          CRASH_DOCS: "200"
+          CRASH_SEED: ${{ github.run_id }}
+        run: |
+          echo "seed $CRASH_SEED (CRASH_SEED=$CRASH_SEED repeats this run's documents)"
+          cargo test --release --locked -p loungedb --test crash -- --nocapture
