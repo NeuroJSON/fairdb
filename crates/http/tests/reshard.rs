@@ -236,3 +236,51 @@ async fn split_a_database_while_writing() {
         .unwrap_or(true));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// What resharding refuses: bad states and reasons, unknown nodes and shards, a database
+/// in memory, and jobs or states of jobs that are not there.
+#[tokio::test]
+async fn reshard_refusals() {
+    let app = router(Couch::in_memory());
+    ok(&app, "PUT", "/m", None).await;
+    for (method, path, body, status) in [
+        ("PUT", "/_reshard/state", json!({"state": "paused"}), 400),
+        ("PUT", "/_reshard/state", json!({"state": "stopped", "reason": 3}), 400),
+        ("POST", "/_reshard/jobs", json!({"type": "split", "db": "m"}), 400),
+        (
+            "POST",
+            "/_reshard/jobs",
+            json!({"type": "split", "db": "m", "node": "nobody@nowhere"}),
+            400,
+        ),
+        (
+            "POST",
+            "/_reshard/jobs",
+            json!({"type": "split", "shard": "shards/zzz/m.1"}),
+            400,
+        ),
+        ("PUT", "/_reshard/jobs/nope/state", json!({"state": "stopped"}), 404),
+        ("GET", "/_reshard/jobs/nope", json!(null), 404),
+        ("DELETE", "/_reshard/jobs/nope", json!(null), 404),
+        ("DELETE", "/_reshard", json!(null), 405),
+        ("POST", "/_reshard/state", json!({}), 405),
+        ("PUT", "/_reshard/jobs", json!({}), 405),
+        ("GET", "/_reshard/nonesuch", json!(null), 404),
+    ] {
+        let b = if body.is_null() { None } else { Some(body.clone()) };
+        let (s, v) = call(&app, method, path, b).await;
+        assert_eq!(s, status, "{method} {path} {body}: {v}");
+    }
+    // a state with a reason
+    let (s, _) = call(
+        &app,
+        "PUT",
+        "/_reshard/state",
+        Some(json!({"state": "stopped", "reason": "maintenance"})),
+    )
+    .await;
+    assert_eq!(s, 200);
+    let v = ok(&app, "GET", "/_reshard/state", None).await;
+    assert_eq!(v["reason"], "maintenance", "{v}");
+    ok(&app, "PUT", "/_reshard/state", Some(json!({"state": "running"}))).await;
+}

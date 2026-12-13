@@ -402,3 +402,100 @@ fn names_of(v: &Value) -> Vec<String> {
         .map(|d| d["_id"].as_str().unwrap().to_string())
         .collect()
 }
+
+/// Deleting indexes by kind, the text index that must be named, folder conditions'
+/// parameters, and indexed fields holding array data (shown from the whole document).
+#[tokio::test]
+async fn find_index_edges() {
+    let app = lounge_http::router(lounge_http::Couch::in_memory());
+    let call = |m: &'static str, p: String, b: Option<serde_json::Value>| {
+        let app = app.clone();
+        async move {
+            let req = axum::http::Request::builder()
+                .method(m)
+                .uri(p)
+                .header("content-type", "application/json")
+                .body(b.map_or(axum::body::Body::empty(), |v| axum::body::Body::from(v.to_string())))
+                .unwrap();
+            let resp = tower::ServiceExt::oneshot(app, req).await.unwrap();
+            let s = resp.status().as_u16();
+            let b = http_body_util::BodyExt::collect(resp.into_body())
+                .await
+                .unwrap()
+                .to_bytes();
+            (
+                s,
+                serde_json::from_slice::<serde_json::Value>(&b).unwrap_or(serde_json::Value::Null),
+            )
+        }
+    };
+    use serde_json::json;
+    call("PUT", "/db".into(), None).await;
+    for i in 0..4 {
+        let d = json!({"_id": format!("f/{}/d{i}", i % 2), "tag": "x", "n": i,
+                       "vol": {"_ArrayType_": "uint8", "_ArraySize_": [3], "_ArrayData_": [i, 2, 3]}});
+        call("POST", "/db".into(), Some(d)).await;
+    }
+    // indexed fields holding array data: shown from the whole document
+    call(
+        "POST",
+        "/db/_index".into(),
+        Some(json!({"index": {"fields": ["tag", "n"]}, "ddoc": "j", "name": "j"})),
+    )
+    .await;
+    let (s, v) = call(
+        "POST",
+        "/db/_find".into(),
+        Some(
+            json!({"selector": {"tag": "x", "n": {"$gte": 0}}, "fields": ["_id", "vol"], "limit": 2, "use_index": "j"}),
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["docs"].as_array().unwrap().len(), 2);
+    assert!(v["docs"][0]["vol"].is_object(), "{v}");
+    let (s, v) = call(
+        "POST",
+        "/db/_find".into(),
+        Some(json!({"selector": {"n": {"$gte": 0}}, "fields": ["vol"]})),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert!(v["docs"][0]["vol"].is_object(), "{v}");
+    // folders: a delimiter and depth; refused forms
+    let (s, v) = call(
+        "POST",
+        "/db/_find".into(),
+        Some(json!({"selector": {}, "folder": "f", "delimiter": "/", "depth": 2, "fields": ["_id"]})),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["docs"].as_array().unwrap().len(), 4, "{v}");
+    for bad in [
+        json!({"selector": {}, "folder": "f", "delimiter": ""}),
+        json!({"selector": {}, "folder": "f", "depth": 0}),
+        json!({"selector": {}, "folder": "f", "depth": "x"}),
+    ] {
+        let (s, v) = call("POST", "/db/_find".into(), Some(bad.clone())).await;
+        assert_eq!(s, 400, "{bad}: {v}");
+    }
+    // two text indexes: $text must name one
+    for n in ["t1", "t2"] {
+        call(
+            "POST",
+            "/db/_index".into(),
+            Some(json!({"type": "text", "ddoc": n, "name": n, "index": {}})),
+        )
+        .await;
+    }
+    let (s, v) = call("POST", "/db/_find".into(), Some(json!({"selector": {"$text": "x"}}))).await;
+    assert_eq!((s, v["error"].as_str()), (400, Some("multiple_text_indexes")), "{v}");
+    // deleting by kind: text, json; a kind or index not there; methods
+    assert_eq!(call("DELETE", "/db/_index/t1/text/t1".into(), None).await.0, 200);
+    assert_eq!(call("DELETE", "/db/_index/_design/j/json/j".into(), None).await.0, 200);
+    assert_eq!(call("DELETE", "/db/_index/t2/nouveau/t2".into(), None).await.0, 404);
+    assert_eq!(call("DELETE", "/db/_index/t2/other/t2".into(), None).await.0, 404);
+    assert_eq!(call("DELETE", "/db/_index/nope/json/x".into(), None).await.0, 404);
+    assert_eq!(call("GET", "/db/_index/t2/text/t2".into(), None).await.0, 405);
+    assert_eq!(call("PUT", "/db/_index".into(), None).await.0, 405);
+}
