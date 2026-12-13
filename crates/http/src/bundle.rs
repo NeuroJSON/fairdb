@@ -654,6 +654,9 @@ mod zip_tests {
                 "import zipfile,sys\nz=zipfile.ZipFile(sys.argv[1])\nassert z.testzip() is None\n{check}"
             ))
             .arg(&dir)
+            // UTF-8 output on Windows too (its console code page otherwise)
+            .env("PYTHONUTF8", "1")
+            .env("PYTHONIOENCODING", "utf-8")
             .output()
             .ok();
         let _ = std::fs::remove_file(&dir);

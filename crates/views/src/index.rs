@@ -470,12 +470,16 @@ impl Workers {
         use std::sync::atomic::Ordering;
         let budget = view_threads();
         let want = (pending.div_ceil(CHANGES_PER_WORKER) as usize).clamp(1, budget);
-        let mut got = 1;
-        let _ = WORKERS.fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-            got = want.min(budget.saturating_sub(used)).max(1);
-            Some(used + got)
-        });
-        Workers(got)
+        // (a compare-exchange loop: fetch_update is deprecated in newer Rust, and its
+        // replacement is not in the workspace's rust-version)
+        let mut used = WORKERS.load(Ordering::Acquire);
+        loop {
+            let got = want.min(budget.saturating_sub(used)).max(1);
+            match WORKERS.compare_exchange_weak(used, used + got, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return Workers(got),
+                Err(now) => used = now,
+            }
+        }
     }
 }
 

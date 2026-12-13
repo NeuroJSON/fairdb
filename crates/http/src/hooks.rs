@@ -169,6 +169,9 @@ struct State {
     last_error: Option<String>,
     last_delivery: Option<SystemTime>,
     retry_at: Option<Instant>,
+    /// Moves made through `POST /{db}/_hooks/{ddoc}/{name}?since=` (a round that began
+    /// before one does not save where it got to).
+    moves: u64,
 }
 
 /// The hooks' runner.
@@ -181,6 +184,8 @@ pub(crate) struct Hooks {
     state: Mutex<HashMap<(String, String), State>>,
     /// Whether the databases on disk were looked at since the start.
     scanned: std::sync::atomic::AtomicBool,
+    /// Held to save a checkpoint: a move and a round's save do not cross.
+    saving: Mutex<()>,
 }
 
 impl Hooks {
@@ -420,9 +425,20 @@ fn run_hook(c: &Couch, db: &str, h: &DbHandle, hook: &Hook, client: &reqwest::bl
     if !allowed(c, &hook.url) {
         return fail(format!("{} is not in [hooks] allowed_hosts", hook.url));
     }
+    let moves = c.hooks.state(db, &key).moves;
     let mut since = match checkpoint(h, hook) {
         Ok(s) => s,
         Err(e) => return fail(e.reason),
+    };
+    // saves where the round got to, unless the hook was moved since it began (the next
+    // round starts from there)
+    let keep = |next: &SeqVec, total: u64| -> Result<bool, ApiError> {
+        let _one = c.hooks.saving.lock().unwrap_or_else(|e| e.into_inner());
+        if c.hooks.state(db, &key).moves != moves {
+            return Ok(false);
+        }
+        save(h, hook, next, total)?;
+        Ok(true)
     };
     for _ in 0..ROUNDS {
         let (results, next, more) = match collect(h, hook, &since) {
@@ -442,8 +458,10 @@ fn run_hook(c: &Couch, db: &str, h: &DbHandle, hook: &Hook, client: &reqwest::bl
                 return fail(e);
             }
             let total = delivered_so_far(h, hook) + n;
-            if let Err(e) = save(h, hook, &next, total) {
-                return fail(e.reason);
+            match keep(&next, total) {
+                Ok(true) => {}
+                Ok(false) => return false,
+                Err(e) => return fail(e.reason),
             }
             c.hooks.set_state(db, &key, |s| {
                 s.delivered += n;
@@ -455,8 +473,10 @@ fn run_hook(c: &Couch, db: &str, h: &DbHandle, hook: &Hook, client: &reqwest::bl
             });
         } else if next != since {
             let total = delivered_so_far(h, hook);
-            if let Err(e) = save(h, hook, &next, total) {
-                return fail(e.reason);
+            match keep(&next, total) {
+                Ok(true) => {}
+                Ok(false) => return false,
+                Err(e) => return fail(e.reason),
             }
         }
         since = next;
@@ -610,7 +630,11 @@ pub fn hooks_req(couch: &Couch, h: &DbHandle, db: &str, rest: &[&str], req: &Req
                     SinceVec::Now => h.db.seq()?,
                 },
             };
-            save(h, &hook, &since, delivered_so_far(h, &hook))?;
+            {
+                let _one = couch.hooks.saving.lock().unwrap_or_else(|e| e.into_inner());
+                save(h, &hook, &since, delivered_so_far(h, &hook))?;
+                couch.hooks.set_state(db, &hook.key(), |st| st.moves += 1);
+            }
             couch.hooks.set_state(db, &hook.key(), |st| {
                 st.failures = 0;
                 st.retry_at = None;
