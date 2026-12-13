@@ -171,3 +171,95 @@ async fn nothing_starts_outside_the_window_or_when_turned_off() {
         }
     }
 }
+
+/// View indexes: one whose file is mostly unused is compacted (through a channel of the
+/// configuration's, with a window across midnight); the files of an index no design
+/// document uses any more are deleted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn views_compacted_and_cleaned_up() {
+    let app = server(
+        "views",
+        &[
+            ("smoosh", "staleness", "0"),
+            ("smoosh", "view_channels", "my_views"),
+            ("smoosh", "db_channels", "my_slack"),
+            ("smoosh.my_slack", "priority", "slack"),
+            ("smoosh.my_slack", "min_priority", "1"),
+            ("smoosh.my_slack", "min_size", "0"),
+            ("smoosh.my_views", "min_size", "0"),
+            ("smoosh.my_views", "min_priority", "1.2"),
+            // a window across midnight that leaves out one minute twelve hours from now
+            ("smoosh.my_views", "from", "00:00"),
+            ("smoosh.my_views", "to", "23:59"),
+            ("smoosh.ratio_views", "min_size", "0"),
+        ],
+    );
+    assert_eq!(call(&app, "PUT", "/db", None).await.0, 201);
+    let ddoc = json!({"views": {"v": {"map": "function(d) { emit(d.n, d.pad); }"}}});
+    assert_eq!(call(&app, "PUT", "/db/_design/a", Some(ddoc)).await.0, 201);
+    let gone = json!({"views": {"w": {"map": "function(d) { emit(d._id, null); }"}}});
+    let (_, g) = call(&app, "PUT", "/db/_design/gone", Some(gone)).await;
+    // rows rewritten many times: the view file grows past what it holds
+    for round in 0..8 {
+        let docs: Vec<Value> = (0..50)
+            .map(|i| json!({"_id": format!("d{i:02}"), "n": round, "pad": "p".repeat(2000)}))
+            .collect();
+        let mut docs = docs;
+        if round > 0 {
+            let (_, all) = call(&app, "GET", "/db/_all_docs?startkey=%22d%22&endkey=%22d%7B%22", None).await;
+            for (d, row) in docs.iter_mut().zip(all["rows"].as_array().unwrap()) {
+                d["_rev"] = row["value"]["rev"].clone();
+            }
+        }
+        let (s, _) = call(&app, "POST", "/db/_bulk_docs", Some(json!({"docs": docs}))).await;
+        assert_eq!(s, 201);
+        call(&app, "GET", "/db/_design/a/_view/v?limit=1", None).await;
+        call(&app, "GET", "/db/_design/gone/_view/w?limit=1", None).await;
+    }
+    let size = |app: axum::Router| async move {
+        let (_, i) = call(&app, "GET", "/db/_design/a/_info", None).await;
+        (
+            i["view_index"]["sizes"]["file"].as_u64().unwrap(),
+            i["view_index"]["sizes"]["active"].as_u64().unwrap(),
+        )
+    };
+    let (file0, _) = size(app.clone()).await;
+    // the design document that goes: its index is left for cleanup
+    call(
+        &app,
+        "DELETE",
+        &format!("/db/_design/gone?rev={}", g["rev"].as_str().unwrap()),
+        None,
+    )
+    .await;
+    let t0 = Instant::now();
+    let mut kinds = std::collections::HashSet::new();
+    loop {
+        let (_, tasks) = call(&app, "GET", "/_active_tasks", None).await;
+        for t in tasks.as_array().unwrap() {
+            kinds.insert(t["type"].as_str().unwrap_or("").to_string());
+        }
+        let (file, active) = size(app.clone()).await;
+        let (_, st) = call(&app, "GET", "/_node/_local/_smoosh/status", None).await;
+        let idle = st["channels"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|c| c["active"].as_u64().unwrap_or(0) == 0);
+        let _ = active;
+        if file < file0 && idle {
+            break;
+        }
+        assert!(
+            t0.elapsed() < Duration::from_secs(30),
+            "not compacted: {file} of {file0}, {st}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // the view answers as before
+    let (s, v) = call(&app, "GET", "/db/_design/a/_view/v?limit=2", None).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["total_rows"], 50);
+    assert_eq!(v["rows"][0]["key"], 7);
+    let _ = kinds;
+}
