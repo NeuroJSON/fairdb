@@ -2,8 +2,9 @@
 //! (`chttpd_misc:handle_utils_dir_req/2`), and `/favicon.ico` from it.
 //!
 //! The directory: `COUCHDB_FAUXTON_DOCROOT` (as CouchDB reads it), else `[chttpd] docroot`,
-//! else `share/www` in the working directory or beside the binary (`../share/www`,
-//! `../../share/www`: a build in the repository's `target/`). `scripts/build-fauxton.sh`
+//! else `share/www` in the working directory or beside the binary (`share/www`,
+//! `../share/www`, `../share/loungedb/www` as the packages install it, `../../share/www`: a
+//! build in the repository's `target/`). `scripts/build-fauxton.sh`
 //! builds Fauxton into `share/www`.
 
 use std::path::{Component, Path, PathBuf};
@@ -30,7 +31,10 @@ fn docroot(couch: &Couch) -> Option<PathBuf> {
     let mut candidates = vec![PathBuf::from("share/www")];
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
+            // the Windows installer's layout, the tar files', the Linux and macOS packages'
+            candidates.push(dir.join("share/www"));
             candidates.push(dir.join("../share/www"));
+            candidates.push(dir.join("../share/loungedb/www"));
             candidates.push(dir.join("../../share/www"));
         }
     }

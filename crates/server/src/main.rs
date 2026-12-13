@@ -244,8 +244,27 @@ async fn serve() {
         dir.display(),
         if party { ", admin party: no authentication" } else { "" }
     );
+    // SIGINT (Ctrl-C), and SIGTERM (systemd, launchd, docker stop) where there are signals
     let shutdown = async {
-        let _ = tokio::signal::ctrl_c().await;
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{signal, SignalKind};
+            match signal(SignalKind::terminate()) {
+                Ok(mut term) => {
+                    tokio::select! {
+                        _ = tokio::signal::ctrl_c() => {}
+                        _ = term.recv() => {}
+                    }
+                }
+                Err(_) => {
+                    let _ = tokio::signal::ctrl_c().await;
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+        }
     };
     run(listener, router(couch), header_timeout, shutdown).await;
 }

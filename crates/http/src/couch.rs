@@ -293,6 +293,12 @@ impl Couch {
                         _ => {
                             let u = couch.new_uuid();
                             std::fs::write(&p, &u)?;
+                            // the secret signs session cookies: its owner's only
+                            #[cfg(unix)]
+                            {
+                                use std::os::unix::fs::PermissionsExt;
+                                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600))?;
+                            }
                             Ok(u)
                         }
                     }

@@ -62,6 +62,16 @@ fn serves_and_shuts_down() {
         assert!(ok.success());
         let status = child.wait().unwrap();
         assert!(status.success(), "{status:?}");
+        // and on SIGTERM, as service managers stop it
+        let (mut child, addr) = start(&dir, &["--admin", "adm:pw"]);
+        assert!(get(&addr, "/_up").contains("\"ok\""));
+        let ok = Command::new("kill")
+            .args(["-TERM", &child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let status = child.wait().unwrap();
+        assert!(status.success(), "{status:?}");
     }
     #[cfg(not(unix))]
     {
