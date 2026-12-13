@@ -220,3 +220,57 @@ async fn large_documents_index_member_by_member() {
     assert_eq!(s, 200, "{v}");
     assert_eq!(v["docs"].as_array().unwrap().len(), 4, "{v}");
 }
+
+/// The shard map (`/_node/_local/_dbs`): listed and read, malformed changes refused; a
+/// database's shards and a shard sync.
+#[tokio::test]
+async fn shard_maps() {
+    let d = Dir::new("shardmap");
+    let app = server(&d);
+    assert_eq!(call(&app, "PUT", "/db?q=4", None).await.0, 201);
+    assert_eq!(call(&app, "PUT", "/one", None).await.0, 201);
+    let (s, v) = call(&app, "GET", "/_node/_local/_dbs", None).await;
+    assert_eq!(s, 200, "{v}");
+    assert!(v["rows"].as_array().unwrap().iter().any(|r| r["id"] == "db"), "{v}");
+    let (s, map) = call(&app, "GET", "/_node/_local/_dbs/db", None).await;
+    assert_eq!(s, 200, "{map}");
+    assert_eq!(map["by_range"].as_object().unwrap().len(), 4, "{map}");
+    let ranges: Vec<String> = map["by_range"].as_object().unwrap().keys().cloned().collect();
+    let with = |f: &dyn Fn(&mut Value)| {
+        let mut m = map.clone();
+        f(&mut m);
+        m
+    };
+    for (body, status) in [
+        (
+            with(&|m| m["by_range"] = json!({"00000000-7fffffff": ["node1@127.0.0.1"]})),
+            400,
+        ),
+        (with(&|m| m["by_range"][&ranges[0]] = json!([])), 400),
+        (with(&|m| m["by_range"][&ranges[0]] = json!(["nobody@nowhere"])), 400),
+        (with(&|m| m["shard_suffix"] = json!([46, 49])), 400),
+        (with(&|m| m["_rev"] = json!("1-00000000000000000000000000000000")), 409),
+    ] {
+        let (s, v) = call(&app, "PUT", "/_node/_local/_dbs/db", Some(body)).await;
+        assert_eq!(s, status, "{v}");
+    }
+    assert_eq!(
+        call(&app, "PUT", "/_node/_local/_dbs/nodb", Some(map.clone())).await.0,
+        404
+    );
+    assert_eq!(call(&app, "GET", "/_node/_local/_dbs/nodb", None).await.0, 404);
+    assert_eq!(call(&app, "DELETE", "/_node/_local/_dbs/db", None).await.0, 405);
+    assert_eq!(call(&app, "POST", "/_node/_local/_dbs", Some(json!({}))).await.0, 405);
+    assert_eq!(call(&app, "GET", "/_node/_local/_dbs/a/b", None).await.0, 404);
+    // the same map again is accepted
+    let (s, v) = call(&app, "PUT", "/_node/_local/_dbs/db", Some(map.clone())).await;
+    assert!(s == 200 || s == 201, "{v}");
+    // shards of each database; a sync
+    let (_, v) = call(&app, "GET", "/db/_shards", None).await;
+    assert_eq!(v["shards"].as_object().unwrap().len(), 4, "{v}");
+    let (_, v) = call(&app, "GET", "/one/_shards/some/doc", None).await;
+    assert_eq!(v["range"], "00000000-ffffffff", "{v}");
+    assert_eq!(call(&app, "POST", "/db/_sync_shards", Some(json!({}))).await.0, 202);
+    assert_eq!(call(&app, "GET", "/db/_sync_shards", None).await.0, 405);
+    assert_eq!(call(&app, "PUT", "/db/_shards", None).await.0, 405);
+}

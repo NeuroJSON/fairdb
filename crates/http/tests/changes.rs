@@ -236,3 +236,140 @@ async fn replication_endpoints() {
     assert_eq!(r[3]["docs"][0]["error"]["error"], "not_found");
     assert_eq!(r[3]["id"], "gone");
 }
+
+/// Reads a streamed answer for `ms` milliseconds, then leaves.
+async fn stream_for(app: &axum::Router, path: &str, accept: Option<&str>, ms: u64) -> Vec<u8> {
+    use http_body_util::BodyExt as _;
+    let mut b = axum::http::Request::builder().method("GET").uri(path);
+    if let Some(a) = accept {
+        b = b.header("accept", a);
+    }
+    let resp = tower::ServiceExt::oneshot(app.clone(), b.body(axum::body::Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let mut body = resp.into_body();
+    let mut out = Vec::new();
+    let end = tokio::time::Instant::now() + std::time::Duration::from_millis(ms);
+    while let Ok(Some(Ok(f))) = tokio::time::timeout_at(end, body.frame()).await {
+        if let Ok(d) = f.into_data() {
+            out.extend_from_slice(&d);
+        }
+    }
+    out
+}
+
+/// Refused parameters, filters that fail, BJData rows with times and deletions, and the
+/// heartbeats of each feed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn changes_edges_and_heartbeats() {
+    let app = router(Couch::in_memory());
+    call(&app, "PUT", "/db", None).await;
+    for i in 0..3 {
+        call(&app, "PUT", &format!("/db/d{i}"), Some(json!({"n": i}))).await;
+    }
+    let (_, d2) = call(&app, "GET", "/db/d2", None).await;
+    call(
+        &app,
+        "DELETE",
+        &format!("/db/d2?rev={}", d2["_rev"].as_str().unwrap()),
+        None,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        "/db/_design/f",
+        Some(
+            json!({"filters": {"boom": "function(doc, req) { if (doc.n == 1) throw 'no'; return true; }",
+                                "bad": "function(doc, req) { return doc.nonesuch.x; }"}}),
+        ),
+    )
+    .await;
+    // refused
+    assert_eq!(call(&app, "GET", "/db/_changes?style=some", None).await.0, 400);
+    assert_eq!(
+        call(&app, "GET", "/db/_changes?filter=_doc_ids&doc_ids=%22d0%22", None)
+            .await
+            .0,
+        400
+    );
+    assert_eq!(call(&app, "PUT", "/db/_changes", None).await.0, 405);
+    // a filter that throws fails the request, as CouchDB's filter.js (no catch) does
+    for f in ["f/boom", "f/bad"] {
+        let (s, v) = call(&app, "GET", &format!("/db/_changes?filter={f}"), None).await;
+        assert_eq!((s, v["error"].as_str()), (500, Some("os_process_error")), "{f}: {v}");
+    }
+    // a selector: deleted documents are not matched
+    let (_, v) = call(
+        &app,
+        "POST",
+        "/db/_changes?filter=_selector",
+        Some(json!({"selector": {"n": {"$gte": 0}}})),
+    )
+    .await;
+    assert_eq!(v["results"].as_array().unwrap().len(), 2, "{v}");
+    // BJData rows: times, and a deleted document's doc
+    let b = stream_for(
+        &app,
+        "/db/_changes?times=true&include_docs=true",
+        Some("application/bjdata"),
+        2000,
+    )
+    .await;
+    let v = serde_json::Value::from(&lounge_bjdata::decode(&b).unwrap());
+    let rows = v["results"].as_array().unwrap();
+    assert!(rows.iter().all(|r| r["time"].is_string()), "{v}");
+    let del = rows.iter().find(|r| r["id"] == "d2").unwrap();
+    assert_eq!(del["deleted"], true);
+    assert_eq!(del["doc"]["_deleted"], true, "{v}");
+    // heartbeats: eventsource with and without sequences; continuous in JSON and BJData
+    let t =
+        String::from_utf8(stream_for(&app, "/db/_changes?feed=eventsource&since=now&heartbeat=50", None, 300).await)
+            .unwrap();
+    assert!(t.contains("event: heartbeat\ndata: \n\n"), "{t}");
+    let t = String::from_utf8(
+        stream_for(
+            &app,
+            "/db/_changes?feed=eventsource&since=0&limit=1&heartbeat=50&heartbeat_seq=true",
+            None,
+            300,
+        )
+        .await,
+    )
+    .unwrap();
+    assert!(t.contains("data: {"), "{t}");
+    let t = String::from_utf8(
+        stream_for(
+            &app,
+            "/db/_changes?feed=continuous&since=now&heartbeat=50&heartbeat_seq=true",
+            None,
+            300,
+        )
+        .await,
+    )
+    .unwrap();
+    assert!(t.contains("\"id\":null"), "{t}");
+    let t = String::from_utf8(stream_for(&app, "/db/_changes?feed=continuous&since=now&heartbeat=50", None, 300).await)
+        .unwrap();
+    assert!(t.starts_with('\n'), "{t:?}");
+    let b = stream_for(
+        &app,
+        "/db/_changes?feed=continuous&since=now&heartbeat=50&heartbeat_seq=true",
+        Some("application/bjdata"),
+        300,
+    )
+    .await;
+    let vals = lounge_bjdata::decode_all(&b, &Default::default()).unwrap();
+    assert!(
+        !vals.is_empty() && vals.iter().all(|v| matches!(v, lounge_jvalue::JValue::Object(_))),
+        "{b:?}"
+    );
+    let b = stream_for(
+        &app,
+        "/db/_changes?feed=continuous&since=now&heartbeat=50",
+        Some("application/bjdata"),
+        300,
+    )
+    .await;
+    assert!(!b.is_empty() && b.iter().all(|c| *c == b'N'), "{b:?}");
+}
