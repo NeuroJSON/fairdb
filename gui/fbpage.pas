@@ -28,6 +28,14 @@ type
     function ServerInfo: TFbServerInfo;
     procedure OpenDatabase(const ADb: string);
     procedure OpenDocument(const ADb, AId: string);
+    { A database's page showing only the documents under AFolder ('sub-01/'). }
+    procedure OpenFolder(const ADb, AFolder: string);
+    { A new document's page, for ADb. }
+    procedure NewDocument(const ADb: string);
+    { Documents of ADb were written or deleted: its pages read their lists again. }
+    procedure DocumentsChanged(const ADb: string);
+    { Closes APage (after it was asked whether it may). }
+    procedure ClosePage(APage: TTabSheet);
     { The databases were created or deleted: the navigator lists them again. }
     procedure DatabasesChanged;
     procedure Say(const AText: string);
@@ -48,6 +56,8 @@ type
     function AddButton(const ACaption, AHint: string; AClick: TNotifyEvent): TButton;
     { Puts AControl on the bar after what is there. }
     procedure AddToBar(AControl: TControl);
+    { A page whose key changes (a new document, once saved, is that document). }
+    procedure SetKey(const AKey: string);
     function Ask(const AMethod, APath: string; AOnDone: TFbDoneEvent;
       const ABody: RawByteString = ''; ATag: PtrInt = 0): TFbRequest;
   public
@@ -58,6 +68,8 @@ type
     procedure Reload; virtual; abstract;
     { The page became the one shown: it tells the inspector about itself. }
     procedure Shown; virtual;
+    { Whether the page may close: one with edits not saved asks first. }
+    function CanClose: Boolean; virtual;
     property Key: string read FKey;
   end;
 
@@ -87,6 +99,16 @@ end;
 
 procedure TFbPage.Shown;
 begin
+end;
+
+function TFbPage.CanClose: Boolean;
+begin
+  Result := True;
+end;
+
+procedure TFbPage.SetKey(const AKey: string);
+begin
+  FKey := AKey;
 end;
 
 function TFbPage.AddButton(const ACaption, AHint: string; AClick: TNotifyEvent): TButton;

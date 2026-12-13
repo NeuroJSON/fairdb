@@ -46,6 +46,38 @@ type
   end;
   TFbDocRows = array of TFbDocRow;
 
+  { A folder listing (FairDB's GET /<db>/_tree/<folder>/). }
+  TFbFolder = record
+    Name: string;            // 'sub-01'
+    Path: string;            // 'study1/sub-01/'
+    Docs: Int64;             // documents under it, at any depth (-1 when not counted)
+  end;
+  TFbFolders = array of TFbFolder;
+
+  { One revision of a document's history (?revs_info=true). }
+  TFbRevInfo = record
+    Rev: string;
+    Status: string;          // available, missing, deleted
+  end;
+  TFbRevInfos = array of TFbRevInfo;
+
+  { One attachment, from a document's _attachments. }
+  TFbAttachment = record
+    Name: string;
+    ContentType: string;
+    Length: Int64;
+    Digest: string;
+    RevPos: Integer;
+  end;
+  TFbAttachments = array of TFbAttachment;
+
+  { A line of a diff: ' ' same, '-' only in the old text, '+' only in the new. }
+  TFbDiffLine = record
+    Kind: Char;
+    Text: string;
+  end;
+  TFbDiff = array of TFbDiffLine;
+
 { Percent-encodes S for one path segment: everything but A-Z a-z 0-9 - _ . ~ is escaped,
   '/' included, so a database named "a/b" is one segment. }
 function FbEncode(const S: string): string;
@@ -60,6 +92,27 @@ function FbDocPath(const ADb, AId: string): string;
 { '/_node/_local/_config/<section>/<key>': one setting, which PUT (a JSON string) sets and
   the server saves in its local.ini; an admin made under section "admins" is saved hashed. }
 function FbConfigPath(const ASection, AKey: string): string;
+
+{ '/<db>/<doc>/<name>': an attachment; the '/' in its name stay slashes (a folder of
+  attachments), everything else is encoded. }
+function FbAttachmentPath(const ADb, AId, AName: string): string;
+
+{ '/<db>/_tree/<folder>' with each segment encoded; AFolder ends in '/' for a listing. }
+function FbTreePath(const ADb, AFolder: string): string;
+
+{ A content type for a file, by its extension; application/octet-stream when unknown. }
+function FbGuessType(const AFileName: string): string;
+
+{ The folders of a _tree listing (its documents are not needed by the navigator). }
+function FbParseFolders(AJson: TJSONData): TFbFolders;
+function FbParseRevsInfo(ADoc: TJSONData): TFbRevInfos;
+{ The revisions in a document's _conflicts (?conflicts=true). }
+function FbParseConflicts(ADoc: TJSONData): TStringArray;
+function FbParseAttachments(ADoc: TJSONData): TFbAttachments;
+
+{ The lines that differ between AOld and ANew (a longest-common-subsequence diff).  Texts
+  over AMaxLines lines each are compared as wholes: one '-' block and one '+' block. }
+function FbDiffLines(AOld, ANew: TStrings; AMaxLines: Integer = 4000): TFbDiff;
 
 { S as a JSON string, quotes included. }
 function FbJsonString(const S: string): string;
@@ -181,6 +234,206 @@ begin
   if not (AData is TJSONObject) then Exit;
   D := TJSONObject(AData).Find(AKey);
   if D is TJSONObject then Result := TJSONObject(D);
+end;
+
+function FbAttachmentPath(const ADb, AId, AName: string): string;
+var
+  Parts: TStringArray;
+  i: Integer;
+begin
+  Result := FbDocPath(ADb, AId);
+  Parts := AName.Split(['/']);
+  for i := 0 to High(Parts) do Result := Result + '/' + FbEncode(Parts[i]);
+end;
+
+function FbTreePath(const ADb, AFolder: string): string;
+var
+  Parts: TStringArray;
+  i: Integer;
+begin
+  Result := FbDbPath(ADb) + '/_tree/';
+  if AFolder = '' then Exit;
+  Parts := AFolder.Split(['/']);
+  for i := 0 to High(Parts) do
+  begin
+    if (i = High(Parts)) and (Parts[i] = '') then Break;
+    Result := Result + FbEncode(Parts[i]);
+    if i < High(Parts) then Result := Result + '/';
+  end;
+end;
+
+function FbGuessType(const AFileName: string): string;
+var
+  E: string;
+begin
+  E := LowerCase(ExtractFileExt(AFileName));
+  if (E = '.gz') and (LowerCase(ExtractFileExt(ChangeFileExt(AFileName, ''))) = '.nii') then
+    Exit('application/gzip');
+  case E of
+    '.json', '.jnii', '.jmsh', '.jdt', '.jdat': Result := 'application/json';
+    '.bjd', '.bnii', '.bmsh', '.jdb', '.bjdata': Result := 'application/bjdata';
+    '.txt', '.log', '.md', '.tsv', '.csv', '.m', '.py', '.c', '.h', '.ini', '.yml', '.yaml':
+      if E = '.csv' then Result := 'text/csv'
+      else if E = '.tsv' then Result := 'text/tab-separated-values'
+      else if E = '.md' then Result := 'text/markdown'
+      else Result := 'text/plain';
+    '.html', '.htm': Result := 'text/html';
+    '.xml': Result := 'application/xml';
+    '.png': Result := 'image/png';
+    '.jpg', '.jpeg': Result := 'image/jpeg';
+    '.gif': Result := 'image/gif';
+    '.svg': Result := 'image/svg+xml';
+    '.webp': Result := 'image/webp';
+    '.bmp': Result := 'image/bmp';
+    '.tif', '.tiff': Result := 'image/tiff';
+    '.pdf': Result := 'application/pdf';
+    '.zip': Result := 'application/zip';
+    '.gz': Result := 'application/gzip';
+    '.nii': Result := 'application/octet-stream';
+    '.mat', '.h5', '.hdf5', '.nc': Result := 'application/octet-stream';
+    else
+      Result := 'application/octet-stream';
+  end;
+end;
+
+function FbParseFolders(AJson: TJSONData): TFbFolders;
+var
+  A: TJSONData;
+  O: TJSONObject;
+  i, n: Integer;
+begin
+  Result := nil;
+  if not (AJson is TJSONObject) then Exit;
+  A := TJSONObject(AJson).Find('folders');
+  if not (A is TJSONArray) then Exit;
+  SetLength(Result, TJSONArray(A).Count);
+  n := 0;
+  for i := 0 to TJSONArray(A).Count - 1 do
+  begin
+    if not (TJSONArray(A)[i] is TJSONObject) then Continue;
+    O := TJSONObject(TJSONArray(A)[i]);
+    Result[n].Name := Str(O, 'name');
+    Result[n].Path := Str(O, 'path');
+    if O.Find('docs') <> nil then Result[n].Docs := Int(O, 'docs') else Result[n].Docs := -1;
+    Inc(n);
+  end;
+  SetLength(Result, n);
+end;
+
+function FbParseRevsInfo(ADoc: TJSONData): TFbRevInfos;
+var
+  A: TJSONData;
+  i: Integer;
+begin
+  Result := nil;
+  if not (ADoc is TJSONObject) then Exit;
+  A := TJSONObject(ADoc).Find('_revs_info');
+  if not (A is TJSONArray) then Exit;
+  SetLength(Result, TJSONArray(A).Count);
+  for i := 0 to TJSONArray(A).Count - 1 do
+    if TJSONArray(A)[i] is TJSONObject then
+    begin
+      Result[i].Rev := Str(TJSONObject(TJSONArray(A)[i]), 'rev');
+      Result[i].Status := Str(TJSONObject(TJSONArray(A)[i]), 'status');
+    end;
+end;
+
+function FbParseConflicts(ADoc: TJSONData): TStringArray;
+var
+  A: TJSONData;
+begin
+  Result := nil;
+  if not (ADoc is TJSONObject) then Exit;
+  A := TJSONObject(ADoc).Find('_conflicts');
+  Result := FbParseNames(A);
+end;
+
+function FbParseAttachments(ADoc: TJSONData): TFbAttachments;
+var
+  A: TJSONObject;
+  O: TJSONObject;
+  i: Integer;
+begin
+  Result := nil;
+  A := Obj(ADoc, '_attachments');
+  if A = nil then Exit;
+  SetLength(Result, A.Count);
+  for i := 0 to A.Count - 1 do
+  begin
+    Result[i].Name := A.Names[i];
+    if A.Items[i] is TJSONObject then
+    begin
+      O := TJSONObject(A.Items[i]);
+      Result[i].ContentType := Str(O, 'content_type');
+      Result[i].Length := Int(O, 'length');
+      Result[i].Digest := Str(O, 'digest');
+      Result[i].RevPos := Int(O, 'revpos');
+    end;
+  end;
+end;
+
+function FbDiffLines(AOld, ANew: TStrings; AMaxLines: Integer): TFbDiff;
+var
+  n, m, i, j, k: Integer;
+  L: array of array of Integer;
+
+  procedure Add(AKind: Char; const AText: string);
+  begin
+    Result[k].Kind := AKind;
+    Result[k].Text := AText;
+    Inc(k);
+  end;
+
+begin
+  Result := nil;
+  n := AOld.Count;
+  m := ANew.Count;
+  SetLength(Result, n + m);
+  k := 0;
+  if (n > AMaxLines) or (m > AMaxLines) then
+  begin
+    for i := 0 to n - 1 do Add('-', AOld[i]);
+    for j := 0 to m - 1 do Add('+', ANew[j]);
+    SetLength(Result, k);
+    Exit;
+  end;
+  { L[i][j]: the longest common subsequence of AOld[i..] and ANew[j..] }
+  SetLength(L, n + 1, m + 1);
+  for i := n - 1 downto 0 do
+    for j := m - 1 downto 0 do
+      if AOld[i] = ANew[j] then L[i][j] := L[i + 1][j + 1] + 1
+      else if L[i + 1][j] >= L[i][j + 1] then L[i][j] := L[i + 1][j]
+      else L[i][j] := L[i][j + 1];
+  i := 0;
+  j := 0;
+  while (i < n) and (j < m) do
+    if AOld[i] = ANew[j] then
+    begin
+      Add(' ', AOld[i]);
+      Inc(i);
+      Inc(j);
+    end
+    else if L[i + 1][j] >= L[i][j + 1] then
+    begin
+      Add('-', AOld[i]);
+      Inc(i);
+    end
+    else
+    begin
+      Add('+', ANew[j]);
+      Inc(j);
+    end;
+  while i < n do
+  begin
+    Add('-', AOld[i]);
+    Inc(i);
+  end;
+  while j < m do
+  begin
+    Add('+', ANew[j]);
+    Inc(j);
+  end;
+  SetLength(Result, k);
 end;
 
 function FbParseServerInfo(ARoot, ASession: TJSONData): TFbServerInfo;

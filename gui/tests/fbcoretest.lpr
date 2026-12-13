@@ -528,8 +528,69 @@ type
     end;
   end;
 
+  procedure TestDocHelpers;
+  var
+    J: TJSONData;
+    Revs: TFbRevInfos;
+    Atts: TFbAttachments;
+    Folders: TFbFolders;
+    A, B: TStringList;
+    D: TFbDiff;
+    Text: string;
+    i: Integer;
+  begin
+    Same(FbAttachmentPath('db', 'sub-01/anat', 'func/run 1/bold.nii.gz'),
+      '/db/sub-01%2Fanat/func/run%201/bold.nii.gz', 'attachment path keeps its folders');
+    Same(FbTreePath('db', 'study1/sub-01/'), '/db/_tree/study1/sub-01/', 'tree folder path');
+    Same(FbTreePath('db', ''), '/db/_tree/', 'tree root');
+    Same(FbTreePath('db', 'a b/c'), '/db/_tree/a%20b/c', 'tree doc path');
+    Same(FbGuessType('x.PNG'), 'image/png', 'png');
+    Same(FbGuessType('scan.nii.gz'), 'application/gzip', 'nii.gz');
+    Same(FbGuessType('a.jnii'), 'application/json', 'jnii');
+    Same(FbGuessType('noext'), 'application/octet-stream', 'unknown');
+
+    J := GetJSON('{"path":"","folders":[{"name":"s1","path":"s1/","docs":7},{"name":"s2","path":"s2/"}],"docs":[]}');
+    try
+      Folders := FbParseFolders(J);
+      Check((Length(Folders) = 2) and (Folders[0].Docs = 7) and (Folders[1].Docs = -1) and
+        (Folders[1].Path = 's2/'), 'folders parsed');
+    finally
+      J.Free;
+    end;
+    J := GetJSON('{"_id":"a","_rev":"3-c","_revs_info":[{"rev":"3-c","status":"available"},' +
+      '{"rev":"2-b","status":"missing"}],"_conflicts":["3-x"],' +
+      '"_attachments":{"f/a.txt":{"content_type":"text/plain","length":5,"digest":"md5-x","revpos":2,"stub":true}}}');
+    try
+      Revs := FbParseRevsInfo(J);
+      Check((Length(Revs) = 2) and (Revs[1].Status = 'missing'), 'revs_info parsed');
+      Check((Length(FbParseConflicts(J)) = 1) and (FbParseConflicts(J)[0] = '3-x'), 'conflicts');
+      Atts := FbParseAttachments(J);
+      Check((Length(Atts) = 1) and (Atts[0].Name = 'f/a.txt') and (Atts[0].Length = 5) and
+        (Atts[0].RevPos = 2), 'attachments parsed');
+    finally
+      J.Free;
+    end;
+
+    A := TStringList.Create;
+    B := TStringList.Create;
+    try
+      A.Text := 'a'#10'b'#10'c'#10'd';
+      B.Text := 'a'#10'c'#10'd'#10'e';
+      D := FbDiffLines(A, B);
+      Text := '';
+      for i := 0 to High(D) do Text := Text + D[i].Kind + D[i].Text + '|';
+      Same(Text, ' a|-b| c| d|+e|', 'line diff');
+      D := FbDiffLines(A, B, 2);
+      Check((Length(D) = 8) and (D[0].Kind = '-') and (D[7].Kind = '+'), 'large texts as wholes');
+    finally
+      A.Free;
+      B.Free;
+    end;
+  end;
+
 begin
   TestApi;
+  TestDocHelpers;
   TestProfiles;
   TestServer;
   TestFirstRun;

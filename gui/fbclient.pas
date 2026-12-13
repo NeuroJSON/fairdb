@@ -36,6 +36,7 @@ type
     Body: RawByteString;
     ContentType: string;      // of Body; application/json when there is one and this is ''
     Accept: string;           // application/json when ''
+    Headers: TStringArray;    // more request headers, 'Name: value'
     Owner: TObject;           // who asked (Forget drops what is on its way to it)
     OnDone: TFbDoneEvent;
     Tag: PtrInt;              // the caller's, untouched
@@ -377,6 +378,7 @@ var
   Start: QWord;
   URL, Why: string;
   E: TJSONData;
+  i: Integer;
 begin
   Start := GetTickCount64;
   URL := FBaseURL + ARequest.Path;
@@ -415,6 +417,10 @@ begin
     else Http.AddHeader('Accept', ARequest.Accept);
     if FUser <> '' then
       Http.AddHeader('Authorization', 'Basic ' + EncodeStringBase64(FUser + ':' + FPassword));
+    for i := 0 to High(ARequest.Headers) do
+      if Pos(':', ARequest.Headers[i]) > 1 then
+        Http.AddHeader(Trim(Copy(ARequest.Headers[i], 1, Pos(':', ARequest.Headers[i]) - 1)),
+          Trim(Copy(ARequest.Headers[i], Pos(':', ARequest.Headers[i]) + 1, MaxInt)));
     if ARequest.Body <> '' then
     begin
       Sent := TMemoryStream.Create;
@@ -482,10 +488,14 @@ begin
 end;
 
 function FbCurlCommand(AClient: TFbClient; ARequest: TFbRequest): string;
+var
+  i: Integer;
 begin
   Result := 'curl';
   if ARequest.Method <> 'GET' then Result := Result + ' -X ' + ARequest.Method;
   if AClient.User <> '' then Result := Result + ' -u ' + FbShellQuote(AClient.User);
+  for i := 0 to High(ARequest.Headers) do
+    Result := Result + ' -H ' + FbShellQuote(ARequest.Headers[i]);
   if ARequest.Body <> '' then
   begin
     if ARequest.ContentType = '' then

@@ -17,13 +17,14 @@ unit fbdbpage;
 interface
 
 uses
-  Classes, SysUtils, Controls, ComCtrls, ExtCtrls, StdCtrls, Forms, LCLType, Graphics,
-  fbpage, fbclient, fbapi;
+  Classes, SysUtils, Controls, ComCtrls, ExtCtrls, StdCtrls, Forms, LCLType, Graphics, Dialogs,
+  fpjson, fbpage, fbclient, fbapi;
 
 type
   TFbDatabasePage = class(TFbPage)
   private
     FDb: string;
+    FFolder: string;          // 'sub-01/' on a folder's page, '' on the database's
     FInfo: TFbDbInfo;
     FPrefix: TEdit;
     FList: TListView;
@@ -44,13 +45,26 @@ type
     procedure PrefixKey(Sender: TObject; var AKey: Word; Shift: TShiftState);
     procedure ListKeyDown(Sender: TObject; var AKey: Word; Shift: TShiftState);
     procedure UpdateWhere;
+    procedure NewClick(Sender: TObject);
+    procedure DeleteDocsClick(Sender: TObject);
+    procedure MoveFolderClick(Sender: TObject);
+    procedure DeleteFolderClick(Sender: TObject);
+    procedure GotBulkDeleted(R: TFbRequest);
+    procedure GotFolderMoved(R: TFbRequest);
+    procedure GotFolderDeleted(R: TFbRequest);
+    function Prefix: string;
   public
-    constructor CreateFor(AOwner: TPageControl; AHost: IFbHost; const ADb: string);
+    { The database's page, or with AFolder ('sub-01/') a page of the documents under it. }
+    constructor CreateFor(AOwner: TPageControl; AHost: IFbHost; const ADb: string;
+      const AFolder: string = '');
+    { Deletes the selected documents (asks first). }
+    procedure DeleteSelected;
     procedure Reload; override;
     procedure Shown; override;
     { The rows shown (the self-test reads them). }
     property List: TListView read FList;
     property Db: string read FDb;
+    property Folder: string read FFolder;
   end;
 
 const
@@ -58,13 +72,23 @@ const
 
 implementation
 
-constructor TFbDatabasePage.CreateFor(AOwner: TPageControl; AHost: IFbHost; const ADb: string);
+constructor TFbDatabasePage.CreateFor(AOwner: TPageControl; AHost: IFbHost; const ADb: string;
+  const AFolder: string);
 var
   Col: TListColumn;
 begin
-  inherited CreatePage(AOwner, AHost, 'db:' + ADb, ADb);
+  if AFolder = '' then inherited CreatePage(AOwner, AHost, 'db:' + ADb, ADb)
+  else inherited CreatePage(AOwner, AHost, 'folder:' + ADb + #0 + AFolder, ADb + ': ' + AFolder);
   FDb := ADb;
+  FFolder := AFolder;
   AddButton('Open', 'Open the selected document (Enter)', @OpenClick);
+  AddButton('New document', 'Write a new document in this database', @NewClick);
+  AddButton('Delete...', 'Delete the selected documents (Delete)', @DeleteDocsClick);
+  if (FFolder <> '') and AHost.ServerInfo.IsFairDB then
+  begin
+    AddButton('Move folder...', 'Move every document under this folder to another', @MoveFolderClick);
+    AddButton('Delete folder...', 'Delete every document under this folder', @DeleteFolderClick);
+  end;
   FPrevBtn := AddButton('< Previous', 'The page before', @PrevClick);
   FNextBtn := AddButton('Next >', 'The next page', @NextClick);
   AddButton('Refresh', 'Read this page again (F5)', @ReloadClick);
@@ -87,6 +111,7 @@ begin
   FList.ViewStyle := vsReport;
   FList.ReadOnly := True;
   FList.RowSelect := True;
+  FList.MultiSelect := True;
   FList.OnDblClick := @OpenClick;
   FList.OnKeyDown := @ListKeyDown;
   Col := FList.Columns.Add;
@@ -140,7 +165,7 @@ begin
   { one more than shown, to know whether there is a next page; a page after the first
     starts at the last id of the one before, which it skips }
   Ask('GET', FbAllDocsPath(FDb, FStarts[FPage], FbDocsPerPage + 1, Ord(FPage > 0),
-    Trim(FPrefix.Text)), @GotRows);
+    Prefix), @GotRows);
 end;
 
 procedure TFbDatabasePage.GotRows(R: TFbRequest);
@@ -181,7 +206,7 @@ begin
   First := FPage * FbDocsPerPage + 1;
   if FList.Items.Count = 0 then
     FWhere.Caption := 'No documents'
-  else if Trim(FPrefix.Text) <> '' then
+  else if Prefix <> '' then
     FWhere.Caption := Format('%s to %s', [FbFormatCount(First),
       FbFormatCount(First + FList.Items.Count - 1)])
   else
@@ -234,7 +259,127 @@ begin
   begin
     OpenClick(Sender);
     AKey := 0;
+  end
+  else if AKey = VK_DELETE then
+  begin
+    DeleteSelected;
+    AKey := 0;
   end;
+end;
+
+function TFbDatabasePage.Prefix: string;
+begin
+  Result := FFolder + Trim(FPrefix.Text);
+end;
+
+procedure TFbDatabasePage.NewClick(Sender: TObject);
+begin
+  FHost.NewDocument(FDb);
+end;
+
+procedure TFbDatabasePage.DeleteDocsClick(Sender: TObject);
+begin
+  DeleteSelected;
+end;
+
+procedure TFbDatabasePage.DeleteSelected;
+var
+  Body: TJSONObject;
+  Docs: TJSONArray;
+  i, n: Integer;
+begin
+  n := FList.SelCount;
+  if n = 0 then
+  begin
+    FHost.Say('Select the documents to delete first');
+    Exit;
+  end;
+  if MessageDlg('Delete', Format('Delete the %d selected document(s) from "%s"?', [n, FDb]),
+    mtConfirmation, [mbYes, mbNo], 0) <> mrYes then Exit;
+  Body := TJSONObject.Create;
+  Docs := TJSONArray.Create;
+  Body.Add('docs', Docs);
+  try
+    for i := 0 to FList.Items.Count - 1 do
+      if FList.Items[i].Selected then
+        Docs.Add(TJSONObject.Create(['_id', FList.Items[i].Caption,
+          '_rev', FList.Items[i].SubItems[0], '_deleted', True]));
+    Ask('POST', FbDbPath(FDb) + '/_bulk_docs', @GotBulkDeleted, Body.AsJSON);
+  finally
+    Body.Free;
+  end;
+end;
+
+procedure TFbDatabasePage.GotBulkDeleted(R: TFbRequest);
+var
+  A: TJSONArray;
+  i, Bad: Integer;
+begin
+  if not R.Ok then
+  begin
+    MessageDlg('Delete', 'The server did not delete them: ' + R.Error + '.', mtError, [mbOK], 0);
+    Exit;
+  end;
+  Bad := 0;
+  A := R.JsonArray;
+  if A <> nil then
+    for i := 0 to A.Count - 1 do
+      if (A[i] is TJSONObject) and (TJSONObject(A[i]).Find('error') <> nil) then Inc(Bad);
+  if Bad = 0 then FHost.Say('Deleted')
+  else FHost.Say(Format('%d could not be deleted (changed meanwhile?)', [Bad]));
+  FHost.DocumentsChanged(FDb);
+end;
+
+procedure TFbDatabasePage.MoveFolderClick(Sender: TObject);
+var
+  Target: string;
+begin
+  Target := FFolder;
+  if not InputQuery('Move folder', Format('Move every document under "%s" to the folder:',
+    [FFolder]), Target) then Exit;
+  Target := Trim(Target);
+  if (Target = '') or (Target = FFolder) then Exit;
+  while (Target <> '') and (Target[Length(Target)] = '/') do SetLength(Target, Length(Target) - 1);
+  Ask('POST', FbTreePath(FDb, FFolder), @GotFolderMoved, '{"move_to":' + FbJsonString(Target) + '}');
+end;
+
+procedure TFbDatabasePage.GotFolderMoved(R: TFbRequest);
+begin
+  if not R.Ok then
+  begin
+    MessageDlg('Move folder', 'The server did not move it: ' + R.Error + '.', mtError, [mbOK], 0);
+    Exit;
+  end;
+  FHost.Say('Moved the folder');
+  FHost.DocumentsChanged(FDb);
+end;
+
+procedure TFbDatabasePage.DeleteFolderClick(Sender: TObject);
+var
+  Typed: string;
+begin
+  Typed := '';
+  if not InputQuery('Delete folder', Format('This deletes every document under "%s". ' +
+    'Type the folder''s name to delete it:', [FFolder]), Typed) then Exit;
+  if (Typed <> FFolder) and (Typed + '/' <> FFolder) then
+  begin
+    MessageDlg('Delete folder', 'The name typed is not the folder''s; nothing was deleted.',
+      mtInformation, [mbOK], 0);
+    Exit;
+  end;
+  Ask('DELETE', FbTreePath(FDb, FFolder) + '?recursive=true', @GotFolderDeleted);
+end;
+
+procedure TFbDatabasePage.GotFolderDeleted(R: TFbRequest);
+begin
+  if not R.Ok then
+  begin
+    MessageDlg('Delete folder', 'The server did not delete it: ' + R.Error + '.', mtError,
+      [mbOK], 0);
+    Exit;
+  end;
+  FHost.Say('Deleted the folder');
+  FHost.DocumentsChanged(FDb);
 end;
 
 end.

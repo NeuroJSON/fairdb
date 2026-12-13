@@ -27,11 +27,13 @@ uses
 type
   { What a navigator node stands for.  Kept on the node (TTreeNode.Data) so a click can say
     what was clicked without parsing captions. }
-  TFbNodeKind = (nkNone, nkServer, nkDatabases, nkDatabase);
+  TFbNodeKind = (nkNone, nkServer, nkDatabases, nkDatabase, nkFolder, nkLoading);
 
   TFbNode = class
     Kind: TFbNodeKind;
     Db: string;
+    Folder: string;          // nkFolder: 'study1/sub-01/'
+    Asked: string;           // the _tree request its children came (or come) from
   end;
 
   TFbCondition = function: Boolean is nested;
@@ -96,6 +98,13 @@ type
     procedure GotSession(R: TFbRequest);
     procedure GotDbNames(R: TFbRequest);
     procedure GotDbInfo(R: TFbRequest);
+    procedure GotFolders(R: TFbRequest);
+    procedure TreeExpanding(Sender: TObject; Node: TTreeNode; var AllowExpansion: Boolean);
+    procedure AddPlaceholder(ANode: TTreeNode);
+    procedure SaveClick(Sender: TObject);
+    procedure NewDocClick(Sender: TObject);
+    procedure FilesDropped(Sender: TObject; const FileNames: array of string);
+    function CurrentDb: string;
     procedure FillDbNodes;
     procedure FilterChange(Sender: TObject);
     procedure TreeDeletion(Sender: TObject; Node: TTreeNode);
@@ -132,12 +141,17 @@ type
       the window driven through it.  Returns the number of failures, each also on stdout. }
     function RunSelfTest: Integer;
     procedure LiveTest(var AFailures: Integer);
+    procedure DocumentTest(var AFailures: Integer);
     { IFbHost }
     function Client: TFbClient;
     function ServerInfo: TFbServerInfo;
     procedure OpenDatabase(const ADb: string);
     procedure OpenDocument(const ADb, AId: string);
     procedure DatabasesChanged;
+    procedure OpenFolder(const ADb, AFolder: string);
+    procedure NewDocument(const ADb: string);
+    procedure DocumentsChanged(const ADb: string);
+    procedure ClosePage(APage: TTabSheet);
     procedure Say(const AText: string);
     procedure Inspect(const ATitle: string; AFacts: TStrings);
     function LocalServer: TFbLocalServer;
@@ -191,6 +205,8 @@ begin
   FActivityCurl := TStringList.Create;
   FLocal := TFbLocalServer.Create;
   OnCloseQuery := @WindowCloseQuery;
+  AllowDropFiles := True;
+  OnDropFiles := @FilesDropped;
   BuildMenu;
   BuildToolBar;
   BuildPanes;
@@ -237,6 +253,8 @@ begin
   Head := Item(FMenu.Items, '&File', nil);
   Item(Head, '&Connect to a server...', @ConnectClick, ShortCut(Ord('L'), [ssCtrl]));
   Item(Head, '&Local server...', @LocalClick);
+  Item(Head, '&New document', @NewDocClick, ShortCut(Ord('N'), [ssCtrl]));
+  Item(Head, '&Save', @SaveClick, ShortCut(Ord('S'), [ssCtrl]));
   Item(Head, 'Close &tab', @CloseCurrentClick, ShortCut(Ord('W'), [ssCtrl]));
   Item(Head, '-', nil);
   Item(Head, '&Quit', @QuitClick, ShortCut(Ord('Q'), [ssCtrl]));
@@ -297,9 +315,9 @@ begin
   AddTool('reload', 'Refresh (F5)', @RefreshClick);
   AddSeparator;
   AddTool('database', 'New database', @NewDbClick);
-  AddTool('newfile', 'New document', @NotYet);
-  AddTool('save', 'Save the document', @NotYet);
-  AddTool('delete', 'Delete the selected database', @DeleteClick);
+  AddTool('newfile', 'New document (Ctrl+N)', @NewDocClick);
+  AddTool('save', 'Save the document (Ctrl+S)', @SaveClick);
+  AddTool('delete', 'Delete the selection', @DeleteClick);
   AddSeparator;
   AddTool('find', 'Query: Mango, a view, search or aggregation', @NotYet);
   AddTool('share', 'Replicate', @NotYet);
@@ -397,6 +415,7 @@ begin
   FTree.OnChange := @TreeChange;
   FTree.OnDblClick := @TreeDblClick;
   FTree.OnKeyDown := @TreeKeyDown;
+  FTree.OnExpanding := @TreeExpanding;
   Root := FTree.Items.Add(nil, 'No server: connect to one, or start a local server');
   Root.ImageIndex := 0;
   Root.SelectedIndex := 0;
@@ -747,6 +766,7 @@ end;
 procedure TFbMain.FillDbNodes;
 var
   i: Integer;
+  Node: TTreeNode;
   Want, Sel: string;
 begin
   if FDbsNode = nil then Exit;
@@ -759,10 +779,12 @@ begin
     FDbsNode.DeleteChildren;
     for i := 0 to High(FDbNames) do
       if (Want = '') or (Pos(Want, LowerCase(FDbNames[i])) > 0) then
-        if FDbNames[i] = Sel then
-          FTree.Selected := AddNode(FDbsNode, FDbNames[i], nkDatabase, FDbNames[i], 1)
-        else
-          AddNode(FDbsNode, FDbNames[i], nkDatabase, FDbNames[i], 1);
+      begin
+        Node := AddNode(FDbsNode, FDbNames[i], nkDatabase, FDbNames[i], 1);
+        { FairDB's folders: listed when the database is opened in the navigator }
+        if FInfo.IsFairDB then AddPlaceholder(Node);
+        if FDbNames[i] = Sel then FTree.Selected := Node;
+      end;
     if Want = '' then FDbsNode.Text := Format('Databases (%d)', [Length(FDbNames)])
     else FDbsNode.Text := Format('Databases (%d of %d)', [FDbsNode.Count, Length(FDbNames)]);
     FDbsNode.Expand(False);
@@ -812,6 +834,7 @@ begin
   case D.Kind of
     nkDatabase: FClient.Ask('GET', FbDbPath(D.Db), Self, @GotDbInfo);
     nkServer, nkDatabases: PageChange(nil);
+    nkFolder: ;
   end;
 end;
 
@@ -847,6 +870,7 @@ begin
   case D.Kind of
     nkServer, nkDatabases: OpenDatabases;
     nkDatabase: OpenDatabase(D.Db);
+    nkFolder: OpenFolder(D.Db, D.Folder);
   end;
 end;
 
@@ -929,6 +953,7 @@ end;
 
 procedure TFbMain.CloseTabClick(Sender: TObject);
 begin
+  if (Sender is TFbPage) and not TFbPage(Sender).CanClose then Exit;
   if Sender is TTabSheet then
   begin
     if Sender = FWelcome then FWelcome := nil;
@@ -971,12 +996,159 @@ var
 begin
   if not FConnected then Exit;
   D := NodeOf(FTree.Selected);
-  if (FPages.ActivePage is TFbDatabasePage) and ((D = nil) or (D.Kind <> nkDatabase)) then
+  if FPages.ActivePage is TFbDocumentPage then
+    TFbDocumentPage(FPages.ActivePage).DeleteDocument
+  else if (FPages.ActivePage is TFbDatabasePage) and
+    (TFbDatabasePage(FPages.ActivePage).List.SelCount > 0) then
+    TFbDatabasePage(FPages.ActivePage).DeleteSelected
+  else if (FPages.ActivePage is TFbDatabasePage) and ((D = nil) or (D.Kind <> nkDatabase)) then
     (DatabasesPage as TFbDatabasesPage).DeleteDatabase(TFbDatabasePage(FPages.ActivePage).Db)
   else if (D <> nil) and (D.Kind = nkDatabase) then
     (DatabasesPage as TFbDatabasesPage).DeleteDatabase(D.Db)
   else
     Say('Select the database to delete in the navigator first');
+end;
+
+procedure TFbMain.AddPlaceholder(ANode: TTreeNode);
+begin
+  AddNode(ANode, 'Loading...', nkLoading, '', -1);
+end;
+
+procedure TFbMain.TreeExpanding(Sender: TObject; Node: TTreeNode; var AllowExpansion: Boolean);
+var
+  D, First: TFbNode;
+begin
+  D := NodeOf(Node);
+  if (D = nil) or not (D.Kind in [nkDatabase, nkFolder]) or (Node.Count = 0) then Exit;
+  First := NodeOf(Node.Items[0]);
+  if (First = nil) or (First.Kind <> nkLoading) or (D.Asked <> '') then Exit;
+  D.Asked := FbTreePath(D.Db, D.Folder) + '?limit=1000';
+  if D.Folder = '' then D.Asked := FbTreePath(D.Db, '') + '?limit=1000';
+  FClient.Ask('GET', D.Asked, Self, @GotFolders);
+end;
+
+procedure TFbMain.GotFolders(R: TFbRequest);
+var
+  Node, Child: TTreeNode;
+  D: TFbNode;
+  F: TFbFolders;
+  i: Integer;
+begin
+  { the node that asked: found by what it asked, as the tree may have changed meanwhile }
+  Node := FTree.Items.GetFirstNode;
+  while Node <> nil do
+  begin
+    D := NodeOf(Node);
+    if (D <> nil) and (D.Asked = R.Path) then Break;
+    Node := Node.GetNext;
+  end;
+  if Node = nil then Exit;
+  FTree.Items.BeginUpdate;
+  try
+    Node.DeleteChildren;
+    if not R.Ok then
+    begin
+      if R.Status <> 404 then Say('Could not list the folders: ' + R.Error);
+      Exit;
+    end;
+    F := FbParseFolders(R.Json);
+    for i := 0 to High(F) do
+    begin
+      if F[i].Docs >= 0 then
+        Child := AddNode(Node, Format('%s (%s)', [F[i].Name, FbFormatCount(F[i].Docs)]),
+          nkFolder, D.Db, 2)
+      else
+        Child := AddNode(Node, F[i].Name, nkFolder, D.Db, 2);
+      NodeOf(Child).Folder := F[i].Path;
+      AddPlaceholder(Child);
+    end;
+  finally
+    FTree.Items.EndUpdate;
+  end;
+end;
+
+function TFbMain.CurrentDb: string;
+var
+  D: TFbNode;
+begin
+  Result := '';
+  if FPages.ActivePage is TFbDatabasePage then Exit(TFbDatabasePage(FPages.ActivePage).Db);
+  if FPages.ActivePage is TFbDocumentPage then Exit(TFbDocumentPage(FPages.ActivePage).Db);
+  D := NodeOf(FTree.Selected);
+  if (D <> nil) and (D.Kind in [nkDatabase, nkFolder]) then Result := D.Db;
+end;
+
+procedure TFbMain.SaveClick(Sender: TObject);
+begin
+  if FPages.ActivePage is TFbDocumentPage then TFbDocumentPage(FPages.ActivePage).Save
+  else Say('Open a document to save it');
+end;
+
+procedure TFbMain.NewDocClick(Sender: TObject);
+begin
+  if CurrentDb = '' then Say('Open or select a database first, to write a document in it')
+  else NewDocument(CurrentDb);
+end;
+
+procedure TFbMain.FilesDropped(Sender: TObject; const FileNames: array of string);
+var
+  L: TStringList;
+  i: Integer;
+begin
+  if not (FPages.ActivePage is TFbDocumentPage) then
+  begin
+    Say('Open a document, then drop files on the window to attach them to it');
+    Exit;
+  end;
+  L := TStringList.Create;
+  try
+    for i := 0 to High(FileNames) do
+      if FileExists(FileNames[i]) then L.Add(FileNames[i]);
+    TFbDocumentPage(FPages.ActivePage).UploadFiles(L);
+  finally
+    L.Free;
+  end;
+end;
+
+procedure TFbMain.OpenFolder(const ADb, AFolder: string);
+var
+  P: TFbPage;
+begin
+  P := FindPage('folder:' + ADb + #0 + AFolder);
+  if P = nil then
+  begin
+    P := TFbDatabasePage.CreateFor(FPages, Self, ADb, AFolder);
+    P.Reload;
+  end;
+  FPages.ActivePage := P;
+  PageChange(nil);
+end;
+
+procedure TFbMain.NewDocument(const ADb: string);
+var
+  P: TFbPage;
+begin
+  P := TFbDocumentPage.CreateNew(FPages, Self, ADb);
+  FPages.ActivePage := P;
+  PageChange(nil);
+end;
+
+procedure TFbMain.DocumentsChanged(const ADb: string);
+var
+  i: Integer;
+begin
+  for i := 0 to FPages.PageCount - 1 do
+    if (FPages.Pages[i] is TFbDatabasePage) and (TFbDatabasePage(FPages.Pages[i]).Db = ADb) then
+      TFbPage(FPages.Pages[i]).Reload
+    else if FPages.Pages[i] is TFbDatabasesPage then
+      TFbPage(FPages.Pages[i]).Reload;
+end;
+
+procedure TFbMain.ClosePage(APage: TTabSheet);
+begin
+  if APage = FWelcome then FWelcome := nil;
+  APage.Free;
+  PageChange(nil);
 end;
 
 { ---------------------------------------------------------------- IFbHost -- }
@@ -1205,6 +1377,223 @@ begin
   Result := Failures;
 end;
 
+{ Phase 4's part of the live self-test: documents written, edited, attached to, put in
+  conflict and resolved, cloned and deleted through their pages; folders in the navigator. }
+procedure TFbMain.DocumentTest(var AFailures: Integer);
+var
+  Doc: TFbDocumentPage;
+  Kept: string;
+
+  procedure Check(AOk: Boolean; const AWhat: string);
+  begin
+    if AOk then Exit;
+    Inc(AFailures);
+    WriteLn('FAIL: ', AWhat);
+  end;
+
+  function WaitFor(ACond: TFbCondition): Boolean;
+  var
+    Stop: QWord;
+  begin
+    Stop := GetTickCount64 + 10000;
+    repeat
+      Application.ProcessMessages;
+      FClient.Pump;
+      if ACond() then Exit(True);
+      Sleep(10);
+    until GetTickCount64 > Stop;
+    Result := False;
+  end;
+
+  function Call(const AMethod, APath: string; const ABody: string = ''): TFbRequest;
+  begin
+    Result := TFbRequest.Create;
+    Result.Method := AMethod;
+    Result.Path := APath;
+    Result.Body := ABody;
+    FClient.Perform(Result);
+  end;
+
+  function HasUuid: Boolean;
+  begin
+    Result := (Pos('"_id" : "', Doc.Text.Text) > 0) and (Pos('"_id" : ""', Doc.Text.Text) = 0);
+  end;
+
+  function IsDirty: Boolean;
+  begin
+    Result := Doc.Dirty;
+  end;
+
+  function NotInConflict: Boolean;
+  begin
+    Result := Length(Doc.Conflicts) = 0;
+  end;
+
+  function SavedFirst: Boolean;
+  begin
+    Result := (Doc.Id = 'note-1') and (Copy(Doc.Rev, 1, 2) = '1-') and not Doc.Dirty;
+  end;
+
+  function SavedSecond: Boolean;
+  begin
+    Result := (Copy(Doc.Rev, 1, 2) = '2-') and (Length(Doc.Revisions) = 2);
+  end;
+
+  function Attached: Boolean;
+  begin
+    Result := (Length(Doc.Attachments) = 1) and (Doc.Attachments[0].Name = 'hello.txt') and
+      (Doc.Attachments[0].Length = 11);
+  end;
+
+  function InConflict: Boolean;
+  begin
+    Result := Length(Doc.Conflicts) = 1;
+  end;
+
+  function Resolved: Boolean;
+  begin
+    Result := (Length(Doc.Conflicts) = 0) and (Doc.Rev = Kept) and (Length(Doc.Attachments) = 1);
+  end;
+
+  function FolderListed: Boolean;
+  var
+    N: TTreeNode;
+    i: Integer;
+  begin
+    Result := False;
+    for i := 0 to FDbsNode.Count - 1 do
+      if FDbsNode.Items[i].Text = 'fb-selftest' then
+      begin
+        N := FDbsNode.Items[i];
+        Result := (N.Count >= 1) and (NodeOf(N.Items[0]) <> nil) and
+          (NodeOf(N.Items[0]).Kind = nkFolder) and (NodeOf(N.Items[0]).Folder = 'f1/') and
+          (Pos('(2)', N.Items[0].Text) > 0);
+      end;
+  end;
+
+  function FolderPageRows: Boolean;
+  var
+    P: TFbPage;
+  begin
+    P := FindPage('folder:fb-selftest'#0'f1/');
+    Result := (P <> nil) and (TFbDatabasePage(P).List.Items.Count = 2);
+  end;
+
+  function DocClosed: Boolean;
+  begin
+    Result := FindPage('doc:fb-selftest'#0'note-1') = nil;
+  end;
+
+var
+  R: TFbRequest;
+  F: string;
+  L: TStringList;
+  i: Integer;
+  N: TTreeNode;
+  Allow: Boolean;
+begin
+  { a new document: an id from the server's uuids, then one typed, saved }
+  NewDocument('fb-selftest');
+  Doc := FPages.ActivePage as TFbDocumentPage;
+  Check(WaitFor(@HasUuid), 'a new document starts with a uuid for its id');
+  Doc.Text.Text := '{"_id": "note-1", "title": "first"}';
+  Check(WaitFor(@IsDirty), 'an edit marks the page');
+  Doc.Save;
+  Check(WaitFor(@SavedFirst), 'Save makes the document');
+  Doc.Text.Text := StringReplace(Doc.Text.Text, '"first"', '"second"', []);
+  Doc.Save;
+  Check(WaitFor(@SavedSecond), 'Save again makes revision 2, and the history shows both');
+
+  { an attachment, uploaded as a dropped file would be }
+  F := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'hello.txt';
+  L := TStringList.Create;
+  try
+    with TStringList.Create do
+      try
+        Text := 'hello world';
+        TextLineBreakStyle := tlbsLF;
+        SaveToFile(F);
+      finally
+        Free;
+      end;
+    { SaveToFile ends the text with a line break: 12 bytes; trimmed to 11 }
+    with TFileStream.Create(F, fmOpenReadWrite) do
+      try
+        Size := 11;
+      finally
+        Free;
+      end;
+    L.Add(F);
+    Doc.UploadFiles(L);
+  finally
+    L.Free;
+  end;
+  Check(WaitFor(@Attached), 'a file is attached');
+  DeleteFile(F);
+  Check(Copy(Doc.Rev, 1, 2) = '3-', 'the upload is revision 3: ' + Doc.Rev);
+
+  { a conflict, as replication makes one: a sibling of revision 3 }
+  R := Call('PUT', FbDocPath('fb-selftest', 'note-1') + '?new_edits=false',
+    '{"_id":"note-1","_rev":"3-ffffffffffffffffffffffffffffffff","title":"theirs",' +
+    '"_revisions":{"start":3,"ids":["ffffffffffffffffffffffffffffffff",' +
+    '"' + Copy(Doc.Revisions[0].Rev, 3, MaxInt) + '"]}}');
+  Check(R.Ok, 'a conflicting revision is written: ' + R.Error);
+  R.Free;
+  Doc.Reload;
+  Check(WaitFor(@InConflict), 'the page shows the conflict');
+  { the sibling sorts higher, so it won; keep ours (the one with the attachment): the winner
+    is deleted and ours is the winner again, as it was }
+  Check(Doc.Rev = '3-ffffffffffffffffffffffffffffffff', 'the replicated sibling won');
+  if Length(Doc.Conflicts) > 0 then
+  begin
+    Kept := Doc.Conflicts[0];
+    Doc.KeepRevision(Kept);
+  end;
+  Check(WaitFor(@NotInConflict), 'no conflict once one is kept');
+  Check(WaitFor(@Resolved), 'the kept revision wins, its attachment with it: ' + Doc.Rev);
+  Check(Pos('"second"', Doc.Text.Text) > 0, 'with its own body');
+
+  { clone: COPY with a Destination; attachments go along }
+  R := TFbRequest.Create;
+  R.Method := 'COPY';
+  R.Path := FbDocPath('fb-selftest', 'note-1');
+  SetLength(R.Headers, 1);
+  R.Headers[0] := 'Destination: f1/copy';
+  FClient.Perform(R);
+  Check(R.Ok, 'COPY to an id with a slash: ' + IntToStr(R.Status) + ' ' + R.Error);
+  R.Free;
+  R := Call('GET', FbDocPath('fb-selftest', 'f1/copy'));
+  Check(R.Ok and (Length(FbParseAttachments(R.Json)) = 1), 'the copy has the attachment');
+  R.Free;
+  R := Call('PUT', FbDocPath('fb-selftest', 'f1/other'), '{}');
+  R.Free;
+
+  { folders: the database opened in the navigator lists f1 with its two documents }
+  FillDbNodes;
+  for i := 0 to FDbsNode.Count - 1 do
+    if FDbsNode.Items[i].Text = 'fb-selftest' then
+    begin
+      N := FDbsNode.Items[i];
+      Allow := True;
+      TreeExpanding(FTree, N, Allow);
+    end;
+  Check(WaitFor(@FolderListed), 'the navigator lists the folder f1 (2)');
+  OpenFolder('fb-selftest', 'f1/');
+  Check(WaitFor(@FolderPageRows), 'the folder''s page lists its two documents');
+  with TFbDatabasePage(FindPage('folder:fb-selftest'#0'f1/')) do
+  begin
+    for i := 0 to List.Items.Count - 1 do List.Items[i].Selected := True;
+  end;
+
+  { delete: the document's page closes once it is gone }
+  FPages.ActivePage := Doc;
+  R := Call('DELETE', FbDocPath('fb-selftest', 'note-1') + '?rev=' + FbEncode(Doc.Rev));
+  Check(R.Ok, 'delete the document');
+  R.Free;
+  ClosePage(Doc);
+  Check(WaitFor(@DocClosed), 'its page closes');
+end;
+
 { The live half of the self-test: a real server, started on a free port with a temporary
   data folder, and the window driven through it the way a user would: connect, see the
   databases, open one, open a document, filter, delete. }
@@ -1351,6 +1740,8 @@ begin
     Check((FDbsNode.Count = 1) and (FDbsNode.Items[0].Text = 'fb-selftest'),
       'the filter narrows the navigator');
     FFilter.Text := '';
+
+    DocumentTest(AFailures);
 
     R := TFbRequest.Create;
     R.Method := 'DELETE';

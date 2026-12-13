@@ -21,7 +21,15 @@ It is being built in phases. What works now:
 - **The Databases page**: every database with its documents, deleted documents and sizes;
   create one, or delete one (you type its name to confirm).
 - **A database's page**: its documents 100 at a time, with an id-prefix filter (`sub-01/`).
-- **A document's page**: the document, indented and coloured (editing comes next).
+- **A document's page**: edit the JSON (indented, coloured) and Save as a new revision
+  (Ctrl+S), with a warning if the server's copy changed meanwhile; Revert, Clone (with its
+  attachments), Delete; a tree view; **revisions** (show one, compare it line by line with
+  the editor, restore it); **conflicts** (pick the revision to keep, the others go);
+  **attachments** (upload, or drop files on the window; download; preview images and text;
+  delete). New document: Ctrl+N.
+- **Folders** (FairDB): a database opened in the navigator lists its folders with their
+  document counts; a folder opens as a page of its documents, and can be moved or deleted.
+  Documents can be selected and deleted together.
 - **The inspector** shows facts about what is selected; **the activity pane** lists every
   request the window makes, and copies any of them as a curl command (right-click).
 - Themes (follow the desktop, light, dark, ocean) and HiDPI scaling.
