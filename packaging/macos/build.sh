@@ -38,6 +38,20 @@ if [ -n "${FAIRBIRD_APP:-}" ] && [ -d "$FAIRBIRD_APP" ]; then
     mkdir -p "$R/Applications"
     cp -R "$FAIRBIRD_APP" "$R/Applications/FairBird.app"
 fi
-pkgbuild --root "$R" --scripts "$HERE/scripts" --identifier org.neurojson.fairdb \
+# A bundle in a pkg is relocatable by default: the installer puts it over any copy of the
+# same app it already knows of (the build folder, on the machine that built it) instead of
+# in /Applications.  The component list says to install it where it is put.
+PLIST=
+if [ -d "$R/Applications/FairBird.app" ]; then
+    pkgbuild --analyze --root "$R" "$OUT/components.plist"
+    i=0
+    while plutil -extract "$i" xml1 -o /dev/null "$OUT/components.plist" 2>/dev/null; do
+        plutil -replace "$i.BundleIsRelocatable" -bool NO "$OUT/components.plist"
+        i=$((i + 1))
+    done
+    PLIST="$OUT/components.plist"
+fi
+pkgbuild --root "$R" ${PLIST:+--component-plist "$PLIST"} --scripts "$HERE/scripts" --identifier org.neurojson.fairdb \
     --version "$VERSION" --install-location / "$OUT/fairdb-$VERSION-macos-$ARCH.pkg"
+[ -z "$PLIST" ] || rm -f "$PLIST"
 ls -l "$OUT"
