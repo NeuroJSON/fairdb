@@ -83,6 +83,8 @@ type
     procedure ApplyNativeChrome;
     procedure ThemeClick(Sender: TObject);
     procedure AboutClick(Sender: TObject);
+    procedure PrefsClick(Sender: TObject);
+    procedure ShortcutsClick(Sender: TObject);
     procedure HelpClick(Sender: TObject);
     procedure QuitClick(Sender: TObject);
     procedure ConnectClick(Sender: TObject);
@@ -137,6 +139,9 @@ type
     procedure BuildIcons;
     { Connects to the server AProfile describes: asks who it is and what it holds. }
     procedure ConnectTo(const AProfile: TFbProfile);
+    { Connects to the connection used last, when Preferences say to and it needs no password
+      that was not remembered. }
+    procedure ReconnectLast;
     { What to open once the next connection is made (--db, --doc). }
     procedure OpenOnConnect(const ADb, ADoc: string; AQuery: Boolean = False;
       const AArray: string = '');
@@ -182,7 +187,7 @@ implementation
 
 uses
   fbicons, fbtheme, fbdpi, fbabout, fbconnect, fbdbspage, fbdbpage, fbdocpage, fbserverpage,
-  fbquerypage, fbdesignpage, fbadminpages, fbarraypage, fbjd;
+  fbquerypage, fbdesignpage, fbadminpages, fbarraypage, fbjd, fbprefs;
 
 type
   TColourAccess = class(TControl);
@@ -216,6 +221,7 @@ begin
   Height := 760;
   OnShow := @WindowShown;
   FbLoadTheme;
+  FbLoadPrefs;
   FClient := TFbClient.Create;
   FClient.OnLog := @ClientLog;
   FProfiles := TFbProfiles.Create;
@@ -280,6 +286,7 @@ begin
   Head := Item(FMenu.Items, '&View', nil);
   Item(Head, '&Refresh', @RefreshClick, ShortCut($74 { F5 }, []));
   Item(Head, '&Query...', @QueryClick, ShortCut(Ord('F'), [ssCtrl]));
+  Item(Head, '&Preferences...', @PrefsClick);
   Sub := Item(Head, '&Theme', nil);
   SetLength(FThemeItems, Ord(High(TFbTheme)) + 1);
   for T := Low(TFbTheme) to High(TFbTheme) do
@@ -292,6 +299,7 @@ begin
 
   Head := Item(FMenu.Items, '&Help', nil);
   Item(Head, 'FairDB &documentation', @HelpClick, ShortCut($70 { F1 }, []));
+  Item(Head, '&Keyboard shortcuts', @ShortcutsClick);
   Item(Head, '&About FairBird', @AboutClick);
 end;
 
@@ -638,6 +646,27 @@ begin
   ApplyNativeChrome;
   BuildIcons;
   Invalidate;
+end;
+
+procedure TFbMain.PrefsClick(Sender: TObject);
+begin
+  if FbEditPrefs(Self) then Say('Preferences saved');
+end;
+
+procedure TFbMain.ShortcutsClick(Sender: TObject);
+begin
+  FbShowShortcuts(Self);
+end;
+
+procedure TFbMain.ReconnectLast;
+var
+  i: Integer;
+begin
+  if not FbPreferences.Reconnect or (FProfiles.Last = '') then Exit;
+  i := FProfiles.IndexOf(FProfiles.Last);
+  if i < 0 then Exit;
+  if (FProfiles[i].User <> '') and not FProfiles[i].Remember then Exit;
+  ConnectTo(FProfiles[i]);
 end;
 
 procedure TFbMain.AboutClick(Sender: TObject);
@@ -1499,6 +1528,15 @@ begin
   Check(FTree.Items.Count = 1, 'navigator does not start with its one placeholder');
   Check(FPages.PageCount = 1, 'the welcome page is missing');
   Check(FActivity.Columns.Count = 4, 'activity pane columns');
+
+  Check(Pos('Ctrl+S', FbShortcutList) > 0, 'the shortcut list');
+  FbPreferences.PageSize := 50;
+  FbSavePrefs;
+  FbPreferences.PageSize := 0;
+  FbLoadPrefs;
+  Check(FbPreferences.PageSize = 50, 'preferences are saved and read back');
+  FbPreferences.PageSize := 100;
+  FbSavePrefs;
 
   LogRequest('GET', '/_up', 200, 3);
   Check(FActivity.Items.Count = 1, 'activity pane does not log');

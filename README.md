@@ -21,6 +21,7 @@
 - [Features](#features)
 - [API beyond CouchDB](#api-beyond-couchdb)
 - [Installation](#installation)
+- [FairBird, the desktop client](#fairbird-the-desktop-client)
 - [Getting started](#getting-started)
 - [Storing and reading N-D arrays](#storing-and-reading-n-d-arrays)
 - [Access levels](#access-levels)
@@ -50,6 +51,11 @@
 
 ### FairDB 0.1.0
 
+- **FairBird**, a desktop client (Linux, macOS, Windows): connect to FairDB or CouchDB
+  servers, browse and edit databases, documents and attachments, view N-D arrays a slice at
+  a time, query (Mango, views, search, aggregation), manage access, users, replication and
+  configuration, and run a FairDB server on your own computer. See
+  [FairBird](#fairbird-the-desktop-client).
 - **First release** — one server, written in Rust, that answers CouchDB 3's HTTP API and
   replication protocol: documents and revisions, attachments, `_changes`, views (JavaScript
   map/reduce), Mango (`_find`, `_index`), users and `_security`, validation functions, show,
@@ -324,6 +330,15 @@ CouchDB's web interface, included:
 | macOS 11 or later (Apple silicon and Intel) | `fairdb-VERSION-macos-universal.pkg`, `.tar.gz` | open the `.pkg` |
 | Windows 10 or later (x64) | `fairdb-VERSION-windows-x86_64-setup.exe`, `.zip` | run the installer |
 
+FairBird, the desktop client, comes in the macOS `.pkg` (in Applications) and the Windows
+installer (a component, chosen by default), and as Linux packages of its own, as it needs GTK:
+
+| system | file | installs |
+|---|---|---|
+| Debian 12, Ubuntu 22.04 or later (x86_64, arm64) | `fairbird_VERSION_amd64.deb`, `..._arm64.deb` | `sudo apt install ./fairbird_*.deb` |
+| RHEL, Rocky, Alma 9 or later, Fedora | `fairbird-VERSION-1.x86_64.rpm`, `...aarch64.rpm` | `sudo dnf install ./fairbird-*.rpm` |
+| any Linux with GTK 2 (glibc 2.34 or later) | `fairbird-VERSION-linux-ARCH.tar.gz` | unpack; `./fairbird` |
+
 - **Linux packages** install `/usr/bin/fairdb`, the settings `/etc/fairdb/fairdb.ini`
   (kept on upgrades), the data directory `/var/lib/fairdb` (kept on removal), a
   `fairdb` system account and a systemd service, which is not started until you say so:
@@ -379,6 +394,36 @@ Docker container, and is then served at `http://127.0.0.1:5984/_utils/`:
 ```shell
 scripts/build-fauxton.sh          # into share/www (or [chttpd] docroot)
 ```
+
+## FairBird, the desktop client
+
+FairBird is a native program for working with FairDB and CouchDB servers without a browser:
+
+- **Connect** (File > Connect) to any server, with saved connections; or start one:
+  **File > Local server** runs the `fairdb` installed beside FairBird on a data folder of
+  your choosing, makes its first admin, and connects.
+- **Browse**: the navigator lists databases and, on FairDB, their folders; a database's page
+  lists its documents a page at a time; a document opens as editable JSON with a tree view,
+  its revisions (compared line by line), conflicts (keep one, the others go) and
+  attachments (upload by dropping files on the window, download, preview).
+- **N-D arrays**: a JData array shows as an image, one slice at a time with a slider per
+  dimension; on FairDB each slice is read with `_region`, so a large volume opens at once.
+- **Query**: Mango with Explain and indexes, views, full-text search and aggregation, with
+  results as a table or JSON, exported as CSV.
+- **Manage**: access levels and readers, the changes feed live, usage counts and sizes,
+  compaction; replication, active tasks, users and configuration.
+- **The activity pane** lists every request the window makes, and copies any as a curl
+  command, so what FairBird does can be repeated in a script.
+
+```sh
+fairbird                                    # the window
+fairbird --local                            # the Local server page
+fairbird http://adm:pass@127.0.0.1:5984 --db study1 --doc sub-01 --array '$.vol'
+```
+
+It is built with Lazarus: `make -C gui` (see [gui/README.md](gui/README.md)). `https://`
+servers are reached with OpenSSL where it is installed, and otherwise through the system's
+`curl` (which Windows 10, macOS and most Linux systems have).
 
 ## Getting started
 

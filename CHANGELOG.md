@@ -8,6 +8,18 @@ see the README's [Upgrades](README.md#upgrades) for what a version promises abou
 The first release: one server, written in Rust, that answers CouchDB 3's HTTP API and
 replication protocol, and stores documents as BJData.
 
+### FairBird, the desktop client
+
+- A native program (Lazarus: GTK 2 on Linux, Cocoa on macOS, Win32 on Windows) to connect
+  to FairDB and CouchDB servers, browse and edit databases, documents, revisions, conflicts
+  and attachments, view N-D arrays a slice at a time (`_region` on FairDB), query (Mango
+  with Explain and indexes, views, search, aggregation), and manage access, changes,
+  usage, replication, users and configuration; it runs a FairDB server on the user's own
+  computer too. An activity pane copies every request as a curl command.
+- Shipped in the macOS `.pkg` and the Windows installer, and as Linux `.deb`, `.rpm` and
+  `.tar.gz` of its own; its CI builds and self-tests it on all three systems against a real
+  server.
+
 ### CouchDB compatibility
 
 - Documents and revisions, attachments, `_changes` (normal, longpoll, continuous,

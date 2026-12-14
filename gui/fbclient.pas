@@ -22,7 +22,7 @@ interface
 
 uses
   Classes, SysUtils, syncobjs, fpjson, jsonparser, fphttpclient, opensslsockets, openssl,
-  base64;
+  base64, Process;
 
 type
   TFbRequest = class;
@@ -75,7 +75,10 @@ type
     FSSLTried: Boolean;
     FRequests: Integer;
     FOnLog: TFbLogEvent;
+    FUseCurl: Boolean;
+    FCurl: string;
     function TakeWanted: TFbRequest;
+    procedure CurlPerform(ARequest: TFbRequest; const AURL: string);
     procedure Finished(ARequest: TFbRequest);
     procedure SetBaseURL(const AValue: string);
   public
@@ -107,16 +110,28 @@ type
     property OnLog: TFbLogEvent read FOnLog write FOnLog;
     { HTTP requests made so far. }
     property Requests: Integer read FRequests;
+    { Every request through the system's curl program instead of fphttpclient: what https
+      falls back to where OpenSSL cannot be loaded (Windows and macOS ship curl, and it uses
+      their own TLS).  The tests set it to check that path over plain http. }
+    property UseCurl: Boolean read FUseCurl write FUseCurl;
   end;
 
 { The curl command that makes the same request: what the activity pane copies.  The password
   is never written out; curl asks for it (-u user). }
 function FbCurlCommand(AClient: TFbClient; ARequest: TFbRequest): string;
 
+{ The curl program: on PATH, or where Windows and macOS keep theirs; '' when there is none. }
+function FbFindCurl: string;
+
 { Quotes S for a POSIX shell. }
 function FbShellQuote(const S: string): string;
 
 implementation
+
+{$IFDEF UNIX}
+uses
+  BaseUnix;
+{$ENDIF}
 
 type
   TFbWorker = class(TThread)
@@ -127,6 +142,8 @@ type
   public
     constructor Create(AClient: TFbClient);
   end;
+
+procedure Digest(ARequest: TFbRequest); forward;
 
 { TFbRequest }
 
@@ -393,7 +410,6 @@ var
   Sent, Got: TMemoryStream;
   Start: QWord;
   URL, Why: string;
-  E: TJSONData;
   i: Integer;
 begin
   Start := GetTickCount64;
@@ -415,11 +431,24 @@ begin
     end;
     if Why <> '' then
     begin
+      { no OpenSSL here: the system's curl speaks TLS with the system's own library }
+      if FbFindCurl <> '' then
+      begin
+        CurlPerform(ARequest, URL);
+        ARequest.Millis := GetTickCount64 - Start;
+        Exit;
+      end;
       ARequest.Status := 0;
       ARequest.Error := Why;
       ARequest.Millis := 0;
       Exit;
     end;
+  end;
+  if FUseCurl then
+  begin
+    CurlPerform(ARequest, URL);
+    ARequest.Millis := GetTickCount64 - Start;
+    Exit;
   end;
 
   Http := TFPHTTPClient.Create(nil);
@@ -474,7 +503,14 @@ begin
     Http.Free;
   end;
   ARequest.Millis := GetTickCount64 - Start;
+  Digest(ARequest);
+end;
 
+{ The answer read: parsed when it is JSON, and CouchDB's error and reason made the message. }
+procedure Digest(ARequest: TFbRequest);
+var
+  E: TJSONData;
+begin
   if (ARequest.Response <> '') and (Pos('json', LowerCase(ARequest.ResponseType)) > 0) then
     try
       ARequest.Json := GetJSON(ARequest.Response, True);
@@ -496,6 +532,169 @@ begin
         if (E <> nil) and (E.JSONType = jtString) then ARequest.Error := E.AsString;
       end;
     end;
+  end;
+end;
+
+function FbFindCurl: string;
+const
+  Name = 'curl' {$IFDEF WINDOWS} + '.exe'{$ENDIF};
+begin
+  Result := ExeSearch(Name, GetEnvironmentVariable('PATH'));
+  {$IFDEF WINDOWS}
+  if (Result = '') and FileExists(GetEnvironmentVariable('SystemRoot') + '\System32\curl.exe') then
+    Result := GetEnvironmentVariable('SystemRoot') + '\System32\curl.exe';
+  {$ENDIF}
+  {$IFDEF DARWIN}
+  if (Result = '') and FileExists('/usr/bin/curl') then Result := '/usr/bin/curl';
+  {$ENDIF}
+end;
+
+{ The request made by the curl program.  What would identify the user -- the Authorization
+  header -- and the body go in files only the user can read, never on the command line,
+  where every process on the machine could see them; both are removed after. }
+procedure TFbClient.CurlPerform(ARequest: TFbRequest; const AURL: string);
+var
+  P: TProcess;
+  Cfg, BodyFile, Out: string;
+  L: TStringList;
+  Buf: array[0..65535] of Byte;
+  n, i, Cut: Integer;
+  Got: TMemoryStream;
+  Head, Line: string;
+  Lines: TStringArray;
+  Stop: QWord;
+
+  { a value in curl's config syntax: quoted, with \ and " escaped }
+  function Esc(const S: string): string;
+  begin
+    Result := '"' + StringReplace(StringReplace(S, '\', '\\', [rfReplaceAll]), '"', '\"',
+      [rfReplaceAll]) + '"';
+  end;
+
+begin
+  if FCurl = '' then FCurl := FbFindCurl;
+  if FCurl = '' then
+  begin
+    ARequest.Status := 0;
+    ARequest.Error := 'no curl program on this computer';
+    Exit;
+  end;
+  Cfg := GetTempFileName(GetTempDir(False), 'fbcurl');
+  BodyFile := '';
+  L := TStringList.Create;
+  P := nil;
+  Got := TMemoryStream.Create;
+  try
+    L.Add('silent');
+    L.Add('show-error');
+    L.Add('include');
+    L.Add('request = ' + Esc(ARequest.Method));
+    L.Add('max-time = ' + IntToStr(TimeoutMs div 1000 + 1));
+    if ARequest.Accept = '' then L.Add('header = "Accept: application/json"')
+    else L.Add('header = ' + Esc('Accept: ' + ARequest.Accept));
+    if FUser <> '' then
+      L.Add('header = ' + Esc('Authorization: Basic ' + EncodeStringBase64(FUser + ':' + FPassword)));
+    for i := 0 to High(ARequest.Headers) do L.Add('header = ' + Esc(ARequest.Headers[i]));
+    if ARequest.Body <> '' then
+    begin
+      if ARequest.ContentType = '' then L.Add('header = "Content-Type: application/json"')
+      else L.Add('header = ' + Esc('Content-Type: ' + ARequest.ContentType));
+      BodyFile := GetTempFileName(GetTempDir(False), 'fbbody');
+      with TFileStream.Create(BodyFile, fmCreate) do
+        try
+          WriteBuffer(ARequest.Body[1], Length(ARequest.Body));
+        finally
+          Free;
+        end;
+      L.Add('data-binary = ' + Esc('@' + BodyFile));
+    end
+    else if (ARequest.Method = 'PUT') or (ARequest.Method = 'POST') then
+      L.Add('header = "Content-Length: 0"');
+    L.Add('url = ' + Esc(AURL));
+    { the file is made empty and private before the password goes in }
+    with TFileStream.Create(Cfg, fmCreate) do Free;
+    {$IFDEF UNIX}
+    FpChmod(Cfg, &600);
+    {$ENDIF}
+    L.SaveToFile(Cfg);
+
+    P := TProcess.Create(nil);
+    P.Executable := FCurl;
+    P.Parameters.Add('--config');
+    P.Parameters.Add(Cfg);
+    P.Options := [poUsePipes, poNoConsole];
+    P.Execute;
+    Stop := GetTickCount64 + QWord(TimeoutMs) + 5000;
+    { read as it comes: a full pipe would stop curl, and curl would never end }
+    repeat
+      n := 0;
+      if P.Output.NumBytesAvailable > 0 then
+      begin
+        n := P.Output.Read(Buf, SizeOf(Buf));
+        if n > 0 then Got.WriteBuffer(Buf, n);
+      end;
+      if (n = 0) and not P.Running then Break;
+      if n = 0 then Sleep(2);
+    until GetTickCount64 > Stop;
+    while P.Output.NumBytesAvailable > 0 do
+    begin
+      n := P.Output.Read(Buf, SizeOf(Buf));
+      if n <= 0 then Break;
+      Got.WriteBuffer(Buf, n);
+    end;
+    if P.Running then P.Terminate(1);
+    P.WaitOnExit;
+    Out := '';
+    SetLength(Out, Got.Size);
+    if Got.Size > 0 then Move(Got.Memory^, Out[1], Got.Size);
+    if (P.ExitStatus <> 0) and (Out = '') then
+    begin
+      ARequest.Status := 0;
+      L.Clear;
+      try
+        L.LoadFromStream(P.Stderr);
+      except
+      end;
+      ARequest.Error := 'curl could not reach the server: ' + Trim(L.Text);
+      if Trim(L.Text) = '' then ARequest.Error := Format('curl failed (exit %d)', [P.ExitStatus]);
+      Exit;
+    end;
+    { the answer: header blocks (a 100 Continue first, perhaps), a blank line, the body }
+    Head := '';
+    repeat
+      Cut := Pos(#13#10#13#10, Out);
+      if Cut = 0 then Break;
+      Head := Copy(Out, 1, Cut - 1);
+      Delete(Out, 1, Cut + 3);
+    until (Copy(Head, 1, 5) <> 'HTTP/') or (Pos(' 100 ', Copy(Head, 1, 16)) = 0);
+    Lines := Head.Split([#13#10]);
+    ARequest.Status := 0;
+    if Length(Lines) > 0 then
+    begin
+      Line := Lines[0];
+      i := Pos(' ', Line);
+      if i > 0 then ARequest.Status := StrToIntDef(Copy(Line, i + 1, 3), 0);
+    end;
+    SetLength(ARequest.ResponseHeaders, 0);
+    for i := 1 to High(Lines) do
+      if Pos(':', Lines[i]) > 1 then
+      begin
+        SetLength(ARequest.ResponseHeaders, Length(ARequest.ResponseHeaders) + 1);
+        ARequest.ResponseHeaders[High(ARequest.ResponseHeaders)] := Lines[i];
+      end;
+    ARequest.ResponseType := ARequest.Header('Content-Type');
+    ARequest.ETag := ARequest.Header('ETag');
+    ARequest.Response := Out;
+    FLock.Acquire;
+    Inc(FRequests);
+    FLock.Release;
+    Digest(ARequest);
+  finally
+    Got.Free;
+    P.Free;
+    L.Free;
+    DeleteFile(Cfg);
+    if BodyFile <> '' then DeleteFile(BodyFile);
   end;
 end;
 

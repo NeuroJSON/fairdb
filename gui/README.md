@@ -5,7 +5,7 @@ edit databases, documents, attachments and N-D arrays, run queries, manage acces
 and replication, and start a FairDB server on your own computer. One native program per
 platform: gtk2 on Linux, Cocoa on macOS, Win32 on Windows.
 
-It is being built in phases. What works now:
+What it does:
 
 - **Connect** to any FairDB or CouchDB server (File > Connect, Ctrl+L): saved connections,
   with the password kept only when you ask; or give the address when starting it:
@@ -58,7 +58,22 @@ It is being built in phases. What works now:
   request the window makes, and copies any of them as a curl command (right-click).
 - Themes (follow the desktop, light, dark, ocean) and HiDPI scaling.
 
+- **Preferences** (View > Preferences): documents per page, and connecting again at startup
+  to the last server; **Help > Keyboard shortcuts** lists them all.
+
 Every request runs on a worker thread, so the window never waits on the network.
+`https://` servers are reached with OpenSSL where it can be loaded, and otherwise through
+the system's `curl` (Windows 10 and later, macOS and most Linux systems have it), which
+uses the system's own TLS; the password goes to curl in a private file, never on its
+command line.
+
+## Packages
+
+Releases carry FairBird in the macOS `.pkg` (`/Applications/FairBird.app`) and the Windows
+installer (a component beside the server), and as Linux packages of its own, which need GTK 2
+and glibc 2.34 (Ubuntu 22.04, Debian 12, RHEL/Rocky 9 or later):
+`gui/packaging/linux/build.sh bin/fairbird OUT` makes the `.deb`, `.rpm` and `.tar.gz`;
+`make app` makes `bin/FairBird.app` on a Mac (arm64 and x86_64 joined).
 
 ## Building
 
@@ -91,7 +106,8 @@ needs your own IDE settings. From the repository root, `make gui` does the same.
 | `fbapi.pas` | the server's API: paths, encodings, parsed answers (no LCL) |
 | `fbconn.pas` | saved connections, in `connections.ini` (no LCL) |
 | `fbserver.pas` | runs a `fairdb` on this computer; its settings (no LCL) |
-| `fbabout.pas` | the version and the About box |
+| `fbprefs.pas` | preferences, and the list of keyboard shortcuts |
+| `fbabout.pas` | the About box |
 | `fbicons.pas` | the icons: PNG artwork embedded in `fairbird.res`, resampled to the screen |
 | `fbtheme.pas`, `fbdpi.pas` | colour themes; HiDPI scaling and gtk2 styling |
 | `fbjsonsyn.pas` | JSON syntax colouring for the document editor |

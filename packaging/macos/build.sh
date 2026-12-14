@@ -4,7 +4,8 @@
 #   packaging/macos/build.sh BINARY WWW_DIR OUT_DIR [ARCH_NAME]
 #
 # BINARY: a universal binary (lipo of the arm64 and x86_64 builds) or one architecture's;
-# ARCH_NAME names the files (universal by default).
+# ARCH_NAME names the files (universal by default).  With FAIRBIRD_APP naming a built
+# FairBird.app (gui/: make app), the installer puts it in /Applications too.
 set -eu
 BIN=$1
 WWW=$2
@@ -33,6 +34,10 @@ cp -R "$WWW" "$R/usr/local/share/fairdb/www"
 install -m 644 "$ROOT/packaging/fairdb.ini" "$R/usr/local/etc/fairdb/fairdb.ini.default"
 install -m 644 "$ROOT/README.md" "$ROOT/LICENSE" "$ROOT/NOTICE" "$R/usr/local/share/doc/fairdb/"
 install -m 644 "$HERE/org.neurojson.fairdb.plist" "$R/Library/LaunchDaemons/"
+if [ -n "${FAIRBIRD_APP:-}" ] && [ -d "$FAIRBIRD_APP" ]; then
+    mkdir -p "$R/Applications"
+    cp -R "$FAIRBIRD_APP" "$R/Applications/FairBird.app"
+fi
 pkgbuild --root "$R" --scripts "$HERE/scripts" --identifier org.neurojson.fairdb \
     --version "$VERSION" --install-location / "$OUT/fairdb-$VERSION-macos-$ARCH.pkg"
 ls -l "$OUT"

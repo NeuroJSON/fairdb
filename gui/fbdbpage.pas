@@ -18,7 +18,7 @@ interface
 
 uses
   Classes, SysUtils, Controls, ComCtrls, ExtCtrls, StdCtrls, Forms, LCLType, Graphics, Dialogs,
-  fpjson, fbpage, fbclient, fbapi;
+  fpjson, fbpage, fbclient, fbapi, fbprefs;
 
 type
   TFbDatabasePage = class(TFbPage)
@@ -68,9 +68,6 @@ type
     property Db: string read FDb;
     property Folder: string read FFolder;
   end;
-
-const
-  FbDocsPerPage = 100;
 
 implementation
 
@@ -168,7 +165,7 @@ procedure TFbDatabasePage.AskPage;
 begin
   { one more than shown, to know whether there is a next page; a page after the first
     starts at the last id of the one before, which it skips }
-  Ask('GET', FbAllDocsPath(FDb, FStarts[FPage], FbDocsPerPage + 1, Ord(FPage > 0),
+  Ask('GET', FbAllDocsPath(FDb, FStarts[FPage], FbPreferences.PageSize + 1, Ord(FPage > 0),
     Prefix), @GotRows);
 end;
 
@@ -184,9 +181,9 @@ begin
     Exit;
   end;
   Rows := FbParseAllDocs(R.Json, FTotal);
-  FHasMore := Length(Rows) > FbDocsPerPage;
+  FHasMore := Length(Rows) > FbPreferences.PageSize;
   n := Length(Rows);
-  if n > FbDocsPerPage then n := FbDocsPerPage;
+  if n > FbPreferences.PageSize then n := FbPreferences.PageSize;
   FList.Items.BeginUpdate;
   try
     FList.Items.Clear;
@@ -207,7 +204,7 @@ procedure TFbDatabasePage.UpdateWhere;
 var
   First: Integer;
 begin
-  First := FPage * FbDocsPerPage + 1;
+  First := FPage * FbPreferences.PageSize + 1;
   if FList.Items.Count = 0 then
     FWhere.Caption := 'No documents'
   else if Prefix <> '' then

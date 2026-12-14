@@ -94,6 +94,44 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # FairBird, the desktop client: packages of its own (it needs GTK 2, the server does not),
+  # built on Ubuntu 22.04 (glibc 2.34: Ubuntu 22.04, Debian 12, RHEL/Rocky 9 and later)
+  fairbird-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: x86_64
+          - runner: ubuntu-22.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Lazarus and packaging tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq lazarus rpm imagemagick xvfb
+      - name: build
+        run: make -C gui
+      - name: packages
+        run: gui/packaging/linux/build.sh gui/bin/fairbird dist
+      - name: smoke test (the .deb installed, its self-test)
+        timeout-minutes: 10
+        run: |
+          set -eux
+          sudo apt-get install -y -qq ./dist/fairbird_*.deb
+          fairbird --version | grep -q FairBird
+          test -f /usr/share/applications/fairbird.desktop
+          HOME=$RUNNER_TEMP xvfb-run -a fairbird --self-test
+      - name: smoke test (the .rpm on Rocky Linux 9)
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" rockylinux:9 sh -c \
+            'dnf install -y -q gtk2 >/dev/null && rpm -i /dist/fairbird-*.rpm && fairbird --version'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fairbird-linux-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
   macos:
     needs: fauxton
     runs-on: macos-latest
@@ -111,17 +149,59 @@ jobs:
           lipo -create -output fairdb \
             target/aarch64-apple-darwin/release/fairdb target/x86_64-apple-darwin/release/fairdb
           lipo -info fairdb
+      - name: set up fpc 3.2.2 and lazbuild 3.6 (for FairBird)
+        run: |
+          set -e
+          # as the FairBird workflow does: fpc's own installer unpacked, lazbuild from source,
+          # both pinned by their sha256, and Xcode's classic linker for fpc's objects
+          fetch() {
+            curl -L --retry 5 --retry-all-errors --retry-delay 10 -o "$1" "$2"
+            echo "$3  $1" | shasum -a 256 -c -
+          }
+          T=$RUNNER_TEMP/fpclaz
+          mkdir -p "$T" && cd "$T"
+          fetch fpc-3.2.2.intelarm64-macosx.dmg "https://downloads.sourceforge.net/lazarus/Lazarus%20macOS%20x86-64/Lazarus%204.4/fpc-3.2.2.intelarm64-macosx.dmg" \
+                05d4510c8c887e3c68de20272abf62171aa5b2ef1eba6bce25e4c0bc41ba8b7d
+          V=$(hdiutil attach -nobrowse -readonly fpc-3.2.2.intelarm64-macosx.dmg | grep -o '/Volumes/.*' | head -1)
+          pkgutil --expand-full "$V/fpc-3.2.2-intelarm64-macosx.mpkg/Contents/Packages/fpc-3.2.2-intelarm64-macosx.pkg" x
+          hdiutil detach "$V"
+          mv x/Payload/usr/local fpc
+          mkdir -p fpc/etc
+          fpc/bin/fpcmkcfg -d basepath="$T/fpc/lib/fpc/3.2.2" -o fpc/etc/fpc.cfg
+          echo "-XR$(xcrun --show-sdk-path)" >> fpc/etc/fpc.cfg
+          LDDIR=
+          for d in "$(dirname "$(xcrun -f ld)")" /Library/Developer/CommandLineTools/usr/bin \
+                   /Applications/Xcode*.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin; do
+            if [ -x "$d/ld-classic" ] && [ -x "$d/ld" ]; then LDDIR=$d; break; fi
+          done
+          [ -n "$LDDIR" ] || { echo "::error::no ld-classic for fpc 3.2.2"; exit 1; }
+          echo "-FD$LDDIR" >> fpc/etc/fpc.cfg
+          echo "-k-ld_classic" >> fpc/etc/fpc.cfg
+          fetch lazarus-3.6-0.tar.gz "https://downloads.sourceforge.net/project/lazarus/Lazarus%20Zip%20_%20GZip/Lazarus%203.6/lazarus-3.6-0.tar.gz" \
+                e65b90367f63bf17cb7bf35f5be69c9ef704ca494e91d8c67d072e3373fab085
+          tar -xzf lazarus-3.6-0.tar.gz
+          export PATH="$T/fpc/bin:$PATH" PPC_CONFIG_PATH="$T/fpc/etc"
+          make -C lazarus lazbuild LCL_PLATFORM=cocoa CPU_TARGET=aarch64 > lazbuild.log 2>&1 || { tail -30 lazbuild.log; exit 1; }
+          echo "$T/lazarus" >> "$GITHUB_PATH"
+          echo "$T/fpc/bin" >> "$GITHUB_PATH"
+          echo "PPC_CONFIG_PATH=$T/fpc/etc" >> "$GITHUB_ENV"
+          echo "LAZDIR=$T/lazarus" >> "$GITHUB_ENV"
+      - name: FairBird.app (arm64 and x86_64, joined)
+        run: |
+          make -C gui app LAZDIR="$LAZDIR"
+          lipo -info gui/bin/FairBird.app/Contents/MacOS/fairbird
       - uses: actions/download-artifact@v4
         with:
           name: fauxton
           path: www
       - name: packages
-        run: packaging/macos/build.sh fairdb www dist
+        run: FAIRBIRD_APP=gui/bin/FairBird.app packaging/macos/build.sh fairdb www dist
       - name: smoke test (the installer, then the service)
         run: |
           set -eux
           sudo installer -pkg dist/fairdb-*-macos-universal.pkg -target /
           /usr/local/bin/fairdb --version 2>&1 | grep -q fairdb
+          /Applications/FairBird.app/Contents/MacOS/fairbird --version | grep -q FairBird
           sudo launchctl bootstrap system /Library/LaunchDaemons/org.neurojson.fairdb.plist
           for _ in $(seq 10); do curl -fsS -m 5 http://127.0.0.1:5984/_up && break; sleep 1; done
           curl -fsS -m 10 -o /dev/null http://127.0.0.1:5984/_utils/
@@ -142,6 +222,21 @@ jobs:
           toolchain: ${{ env.RELEASE_TOOLCHAIN }}
       - name: build
         run: cargo build --release --locked -p fairdb
+      - name: cache Lazarus
+        id: cache-lazarus
+        uses: actions/cache@v4
+        with:
+          path: 'C:\lazarus'
+          key: lazarus-2.2.6-windows-v1
+      - name: FairBird
+        shell: bash
+        run: |
+          if [ "${{ steps.cache-lazarus.outputs.cache-hit }}" != "true" ]; then
+            choco install lazarus --version=2.2.6 --ignore-checksums --no-progress
+          fi
+          /c/lazarus/lazbuild --pcp=gui/.lazpcp --ws=win32 --build-mode=Release gui/fairbird.lpi
+          mkdir -p dist/windows
+          cp gui/bin/fairbird.exe dist/windows/
       - uses: actions/download-artifact@v4
         with:
           name: fauxton
@@ -173,6 +268,9 @@ jobs:
           $app = "$env:LOCALAPPDATA\Programs\FairDB"
           if (-not (Test-Path "$app\fairdb.exe")) { throw "not installed in $app" }
           if (-not (Test-Path "$app\share\www\index.html")) { throw "no Fauxton in $app" }
+          if (-not (Test-Path "$app\fairbird.exe")) { throw "no FairBird in $app" }
+          $v = & "$app\fairbird.exe" --version | Out-String
+          if ($v -notlike "*FairBird*") { throw "fairbird --version said: $v" }
           $path = [Environment]::GetEnvironmentVariable("Path", "User")
           if ($path -notlike "*$app*") { throw "not on the PATH: $path" }
           $p = Start-Process -PassThru -FilePath "$app\fairdb.exe" -ArgumentList "--config", "`"$app\fairdb.ini`"", "--data", "`"$env:LOCALAPPDATA\FairDB\data`""
@@ -190,7 +288,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [linux, macos, windows]
+    needs: [linux, fairbird-linux, macos, windows]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:

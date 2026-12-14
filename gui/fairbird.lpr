@@ -205,6 +205,7 @@ begin
   end;
 
   if LocalPage then fmMain.OpenServerPage;
+  if (Address = '') and not LocalPage then fmMain.ReconnectLast;
   if Address <> '' then
   begin
     fmMain.OpenOnConnect(StartDb, StartDoc, QueryPage, StartArray);

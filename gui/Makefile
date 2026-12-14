@@ -96,13 +96,35 @@ NATIVEPATH = $(if $(filter Windows_NT,$(OS)),$(shell cygpath -m '$(1)' 2>/dev/nu
 LAZFLAGS = --pcp=$(PCP) --ws=$(WIDGETSET) $(if $(CPU),--cpu=$(CPU)) \
            $(if $(LAZDIR),--lazarusdir=$(call NATIVEPATH,$(LAZDIR)))
 
-.PHONY: all debug forms icons res pretty sheet test test-unit test-self clean distclean install uninstall
+.PHONY: all app debug forms icons res pretty sheet test test-unit test-self clean distclean install uninstall
 
 all: forms
 	$(LAZBUILD) $(LAZFLAGS) --build-mode=Release $(PROJECT).lpi
 
 debug: forms
 	$(LAZBUILD) $(LAZFLAGS) --build-mode=Debug $(PROJECT).lpi
+
+# macOS: bin/FairBird.app, one universal binary (arm64 and x86_64, each built on its own
+# and joined with lipo) in a bundle with its icon, an Info.plist whose version is FbVersion's,
+# and an ad-hoc signature -- arm64 runs nothing unsigned.  The universal binary is also left
+# at bin/fairbird, which the tests run.  (MCX Studio 2's make app.)
+APP        ?= bin/FairBird.app
+MACCPUS    ?= aarch64 x86_64
+APPVERSION ?= $(shell sed -n "s/.*FbVersion = '\([0-9.]*\).*/\1/p" fbcli.pas)
+
+app:
+	@for c in $(MACCPUS); do \
+	    $(MAKE) all CPU=$$c && mv -f bin/$(BINARY) bin/$(BINARY)-$$c || exit 1; \
+	done
+	$(RM) -r $(APP) bin/$(BINARY).app
+	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
+	lipo -create $(addprefix bin/$(BINARY)-,$(MACCPUS)) -output $(APP)/Contents/MacOS/$(BINARY)
+	$(RM) $(addprefix bin/$(BINARY)-,$(MACCPUS))
+	cp packaging/macos/fairbird.icns $(APP)/Contents/Resources/
+	sed 's/@VERSION@/$(APPVERSION)/g' packaging/macos/Info.plist > $(APP)/Contents/Info.plist
+	printf 'APPLfbrd' > $(APP)/Contents/PkgInfo
+	codesign --force --sign - $(APP)
+	cp $(APP)/Contents/MacOS/$(BINARY) bin/$(BINARY)
 
 # lazbuild decides what to recompile from the .pas timestamps alone, so a form edited on
 # its own relinks the binary without rebuilding the resource that holds it.  Touching the

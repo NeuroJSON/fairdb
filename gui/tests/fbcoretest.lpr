@@ -408,6 +408,36 @@ type
       Check(R.Ok, 'delete database: ' + R.Error);
       R.Free;
 
+      { the same through curl, as https goes where OpenSSL is missing }
+      if FbFindCurl <> '' then
+      begin
+        C.UseCurl := True;
+        R := Call(C, 'PUT', FbDbPath('fb-curl'));
+        Check(R.Status = 201, 'curl: create a database: ' + IntToStr(R.Status) + ' ' + R.Error);
+        R.Free;
+        R := Call(C, 'PUT', FbDocPath('fb-curl', 'a/b'), '{"x": "it''s \"q\""}');
+        Check(R.Status = 201, 'curl: a document with a body');
+        R.Free;
+        R := Call(C, 'GET', FbDocPath('fb-curl', 'a/b'));
+        Check(R.Ok and (R.JsonObject <> nil) and (R.JsonObject.Get('x', '') = 'it''s "q"') and
+          (R.ETag <> '') and (R.Header('Content-Type') <> ''), 'curl: read back, with its headers');
+        R.Free;
+        R := Call(C, 'GET', FbDbPath('no-such-db'));
+        Check((R.Status = 404) and (R.Error <> '') and (R.Error <> 'HTTP 404'),
+          'curl: the reason of a 404');
+        R.Free;
+        C.Password := 'wrong';
+        R := Call(C, 'GET', '/_all_dbs');
+        Check(R.Status = 401, 'curl: a wrong password is 401');
+        R.Free;
+        C.Password := 'pass';
+        R := Call(C, 'DELETE', FbDbPath('fb-curl'));
+        R.Free;
+        C.UseCurl := False;
+      end
+      else
+        WriteLn('  (no curl: its path is not tested)');
+
       S.Stop;
       Check(not S.Running, 'server stopped');
       Check(S.Log.Count > 0, 'its output was kept');
