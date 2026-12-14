@@ -1537,11 +1537,26 @@ async fn db_updates_edges() {
 
 /// Index files found on disk by a server that did not open them (after a restart), and
 /// other files in the index directory left alone.
+/// Waits for a dropped server to be gone, its files closed, before the next one opens them.
+/// A background thread (the compaction scheduler's tick, every second) can hold the server a
+/// moment after the test's last reference is dropped.
+fn wait_closed(server: &std::sync::Weak<Couch>) {
+    for _ in 0..1000 {
+        if server.strong_count() == 0 {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the server was still open 10 s after it was dropped");
+}
+
 #[tokio::test]
 async fn index_files_after_a_restart() {
     let dir = std::env::temp_dir().join(format!("fairdb-ixr-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    let last = std::cell::RefCell::new(std::sync::Weak::<Couch>::new());
     let server = || {
+        wait_closed(&last.borrow());
         let couch = Couch::new(Config {
             admins: vec![(ADM.into(), "pass".into())],
             iterations: 5,
@@ -1549,6 +1564,7 @@ async fn index_files_after_a_restart() {
             ..Default::default()
         })
         .unwrap();
+        *last.borrow_mut() = std::sync::Arc::downgrade(&couch);
         T { app: router(couch) }
     };
     let t = server();
@@ -1737,7 +1753,9 @@ async fn pouchdb_find_and_mapreduce_behaviours() {
 async fn sharded_databases() {
     let dir = std::env::temp_dir().join(format!("fairdb-shards-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    let last = std::cell::RefCell::new(std::sync::Weak::<Couch>::new());
     let server = || {
+        wait_closed(&last.borrow());
         let couch = Couch::new(Config {
             admins: vec![(ADM.into(), "pass".into())],
             iterations: 5,
@@ -1745,6 +1763,7 @@ async fn sharded_databases() {
             ..Default::default()
         })
         .unwrap();
+        *last.borrow_mut() = std::sync::Arc::downgrade(&couch);
         T { app: router(couch) }
     };
     let t = server();
