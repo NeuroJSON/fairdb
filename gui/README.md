@@ -110,6 +110,7 @@ needs your own IDE settings. From the repository root, `make gui` does the same.
 | `fbabout.pas` | the About box |
 | `fbicons.pas` | the icons: PNG artwork embedded in `fairbird.res`, resampled to the screen |
 | `fbtheme.pas`, `fbdpi.pas` | colour themes; HiDPI scaling and gtk2 styling |
+| `fbflat.pas` | the flat look: bar buttons, splitters, no bevels or sunken borders |
 | `fbjsonsyn.pas` | JSON syntax colouring for the document editor |
 | `icons/`, `packaging/icons.map` | the artwork and where each picture came from |
 | `tools/pretty-pascal.cfg` | the formatter's settings |

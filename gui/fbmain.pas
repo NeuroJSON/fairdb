@@ -22,7 +22,7 @@ interface
 uses
   Classes, SysUtils, Forms, Controls, Graphics, Dialogs, Menus, ComCtrls, ExtCtrls,
   StdCtrls, Buttons, ImgList, LCLIntf, LCLType, Clipbrd,
-  fbclient, fbapi, fbconn, fbpage, fbserver;
+  fbclient, fbapi, fbconn, fbpage, fbserver, fbflat;
 
 type
   { What a navigator node stands for.  Kept on the node (TTreeNode.Data) so a click can say
@@ -48,15 +48,15 @@ type
     FNavPanel: TPanel;
     FFilter: TEdit;
     FTree: TTreeView;
-    FNavSplit: TSplitter;
+    FNavSplit: TFbSplitter;
     FInspector: TListView;
-    FInspectSplit: TSplitter;
+    FInspectSplit: TFbSplitter;
     FPages: TPageControl;
     FWelcome: TTabSheet;
     FActivity: TListView;
     FActivityMenu: TPopupMenu;
     FActivityCurl: TStringList;
-    FActivitySplit: TSplitter;
+    FActivitySplit: TFbSplitter;
     FStatus: TStatusBar;
     FThemeItems: array of TMenuItem;
     FClient: TFbClient;
@@ -97,6 +97,7 @@ type
     procedure StopLocalClick(Sender: TObject);
     procedure WindowCloseQuery(Sender: TObject; var CanClose: Boolean);
     procedure WindowShown(Sender: TObject);
+    procedure FormActivated(Sender: TObject; AForm: TCustomForm);
     procedure TimerTick(Sender: TObject);
     procedure ClientLog(ARequest: TFbRequest);
     procedure GotRoot(R: TFbRequest);
@@ -236,6 +237,9 @@ begin
   BuildPanes;
   BuildWelcome;
   ApplyTheme;
+  { the flat look, here and on every dialog as it opens }
+  FbFlatten(Self);
+  Screen.AddHandlerActiveFormChanged(@FormActivated);
   { The answers come back on this timer: nothing in the window waits on the network. }
   FTimer := TTimer.Create(Self);
   FTimer.Interval := 40;
@@ -245,6 +249,7 @@ end;
 destructor TFbMain.Destroy;
 begin
   if FTimer <> nil then FTimer.Enabled := False;
+  Screen.RemoveAllHandlersOfObject(Self);
   { the pages forget their requests as they go; the client goes after them }
   while (FPages <> nil) and (FPages.PageCount > 0) do FPages.Pages[0].Free;
   inherited Destroy;
@@ -407,7 +412,7 @@ begin
   FActivity.Hint := 'Every request the window makes; right-click to copy one as a curl command';
   FActivity.ShowHint := True;
 
-  FActivitySplit := TSplitter.Create(Self);
+  FActivitySplit := TFbSplitter.Create(Self);
   FActivitySplit.Parent := Self;
   FActivitySplit.Align := alBottom;
   { Controls aligned to the same edge stack by their Top, not by the order they were made:
@@ -448,7 +453,7 @@ begin
   Root.SelectedIndex := 0;
   FFilter.OnChange := @FilterChange;
 
-  FNavSplit := TSplitter.Create(Self);
+  FNavSplit := TFbSplitter.Create(Self);
   FNavSplit.Parent := Self;
   FNavSplit.Align := alLeft;
   FNavSplit.Left := FNavPanel.Width + 1;
@@ -467,7 +472,7 @@ begin
   Col := FInspector.Columns.Add;
   Col.Width := 360;
 
-  FInspectSplit := TSplitter.Create(Self);
+  FInspectSplit := TFbSplitter.Create(Self);
   FInspectSplit.Parent := Self;
   FInspectSplit.Align := alRight;
   FInspectSplit.Left := FInspector.Left - 1;
@@ -487,7 +492,7 @@ var
   Logo: TImage;
   Png: TPortableNetworkGraphic;
   Title, Body: TLabel;
-  Connect, Local: TButton;
+  Connect, Local: TFbButton;
 begin
   FWelcome := TTabSheet.Create(FPages);
   FWelcome.PageControl := FPages;
@@ -531,13 +536,13 @@ begin
     'and N-D arrays; queries; access, users and replication.' + LineEnding + LineEnding +
     'Connect to a server by its address, or start a FairDB server on this computer.';
 
-  Connect := TButton.Create(FWelcome);
+  Connect := TFbButton.Create(FWelcome);
   Connect.Parent := FWelcome;
   Connect.Caption := 'Connect to a server...';
   Connect.SetBounds(Inset + 136, Inset + 150, 190, 32);
   Connect.OnClick := @ConnectClick;
 
-  Local := TButton.Create(FWelcome);
+  Local := TFbButton.Create(FWelcome);
   Local.Parent := FWelcome;
   Local.Caption := 'Start a local server...';
   Local.SetBounds(Inset + 340, Inset + 150, 190, 32);
@@ -636,6 +641,11 @@ end;
 procedure TFbMain.WindowShown(Sender: TObject);
 begin
   ApplyNativeChrome;
+end;
+
+procedure TFbMain.FormActivated(Sender: TObject; AForm: TCustomForm);
+begin
+  if (AForm <> nil) and (AForm <> Self) then FbFlatten(AForm);
 end;
 
 procedure TFbMain.ThemeClick(Sender: TObject);

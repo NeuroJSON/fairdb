@@ -20,7 +20,7 @@ interface
 
 uses
   Classes, SysUtils, Controls, ComCtrls, ExtCtrls, StdCtrls, Forms, Graphics, Dialogs, LCLType,
-  fpjson, jsonparser, SynEdit, fbpage, fbclient, fbapi, fbjsonsyn, fbtheme;
+  fpjson, jsonparser, SynEdit, fbpage, fbclient, fbapi, fbjsonsyn, fbtheme, fbflat;
 
 type
   TFbQueryMode = (qmMango, qmView, qmSearch, qmAggregate);
@@ -40,7 +40,7 @@ type
     FTable: TListView;
     FJson: TSynEdit;
     FInfo: TLabel;
-    FExplainBtn, FIndexBtn, FNextBtn, FDesignBtn: TButton;
+    FExplainBtn, FIndexBtn, FNextBtn, FDesignBtn: TFbButton;
     FDesigns: TFbDesignDocs;
     FBookmark: string;
     FLast: TFbTable;
@@ -203,7 +203,7 @@ var
   F: TFbIndexDialog;
   Bar: TPanel;
   L: TLabel;
-  B: TButton;
+  B: TFbButton;
   Col: TListColumn;
 begin
   F := TFbIndexDialog.CreateNew(AOwner);
@@ -235,12 +235,12 @@ begin
     F.IndexName.Parent := Bar;
     F.IndexName.SetBounds(372, 9, 140, 26);
     F.IndexName.TextHint := 'optional';
-    B := TButton.Create(F);
+    B := TFbButton.Create(F);
     B.Parent := Bar;
     B.Caption := 'New index';
     B.SetBounds(520, 8, 100, 28);
     B.OnClick := @F.AddClick;
-    B := TButton.Create(F);
+    B := TFbButton.Create(F);
     B.Parent := Bar;
     B.Caption := 'Delete';
     B.SetBounds(628, 8, 100, 28);
@@ -276,7 +276,7 @@ constructor TFbQueryPage.CreateFor(AOwner: TPageControl; AHost: IFbHost; const A
 var
   M: TFbQueryMode;
   L: TLabel;
-  Split: TSplitter;
+  Split: TFbSplitter;
 begin
   inherited CreatePage(AOwner, AHost, 'query:' + ADb, 'Query: ' + ADb);
   FDb := ADb;
@@ -349,7 +349,7 @@ begin
   FParams.TextHint := 'limit=25&reduce=false   (Enter runs)';
   FParams.OnKeyDown := @QueryKey;
 
-  Split := TSplitter.Create(Self);
+  Split := TFbSplitter.Create(Self);
   Split.Parent := Self;
   Split.Align := alTop;
   Split.Top := FTop.Top + FTop.Height + 1;

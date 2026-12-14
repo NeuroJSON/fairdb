@@ -18,7 +18,7 @@ interface
 
 uses
   Classes, SysUtils, Controls, ComCtrls, ExtCtrls, StdCtrls, Forms, LCLType, Graphics, Dialogs,
-  fpjson, fbpage, fbclient, fbapi, fbprefs;
+  fpjson, fbpage, fbclient, fbapi, fbprefs, fbflat;
 
 type
   TFbDatabasePage = class(TFbPage)
@@ -29,7 +29,7 @@ type
     FPrefix: TEdit;
     FList: TListView;
     FWhere: TLabel;
-    FPrevBtn, FNextBtn: TButton;
+    FPrevBtn, FNextBtn: TFbButton;
     FStarts: TStringArray;    // the first key of each page seen ('' for the first)
     FPage: Integer;
     FLastId: string;

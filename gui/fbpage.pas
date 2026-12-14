@@ -20,7 +20,7 @@ interface
 
 uses
   Classes, SysUtils, Controls, ComCtrls, ExtCtrls, StdCtrls, Buttons, Graphics, Forms,
-  fbclient, fbapi, fbconn, fbserver;
+  fbclient, fbapi, fbconn, fbserver, fbflat;
 
 type
   IFbHost = interface
@@ -62,7 +62,7 @@ type
     FHost: IFbHost;
     FBar: TPanel;
     { A button on the page's own bar, left to right in the order they are made. }
-    function AddButton(const ACaption, AHint: string; AClick: TNotifyEvent): TButton;
+    function AddButton(const ACaption, AHint: string; AClick: TNotifyEvent): TFbButton;
     { Puts AControl on the bar after what is there. }
     procedure AddToBar(AControl: TControl);
     { A page whose key changes (a new document, once saved, is that document). }
@@ -73,6 +73,7 @@ type
     constructor CreatePage(AOwner: TPageControl; AHost: IFbHost; const AKey, ACaption: string);
       virtual;
     destructor Destroy; override;
+    procedure AfterConstruction; override;
     { Asks the server again for what the page shows. }
     procedure Reload; virtual; abstract;
     { The page became the one shown: it tells the inspector about itself. }
@@ -154,6 +155,13 @@ begin
   inherited Destroy;
 end;
 
+{ Once the page's own constructor has built everything in it. }
+procedure TFbPage.AfterConstruction;
+begin
+  inherited AfterConstruction;
+  FbFlatten(Self);
+end;
+
 procedure TFbPage.Shown;
 begin
 end;
@@ -168,9 +176,9 @@ begin
   FKey := AKey;
 end;
 
-function TFbPage.AddButton(const ACaption, AHint: string; AClick: TNotifyEvent): TButton;
+function TFbPage.AddButton(const ACaption, AHint: string; AClick: TNotifyEvent): TFbButton;
 begin
-  Result := TButton.Create(Self);
+  Result := TFbButton.Create(Self);
   AddToBar(Result);
   Result.Caption := ACaption;
   Result.Hint := AHint;

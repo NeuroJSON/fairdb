@@ -24,7 +24,7 @@ interface
 
 uses
   Classes, SysUtils, Controls, ComCtrls, ExtCtrls, StdCtrls, Forms, Graphics, Clipbrd, Dialogs,
-  fpjson, jsonparser, SynEdit, LCLIntf, fbpage, fbclient, fbapi, fbjsonsyn, fbtheme;
+  fpjson, jsonparser, SynEdit, LCLIntf, fbpage, fbclient, fbapi, fbjsonsyn, fbtheme, fbflat;
 
 type
   TFbDocumentPage = class(TFbPage)
@@ -52,7 +52,7 @@ type
     FPreviewImage: TImage;
     FPreviewText: TMemo;
     FUploads: TStringList;    // files still to upload, one after the other
-    FDeleteBtn, FCloneBtn: TButton;
+    FDeleteBtn, FCloneBtn: TFbButton;
     procedure GotDoc(R: TFbRequest);
     procedure GotSaved(R: TFbRequest);
     procedure GotOverwriteRev(R: TFbRequest);
@@ -93,7 +93,7 @@ type
     function SelectedAttachment: string;
     function GetDirty: Boolean;
     function TabBar(AParent: TWinControl): TPanel;
-    function TabButton(ABar: TPanel; const ACaption: string; AClick: TNotifyEvent): TButton;
+    function TabButton(ABar: TPanel; const ACaption: string; AClick: TNotifyEvent): TFbButton;
   public
     constructor CreateFor(AOwner: TPageControl; AHost: IFbHost; const ADb, AId: string);
     { A page for a document not yet made: Save makes it. }
@@ -166,9 +166,9 @@ begin
 end;
 
 function TFbDocumentPage.TabButton(ABar: TPanel; const ACaption: string;
-  AClick: TNotifyEvent): TButton;
+  AClick: TNotifyEvent): TFbButton;
 begin
-  Result := TButton.Create(Self);
+  Result := TFbButton.Create(Self);
   Result.Parent := ABar;
   Result.Align := alLeft;
   Result.Left := 300 * ABar.ControlCount;
@@ -186,7 +186,7 @@ constructor TFbDocumentPage.CreateFor(AOwner: TPageControl; AHost: IFbHost;
 
   function SideList(ATab: TTabSheet; AWidth: Integer): TListView;
   var
-    Split: TSplitter;
+    Split: TFbSplitter;
   begin
     Result := TListView.Create(Self);
     Result.Parent := ATab;
@@ -195,7 +195,7 @@ constructor TFbDocumentPage.CreateFor(AOwner: TPageControl; AHost: IFbHost;
     Result.ViewStyle := vsReport;
     Result.ReadOnly := True;
     Result.RowSelect := True;
-    Split := TSplitter.Create(Self);
+    Split := TFbSplitter.Create(Self);
     Split.Parent := ATab;
     Split.Align := alLeft;
     Split.Left := AWidth + 10;

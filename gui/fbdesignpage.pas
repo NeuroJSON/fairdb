@@ -15,7 +15,7 @@ interface
 
 uses
   Classes, SysUtils, Controls, ComCtrls, ExtCtrls, StdCtrls, Forms, Graphics, Dialogs,
-  fpjson, jsonparser, SynEdit, SynHighlighterJScript, fbpage, fbclient, fbapi, fbtheme;
+  fpjson, jsonparser, SynEdit, SynHighlighterJScript, fbpage, fbclient, fbapi, fbtheme, fbflat;
 
 type
   TFbDesignPage = class(TFbPage)
@@ -85,11 +85,11 @@ constructor TFbDesignPage.CreateFor(AOwner: TPageControl; AHost: IFbHost;
 var
   Tab: TTabSheet;
   Side, ReduceBox: TPanel;
-  Split: TSplitter;
+  Split: TFbSplitter;
   L: TLabel;
   i: Integer;
   Bar: TPanel;
-  B: TButton;
+  B: TFbButton;
 begin
   if AId = '' then inherited CreatePage(AOwner, AHost, 'design-new:' + ADb, 'New design document')
   else inherited CreatePage(AOwner, AHost, 'design:' + ADb + #0 + AId, AId);
@@ -117,12 +117,12 @@ begin
   Bar.Align := alBottom;
   Bar.Height := 36;
   Bar.BevelOuter := bvNone;
-  B := TButton.Create(Self);
+  B := TFbButton.Create(Self);
   B.Parent := Bar;
   B.Caption := 'Add view...';
   B.SetBounds(4, 4, 94, 28);
   B.OnClick := @AddClick;
-  B := TButton.Create(Self);
+  B := TFbButton.Create(Self);
   B.Parent := Bar;
   B.Caption := 'Remove';
   B.SetBounds(102, 4, 94, 28);
@@ -131,7 +131,7 @@ begin
   FViews.Parent := Side;
   FViews.Align := alClient;
   FViews.OnClick := @ViewClick;
-  Split := TSplitter.Create(Self);
+  Split := TFbSplitter.Create(Self);
   Split.Parent := Tab;
   Split.Align := alLeft;
   Split.Left := 210;
@@ -160,7 +160,7 @@ begin
   FReduce.OnChange := @ReduceChange;
   FReduceText := MakeEditor(ReduceBox);
   FReduceText.Visible := False;
-  Split := TSplitter.Create(Self);
+  Split := TFbSplitter.Create(Self);
   Split.Parent := Tab;
   Split.Align := alBottom;
   Split.Top := 100;

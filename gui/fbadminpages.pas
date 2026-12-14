@@ -24,7 +24,7 @@ interface
 
 uses
   Classes, SysUtils, Controls, ComCtrls, ExtCtrls, StdCtrls, Forms, Graphics, Dialogs, LCLType,
-  fpjson, fbpage, fbclient, fbapi, fbtheme;
+  fpjson, fbpage, fbclient, fbapi, fbtheme, fbflat;
 
 type
   TFbManagePage = class(TFbPage)
@@ -208,9 +208,9 @@ begin
 end;
 
 function BarButton(AOwner: TComponent; ABar: TPanel; const ACaption: string;
-  AClick: TNotifyEvent): TButton;
+  AClick: TNotifyEvent): TFbButton;
 begin
-  Result := TButton.Create(AOwner);
+  Result := TFbButton.Create(AOwner);
   Result.Parent := ABar;
   Result.Align := alLeft;
   Result.Left := 300 * ABar.ControlCount;
@@ -230,8 +230,8 @@ var
   Y, i: Integer;
   Bar: TPanel;
   L: TLabel;
-  Split: TSplitter;
-  B: TButton;
+  Split: TFbSplitter;
+  B: TFbButton;
   Box: TPanel;
 begin
   inherited CreatePage(AOwner, AHost, 'manage:' + ADb, 'Manage: ' + ADb);
@@ -278,7 +278,7 @@ begin
   FStats.SetBounds(170, Y, 200, 28);
   for i := 0 to High(StatsLevels) do FStats.Items.Add(StatsLevels[i]);
   Inc(Y, 40);
-  B := TButton.Create(Self);
+  B := TFbButton.Create(Self);
   B.Parent := Box;
   B.Caption := 'Save access';
   B.SetBounds(170, Y, 140, 30);
@@ -348,7 +348,7 @@ begin
   FTotals := FbMakeList(Self, FUsageTab);
   FTotals.Align := alLeft;
   FTotals.Width := 260;
-  Split := TSplitter.Create(Self);
+  Split := TFbSplitter.Create(Self);
   Split.Parent := FUsageTab;
   Split.Align := alLeft;
   Split.Left := 270;
@@ -754,7 +754,7 @@ constructor TFbReplicationPage.CreateFor(AOwner: TPageControl; AHost: IFbHost);
 var
   Box: TPanel;
   Y: Integer;
-  B: TButton;
+  B: TFbButton;
 begin
   inherited CreatePage(AOwner, AHost, 'replication', 'Replication');
   AddButton('Refresh', 'List the replications again', @RefreshClick);
@@ -784,7 +784,7 @@ begin
   FCreate.SetBounds(500, Y, 200, 24);
   FCreate.Checked := True;
   Inc(Y, 30);
-  B := TButton.Create(Self);
+  B := TFbButton.Create(Self);
   B.Parent := Box;
   B.Caption := 'Start';
   B.SetBounds(170, Y, 120, 30);

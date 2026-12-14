@@ -20,7 +20,7 @@ interface
 
 uses
   Classes, SysUtils, Controls, ComCtrls, ExtCtrls, StdCtrls, Dialogs, Forms, Graphics, Spin,
-  LCLIntf, fbpage, fbclient, fbapi, fbconn, fbserver;
+  LCLIntf, fbpage, fbclient, fbapi, fbconn, fbserver, fbflat;
 
 type
   TFbServerPage = class(TFbPage)
@@ -28,7 +28,7 @@ type
     FProgram, FData, FAdmin, FPassword: TEdit;
     FPort: TSpinEdit;
     FRemember: TCheckBox;
-    FStartBtn, FStopBtn, FConnectBtn: TButton;
+    FStartBtn, FStopBtn, FConnectBtn: TFbButton;
     FState: TLabel;
     FFirstRun: TLabel;
     FLog: TMemo;
@@ -90,9 +90,9 @@ var
   end;
 
   function Side(AEdit: TEdit; const ACaption: string; AClick: TNotifyEvent;
-    AOffset: Integer = 0): TButton;
+    AOffset: Integer = 0): TFbButton;
   begin
-    Result := TButton.Create(Self);
+    Result := TFbButton.Create(Self);
     Result.Parent := Box;
     Result.Caption := ACaption;
     Result.SetBounds(AEdit.Left + AEdit.Width + 8 + AOffset, AEdit.Top - 1, 96, 28);
