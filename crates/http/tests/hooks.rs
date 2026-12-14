@@ -148,8 +148,16 @@ async fn hooks_deliver_matching_changes() {
     let got = wait_for(&rx, 3, 10).await;
     assert_eq!(got.len(), 3, "{got:?}");
     assert_eq!(got[2]["results"][0]["id"], "c");
-    let (_, v) = call(&app, "GET", "/db/_hooks", None).await;
-    assert_eq!(v["hooks"][0]["delivered"], 3);
+    // the count goes up once the receiver's answer is back, a moment after it has the change
+    let t0 = Instant::now();
+    let v = loop {
+        let (_, v) = call(&app, "GET", "/db/_hooks", None).await;
+        if v["hooks"][0]["delivered"] == 3 || t0.elapsed() > Duration::from_secs(5) {
+            break v;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(v["hooks"][0]["delivered"], 3, "{v}");
     assert_eq!(v["hooks"][0]["pending_changes"], 0);
     assert_eq!(v["hooks"][0]["state"], "running");
     // an unusable hook is listed as such
