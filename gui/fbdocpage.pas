@@ -24,7 +24,7 @@ interface
 
 uses
   Classes, SysUtils, Controls, ComCtrls, ExtCtrls, StdCtrls, Forms, Graphics, Clipbrd, Dialogs,
-  fpjson, jsonparser, SynEdit, fbpage, fbclient, fbapi, fbjsonsyn, fbtheme;
+  fpjson, jsonparser, SynEdit, LCLIntf, fbpage, fbclient, fbapi, fbjsonsyn, fbtheme;
 
 type
   TFbDocumentPage = class(TFbPage)
@@ -42,6 +42,7 @@ type
     FEdit: TSynEdit;
     FSyn, FSyn2, FSyn3: TFbJsonSyn;
     FTree: TTreeView;
+    FNodeInfo: TStringList;   // per tree node that can be opened: kind=path#1value
     FRevList: TListView;
     FRevText: TSynEdit;
     FConfList: TListView;
@@ -67,6 +68,7 @@ type
     procedure GotAttDeleted(R: TFbRequest);
     procedure EditChange(Sender: TObject);
     procedure InnerChange(Sender: TObject);
+    procedure TreeDblClick(Sender: TObject);
     procedure SaveClick(Sender: TObject);
     procedure RevertClick(Sender: TObject);
     procedure CloneClick(Sender: TObject);
@@ -110,6 +112,8 @@ type
       ARev: the kept revision becomes the winner as it is, attachments and all (what "Keep
       the one shown" does). }
     procedure KeepRevision(const ARev: string);
+    { Fills the Tree tab now (as switching to it does). }
+    procedure ShowTree;
     { Colours the editors for the current theme. }
     procedure ApplyTheme;
     property Text: TSynEdit read FEdit;
@@ -247,6 +251,10 @@ begin
   FTree.Align := alClient;
   FTree.ReadOnly := True;
   FTree.BorderStyle := bsNone;
+  FTree.OnDblClick := @TreeDblClick;
+  FTree.Hint := 'Double click an N-D array to view it, or a _DataLink_ to open it';
+  FTree.ShowHint := True;
+  FNodeInfo := TStringList.Create;
 
   FRevTab := FInner.AddTabSheet;
   FRevTab.Caption := 'Revisions';
@@ -315,6 +323,7 @@ end;
 destructor TFbDocumentPage.Destroy;
 begin
   FUploads.Free;
+  FNodeInfo.Free;
   inherited Destroy;
 end;
 
@@ -518,46 +527,81 @@ begin
   if FInner.ActivePage = FTreeTab then FillTree;
 end;
 
+procedure TFbDocumentPage.ShowTree;
+begin
+  FillTree;
+end;
+
+procedure TFbDocumentPage.TreeDblClick(Sender: TObject);
+var
+  i: Integer;
+  Kind, Path, Value: string;
+begin
+  if (FTree.Selected = nil) or (FTree.Selected.Data = nil) then Exit;
+  i := Integer(PtrUInt(FTree.Selected.Data)) - 1;
+  if (i < 0) or (i >= FNodeInfo.Count) then Exit;
+  Kind := FNodeInfo.Names[i];
+  Value := FNodeInfo.ValueFromIndex[i];
+  Path := Copy(Value, 1, Pos(#1, Value) - 1);
+  Delete(Value, 1, Pos(#1, Value));
+  if Kind = 'array' then FHost.OpenArray(FDb, FId, Path, Value)
+  else if Kind = 'link' then OpenURL(Value);
+end;
+
 procedure TFbDocumentPage.FillTree;
 
-  procedure AddValue(AParent: TTreeNode; const AName: string; AValue: TJSONData);
+{ what a node can open: the kind, its path, its value }
+  procedure Remember(ANode: TTreeNode; const AKind, APath, AValue: string);
+  begin
+    FNodeInfo.Add(AKind + '=' + APath + #1 + AValue);
+    ANode.Data := Pointer(PtrUInt(FNodeInfo.Count));
+  end;
+
+  procedure AddValue(AParent: TTreeNode; const AName, APath: string; AValue: TJSONData);
   var
     Node: TTreeNode;
     i: Integer;
   begin
-    case AValue.JSONType of
-      jtObject:
+    if AValue.JSONType = jtObject then
+    begin
+      { a JData array is shown as what it is, not as its encoded parts }
+      if (TJSONObject(AValue).Find('_ArrayType_') <> nil) and
+        (TJSONObject(AValue).Find('_ArraySize_') <> nil) then
       begin
-        { a JData array is shown as what it is, not as its encoded parts }
-        if (TJSONObject(AValue).Find('_ArrayType_') <> nil) and
-          (TJSONObject(AValue).Find('_ArraySize_') <> nil) then
-        begin
-          FTree.Items.AddChild(AParent, Format('%s: N-D array, %s %s',
-            [AName, TJSONObject(AValue).Find('_ArrayType_').AsString,
-            TJSONObject(AValue).Find('_ArraySize_').AsJSON]));
-          Exit;
-        end;
-        Node := FTree.Items.AddChild(AParent, Format('%s {%d}',
-          [AName, TJSONObject(AValue).Count]));
-        for i := 0 to TJSONObject(AValue).Count - 1 do
-          AddValue(Node, TJSONObject(AValue).Names[i], TJSONObject(AValue).Items[i]);
+        Node := FTree.Items.AddChild(AParent, Format('%s: N-D array, %s %s (double click to view)',
+          [AName, TJSONObject(AValue).Find('_ArrayType_').AsString,
+          TJSONObject(AValue).Find('_ArraySize_').AsJSON]));
+        Remember(Node, 'array', APath, AValue.AsJSON);
+        Exit;
       end;
-      jtArray:
+      Node := FTree.Items.AddChild(AParent, Format('%s {%d}', [AName, TJSONObject(AValue).Count]));
+      for i := 0 to TJSONObject(AValue).Count - 1 do
+        AddValue(Node, TJSONObject(AValue).Names[i], APath + '.' + TJSONObject(AValue).Names[i],
+          TJSONObject(AValue).Items[i]);
+    end
+    else if AValue.JSONType = jtArray then
+    begin
+      Node := FTree.Items.AddChild(AParent, Format('%s [%d]', [AName, TJSONArray(AValue).Count]));
+      for i := 0 to TJSONArray(AValue).Count - 1 do
       begin
-        Node := FTree.Items.AddChild(AParent, Format('%s [%d]',
-          [AName, TJSONArray(AValue).Count]));
-        for i := 0 to TJSONArray(AValue).Count - 1 do
+        if i >= 2000 then
         begin
-          if i >= 2000 then
-          begin
-            FTree.Items.AddChild(Node, Format('... %d more', [TJSONArray(AValue).Count - i]));
-            Break;
-          end;
-          AddValue(Node, IntToStr(i), TJSONArray(AValue).Items[i]);
+          FTree.Items.AddChild(Node, Format('... %d more', [TJSONArray(AValue).Count - i]));
+          Break;
         end;
+        AddValue(Node, IntToStr(i), APath + '[' + IntToStr(i) + ']', TJSONArray(AValue).Items[i]);
       end;
-      else
-        FTree.Items.AddChild(AParent, AName + ': ' + AValue.AsJSON);
+    end
+    else
+    begin
+      Node := FTree.Items.AddChild(AParent, AName + ': ' + AValue.AsJSON);
+      { a _DataLink_ opens where it points }
+      if (AValue.JSONType = jtString) and (AName = '_DataLink_') and
+        (Pos('://', AValue.AsString) > 0) then
+      begin
+        Node.Text := Node.Text + ' (double click to open)';
+        Remember(Node, 'link', APath, AValue.AsString);
+      end;
     end;
   end;
 
@@ -568,6 +612,7 @@ begin
   FTree.Items.BeginUpdate;
   try
     FTree.Items.Clear;
+    FNodeInfo.Clear;
     try
       J := GetJSON(FEdit.Text, True);
     except
@@ -578,7 +623,7 @@ begin
       end;
     end;
     try
-      AddValue(nil, 'document', J);
+      AddValue(nil, 'document', '$', J);
       Root := FTree.Items.GetFirstNode;
       if Root <> nil then Root.Expand(False);
     finally

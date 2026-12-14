@@ -36,6 +36,9 @@ type
     procedure OpenDesign(const ADb, ADdoc: string);
     { A database's Manage page: access, changes, usage, sizes, maintenance. }
     procedure OpenManage(const ADb: string);
+    { An N-D array's page: the JData array at APath ('$.vol') of a document, AArrayJson its
+      JData object as text. }
+    procedure OpenArray(const ADb, AId, APath, AArrayJson: string);
     { A new document's page, for ADb. }
     procedure NewDocument(const ADb: string);
     { Documents of ADb were written or deleted: its pages read their lists again. }

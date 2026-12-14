@@ -95,7 +95,7 @@ end;
 
 var
   Failures: Integer;
-  Sheet, Address, StartDb, StartDoc: string;
+  Sheet, Address, StartDb, StartDoc, StartArray: string;
   i: Integer;
   SelfTest, LocalPage, QueryPage: Boolean;
 
@@ -111,6 +111,7 @@ begin
   Address := '';
   StartDb := '';
   StartDoc := '';
+  StartArray := '';
   i := 1;
   while i <= ParamCount do
   begin
@@ -130,6 +131,11 @@ begin
     begin
       Inc(i);
       StartDb := ParamStr(i);
+    end
+    else if (ParamStr(i) = '--array') and (i < ParamCount) then
+    begin
+      Inc(i);
+      StartArray := ParamStr(i);
     end
     else if (ParamStr(i) = '--doc') and (i < ParamCount) then
     begin
@@ -201,7 +207,7 @@ begin
   if LocalPage then fmMain.OpenServerPage;
   if Address <> '' then
   begin
-    fmMain.OpenOnConnect(StartDb, StartDoc, QueryPage);
+    fmMain.OpenOnConnect(StartDb, StartDoc, QueryPage, StartArray);
     fmMain.ConnectTo(ProfileFor(Address));
   end;
 

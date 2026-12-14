@@ -45,6 +45,7 @@ type
     Response: RawByteString;
     ResponseType: string;     // the Content-Type the server sent
     ETag: string;
+    ResponseHeaders: TStringArray; // every header of the answer, 'Name: value'
     Error: string;            // why there was no answer, or the server's error and reason
     Millis: Int64;
     Json: TJSONData;          // the answer parsed, when it is JSON (owned by the request)
@@ -54,6 +55,8 @@ type
     { The answer as an object, or nil. }
     function JsonObject: TJSONObject;
     function JsonArray: TJSONArray;
+    { A header of the answer, '' when it has none (names compared without case). }
+    function Header(const AName: string): string;
   end;
 
   TFbLogEvent = procedure(ARequest: TFbRequest) of object;
@@ -146,6 +149,19 @@ end;
 function TFbRequest.JsonArray: TJSONArray;
 begin
   if Json is TJSONArray then Result := TJSONArray(Json) else Result := nil;
+end;
+
+function TFbRequest.Header(const AName: string): string;
+var
+  i, c: Integer;
+begin
+  Result := '';
+  for i := 0 to High(ResponseHeaders) do
+  begin
+    c := Pos(':', ResponseHeaders[i]);
+    if (c > 1) and SameText(Trim(Copy(ResponseHeaders[i], 1, c - 1)), AName) then
+      Exit(Trim(Copy(ResponseHeaders[i], c + 1, MaxInt)));
+  end;
 end;
 
 { TFbWorker }
@@ -438,6 +454,7 @@ begin
       ARequest.Status := Http.ResponseStatusCode;
       ARequest.ResponseType := Http.ResponseHeaders.Values['Content-Type'];
       ARequest.ETag := Http.ResponseHeaders.Values['ETag'];
+      ARequest.ResponseHeaders := Http.ResponseHeaders.ToStringArray;
       SetLength(ARequest.Response, Got.Size);
       if Got.Size > 0 then Move(Got.Memory^, ARequest.Response[1], Got.Size);
     except

@@ -17,7 +17,7 @@ uses
  {$IFDEF UNIX}
   cthreads, BaseUnix,
  {$ENDIF}
-  Classes, SysUtils, fpjson, jsonparser, fbapi, fbconn, fbclient, fbserver;
+  Classes, SysUtils, fpjson, jsonparser, fbapi, fbconn, fbclient, fbserver, fbjd;
 
 var
   Failures: Integer = 0;
@@ -702,11 +702,45 @@ type
     end;
   end;
 
+  procedure TestArrays;
+  var
+    J: TJSONData;
+    A: TFbArray;
+    Raw: RawByteString;
+    W: Word;
+  begin
+    J := GetJSON('{"_ArrayType_":"double","_ArraySize_":[2,3],"_ArrayZipType_":"zlib",' +
+      '"_ArrayZipSize_":6,"_ArrayZipData_":"eJxjYACBD/YMEOAAoTigtACUFoHSUg4ASdMCtg=="}');
+    try
+      Check(FbDecodeJData(TJSONObject(J), A), 'a zlib JData array decodes');
+      Check((Length(A.Dims) = 2) and (A.Dims[1] = 3) and (FbArrayValue(A, 5) = 6.5),
+        'its shape and last value');
+    finally
+      J.Free;
+    end;
+    J := GetJSON('{"_ArrayType_":"uint8","_ArraySize_":[4],"_ArrayData_":[1,2,3,250]}');
+    try
+      Check(FbDecodeJData(TJSONObject(J), A) and (FbArrayValue(A, 3) = 250), 'an inline JData array');
+    finally
+      J.Free;
+    end;
+    SetLength(Raw, 4);
+    W := 513;
+    Move(W, Raw[1], 2);
+    W := 65535;
+    Move(W, Raw[3], 2);
+    Check(FbRawArray('uint16', '1,2', Raw, A) and (FbArrayValue(A, 0) = 513) and
+      (FbArrayValue(A, 1) = 65535), 'raw bytes as _region sends them');
+    Check(not FbRawArray('uint16', '3', Raw, A), 'a size that does not match the bytes is refused');
+    Check(not FbRawArray('complex', '2', Raw, A), 'an unknown type is refused');
+  end;
+
 begin
   TestApi;
   TestDocHelpers;
   TestQueryHelpers;
   TestAdminHelpers;
+  TestArrays;
   TestProfiles;
   TestServer;
   TestFirstRun;

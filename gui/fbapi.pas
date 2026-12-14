@@ -113,6 +113,9 @@ type
   '/' included, so a database named "a/b" is one segment. }
 function FbEncode(const S: string): string;
 
+{ FbEncode undone: %XX back to the byte. }
+function FbDecode(const S: string): string;
+
 { '/<db>' }
 function FbDbPath(const ADb: string): string;
 
@@ -235,6 +238,27 @@ begin
       Result := Result + C
     else
       Result := Result + '%' + Hex[Ord(C) shr 4] + Hex[Ord(C) and 15];
+  end;
+end;
+
+function FbDecode(const S: string): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  i := 1;
+  while i <= Length(S) do
+  begin
+    if (S[i] = '%') and (i + 2 <= Length(S)) then
+    begin
+      Result := Result + Chr(StrToIntDef('$' + Copy(S, i + 1, 2), Ord('?')));
+      Inc(i, 3);
+    end
+    else
+    begin
+      Result := Result + S[i];
+      Inc(i);
+    end;
   end;
 end;
 

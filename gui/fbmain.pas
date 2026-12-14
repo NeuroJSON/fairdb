@@ -70,6 +70,7 @@ type
     FServerNode, FDbsNode: TTreeNode;
     FStartDb, FStartDoc: string;
     FStartQuery: Boolean;
+    FStartArray: string;
     FLocal: TFbLocalServer;
     procedure BuildMenu;
     procedure BuildToolBar;
@@ -100,6 +101,7 @@ type
     procedure GotSession(R: TFbRequest);
     procedure GotDbNames(R: TFbRequest);
     procedure GotDbInfo(R: TFbRequest);
+    procedure GotStartArray(R: TFbRequest);
     procedure GotFolders(R: TFbRequest);
     procedure TreeExpanding(Sender: TObject; Node: TTreeNode; var AllowExpansion: Boolean);
     procedure AddPlaceholder(ANode: TTreeNode);
@@ -136,7 +138,8 @@ type
     { Connects to the server AProfile describes: asks who it is and what it holds. }
     procedure ConnectTo(const AProfile: TFbProfile);
     { What to open once the next connection is made (--db, --doc). }
-    procedure OpenOnConnect(const ADb, ADoc: string; AQuery: Boolean = False);
+    procedure OpenOnConnect(const ADb, ADoc: string; AQuery: Boolean = False;
+      const AArray: string = '');
     { Adds one line to the activity pane: what was asked, how it ended, how long it took. }
     procedure LogRequest(const AMethod, APath: string; AStatus: Integer; AMillis: Int64;
       const ACurl: string = '');
@@ -148,6 +151,7 @@ type
     procedure DocumentTest(var AFailures: Integer);
     procedure QueryTest(var AFailures: Integer);
     procedure AdminTest(var AFailures: Integer);
+    procedure ArrayTest(var AFailures: Integer);
     { IFbHost }
     function Client: TFbClient;
     function ServerInfo: TFbServerInfo;
@@ -158,6 +162,7 @@ type
     procedure OpenQuery(const ADb, ADdoc, AView: string);
     procedure OpenDesign(const ADb, ADdoc: string);
     procedure OpenManage(const ADb: string);
+    procedure OpenArray(const ADb, AId, APath, AArrayJson: string);
     { One of the server's pages: 'replication', 'tasks', 'users', 'config'. }
     procedure OpenServerAdmin(const AKey: string);
     procedure NewDocument(const ADb: string);
@@ -177,7 +182,7 @@ implementation
 
 uses
   fbicons, fbtheme, fbdpi, fbabout, fbconnect, fbdbspage, fbdbpage, fbdocpage, fbserverpage,
-  fbquerypage, fbdesignpage, fbadminpages;
+  fbquerypage, fbdesignpage, fbadminpages, fbarraypage, fbjd;
 
 type
   TColourAccess = class(TControl);
@@ -726,15 +731,39 @@ begin
   if FStartDb <> '' then OpenDatabase(FStartDb);
   if (FStartDb <> '') and (FStartDoc <> '') then OpenDocument(FStartDb, FStartDoc);
   if (FStartDb <> '') and FStartQuery then OpenQuery(FStartDb, '', '');
+  { the array's JData object first (its type and size), from _jpath on FairDB }
+  if (FStartDb <> '') and (FStartDoc <> '') and (FStartArray <> '') then
+    FClient.Ask('GET', FbDocPath(FStartDb, FStartDoc) + '/_jpath/' + FbEncode(FStartArray),
+      Self, @GotStartArray, '', 0);
   FStartDb := '';
   FStartDoc := '';
 end;
 
-procedure TFbMain.OpenOnConnect(const ADb, ADoc: string; AQuery: Boolean);
+procedure TFbMain.OpenOnConnect(const ADb, ADoc: string; AQuery: Boolean;
+  const AArray: string);
 begin
   FStartDb := ADb;
   FStartDoc := ADoc;
   FStartQuery := AQuery;
+  FStartArray := AArray;
+end;
+
+procedure TFbMain.GotStartArray(R: TFbRequest);
+var
+  Db, Doc, Path: string;
+begin
+  { the request path says which document and member it was }
+  if not R.Ok or (R.Json = nil) then
+  begin
+    Say('Could not read the array: ' + R.Error);
+    Exit;
+  end;
+  Path := R.Path;
+  Db := Copy(Path, 2, Pos('/', Copy(Path, 2, MaxInt)) - 1);
+  Delete(Path, 1, Length(Db) + 2);
+  Doc := Copy(Path, 1, Pos('/_jpath/', Path) - 1);
+  Path := Copy(Path, Pos('/_jpath/', Path) + 8, MaxInt);
+  OpenArray(FbDecode(Db), FbDecode(Doc), FbDecode(Path), R.Json.AsJSON);
 end;
 
 procedure TFbMain.GotSession(R: TFbRequest);
@@ -1163,6 +1192,20 @@ begin
   if P = nil then
   begin
     P := TFbManagePage.CreateFor(FPages, Self, ADb);
+    P.Reload;
+  end;
+  FPages.ActivePage := P;
+  PageChange(nil);
+end;
+
+procedure TFbMain.OpenArray(const ADb, AId, APath, AArrayJson: string);
+var
+  P: TFbPage;
+begin
+  P := FindPage('array:' + ADb + #0 + AId + #0 + APath);
+  if P = nil then
+  begin
+    P := TFbArrayPage.CreateFor(FPages, Self, ADb, AId, APath, AArrayJson);
     P.Reload;
   end;
   FPages.ActivePage := P;
@@ -1945,6 +1988,94 @@ begin
   R.Free;
 end;
 
+{ Phase 7's part: a 4x5x6 volume (values 0..119, row-major) stored as JData; its tree node
+  opens the array page, which reads slices with _region and shows the right values, then
+  the same cut here from the decoded document. }
+procedure TFbMain.ArrayTest(var AFailures: Integer);
+const
+  Vol = '{"_ArrayType_":"uint8","_ArraySize_":[4,5,6],"_ArrayZipType_":"zlib",' +
+    '"_ArrayZipSize_":120,"_ArrayZipData_":"eJxjYGRiZmFlY+fg5OLm4eXjFxAUEhYRFROXkJSSlpGVk1dQ' +
+    'VFJWUVVT19DU0tbR1dM3MDQyNjE1M7ewtLK2sbWzd3B0cnZxdXP38PTy9vH18w8IDAoOCQ0Lj4iMio6JjYtPSExK' +
+    'TklNS8/IzMrOyc3LLygsKi4pLSsHAGWgG+U="}';
+var
+  A: TFbArrayPage;
+  Doc: TFbDocumentPage;
+
+  procedure Check(AOk: Boolean; const AWhat: string);
+  begin
+    if AOk then Exit;
+    Inc(AFailures);
+    WriteLn('FAIL: ', AWhat);
+  end;
+
+  function WaitFor(ACond: TFbCondition): Boolean;
+  var
+    Stop: QWord;
+  begin
+    Stop := GetTickCount64 + 10000;
+    repeat
+      Application.ProcessMessages;
+      FClient.Pump;
+      if ACond() then Exit(True);
+      Sleep(10);
+    until GetTickCount64 > Stop;
+    Result := False;
+  end;
+
+  function DocRead: Boolean;
+  begin
+    Result := Pos('_ArraySize_', Doc.Text.Text) > 0;
+  end;
+
+  { across dimension 3 at index 3 (the middle): value (r, c) = 30r + 6c + 3 }
+  function FirstSlice: Boolean;
+  begin
+    Result := (A.Rows = 4) and (A.Cols = 5) and (FbArrayValue(A.Slice, 1 * 5 + 2) = 45);
+  end;
+
+  { across dimension 1 at index 2: value (r, c) = 60 + 6r + c }
+  function OtherSlice: Boolean;
+  begin
+    Result := (A.Rows = 5) and (A.Cols = 6) and (FbArrayValue(A.Slice, 1 * 6 + 4) = 70);
+  end;
+
+var
+  R: TFbRequest;
+  Node: TTreeNode;
+begin
+  R := TFbRequest.Create;
+  R.Method := 'PUT';
+  R.Path := FbDocPath('fb-selftest', 'scan');
+  R.Body := '{"subject":"sub-09","vol":' + Vol + '}';
+  FClient.Perform(R);
+  Check(R.Ok, 'a document with an N-D array: ' + R.Error);
+  R.Free;
+
+  OpenDocument('fb-selftest', 'scan');
+  Doc := FPages.ActivePage as TFbDocumentPage;
+  Check(WaitFor(@DocRead), 'it opens');
+  { the Tree tab names the array and opens it; filled as switching to the tab would }
+  Doc.ShowTree;
+  Node := Doc.Tree.Items.GetFirstNode;
+  while (Node <> nil) and (Pos('N-D array, uint8 [4, 5, 6]', Node.Text) = 0) do Node := Node.GetNext;
+  Check(Node <> nil, 'the Tree tab shows the array as an N-D array');
+  if Node = nil then Exit;
+  Doc.Tree.Selected := Node;
+  Doc.Tree.OnDblClick(Doc.Tree);
+  Check(FPages.ActivePage is TFbArrayPage, 'a double click opens the array page');
+  if not (FPages.ActivePage is TFbArrayPage) then Exit;
+  A := TFbArrayPage(FPages.ActivePage);
+  Check(WaitFor(@FirstSlice), 'it shows the middle slice across dimension 3, values right');
+  Check(A.Remote, 'read with _region, a slice at a time');
+  A.ShowSlice(0, 2);
+  Check(WaitFor(@OtherSlice), 'and a slice across dimension 1');
+
+  { the same, decoded from the document here, as off FairDB }
+  A.Remote := False;
+  A.ShowSlice(2, 3);
+  Check(FirstSlice, 'cut here from the decoded array, the same values');
+end;
+
 { The live half of the self-test: a real server, started on a free port with a temporary
   data folder, and the window driven through it the way a user would: connect, see the
   databases, open one, open a document, filter, delete. }
@@ -2095,6 +2226,7 @@ begin
     DocumentTest(AFailures);
     QueryTest(AFailures);
     AdminTest(AFailures);
+    ArrayTest(AFailures);
 
     R := TFbRequest.Create;
     R.Method := 'DELETE';

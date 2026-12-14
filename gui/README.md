@@ -9,7 +9,7 @@ It is being built in phases. What works now:
 
 - **Connect** to any FairDB or CouchDB server (File > Connect, Ctrl+L): saved connections,
   with the password kept only when you ask; or give the address when starting it:
-  `fairbird http://user:password@host:5984 [--db NAME [--doc ID | --query]]`.
+  `fairbird http://user:password@host:5984 [--db NAME [--doc ID [--array PATH] | --query]]`.
 - **A local server** (File > Local server, the toolbar's start and stop buttons, or
   `fairbird --local`): runs the `fairdb` found next to FairBird or on PATH, on a data folder
   of your choosing, on this computer only. The first start of a new data folder makes its
@@ -35,6 +35,13 @@ It is being built in phases. What works now:
   row's document.
 - **Design documents**: views listed and edited (map, and a reduce: none, a built-in one,
   or a function), the validation function, Save, and Run to open a view in the Query page.
+- **N-D arrays**: a JData array in a document shows in its Tree tab as what it is (type and
+  shape); a double click opens it. A 2-D array is an image, one of three or more dimensions
+  a slice at a time (across the dimension chosen, a slider for each other one), a 1-D array
+  a line; colour maps (gray, hot, jet, viridis), the value under the pointer, and the slice
+  saved as JData. On FairDB each slice is read with `_region`, so a large volume shows its
+  first slice at once; elsewhere the array is decoded from the document. `_DataLink_` URLs
+  open on a double click.
 - **Managing a database** (its Manage button): FairDB's access levels (public, readers,
   members, admin only, open) with readers and writers by name and role, and who sees the
   usage counts (CouchDB's `_security` is shown); its changes, followed live (a longpoll
@@ -76,6 +83,7 @@ needs your own IDE settings. From the repository root, `make gui` does the same.
 | `fbpage.pas`, `fbdbspage.pas`, `fbdbpage.pas`, `fbdocpage.pas` | the pages: databases, a database, a document |
 | `fbquerypage.pas`, `fbdesignpage.pas` | the Query page (and its Indexes dialog); a design document's page |
 | `fbadminpages.pas` | a database's Manage page; Replication, Active tasks, Users, Configuration |
+| `fbarraypage.pas`, `fbjd.pas` | the N-D array viewer; JData decoding (no LCL) |
 | `fbconnect.pas` | the Connect dialog |
 | `fbserverpage.pas` | the Local server page |
 | `fbcli.pas` | the version, and the options answered before any window (`--version`, `--help`) |
