@@ -34,6 +34,8 @@ type
     procedure OpenQuery(const ADb, ADdoc, AView: string);
     { A design document's page ('_design/x'), or a new one's when ADdoc is ''. }
     procedure OpenDesign(const ADb, ADdoc: string);
+    { A database's Manage page: access, changes, usage, sizes, maintenance. }
+    procedure OpenManage(const ADb: string);
     { A new document's page, for ADb. }
     procedure NewDocument(const ADb: string);
     { Documents of ADb were written or deleted: its pages read their lists again. }
@@ -77,7 +79,55 @@ type
     property Key: string read FKey;
   end;
 
+{ Fills AList (a report-style list view) with ATable: its columns, then its rows. }
+procedure FbFillList(AList: TListView; const ATable: TFbTable; AFirstWidth: Integer = 220;
+  AOtherWidth: Integer = 140);
+
+{ A report-style list view filling AParent, read-only, whole rows selected. }
+function FbMakeList(AOwner: TComponent; AParent: TWinControl): TListView;
+
 implementation
+
+procedure FbFillList(AList: TListView; const ATable: TFbTable; AFirstWidth, AOtherWidth: Integer);
+var
+  i, j: Integer;
+  Col: TListColumn;
+  It: TListItem;
+begin
+  AList.Items.BeginUpdate;
+  try
+    AList.Items.Clear;
+    if AList.Columns.Count <> Length(ATable.Columns) then
+    begin
+      AList.Columns.Clear;
+      for j := 0 to High(ATable.Columns) do
+      begin
+        Col := AList.Columns.Add;
+        if j = 0 then Col.Width := AFirstWidth else Col.Width := AOtherWidth;
+      end;
+    end;
+    for j := 0 to High(ATable.Columns) do AList.Columns[j].Caption := ATable.Columns[j];
+    for i := 0 to High(ATable.Rows) do
+    begin
+      It := AList.Items.Add;
+      if Length(ATable.Rows[i]) = 0 then Continue;
+      It.Caption := Copy(ATable.Rows[i][0], 1, 300);
+      for j := 1 to High(ATable.Rows[i]) do It.SubItems.Add(Copy(ATable.Rows[i][j], 1, 300));
+    end;
+  finally
+    AList.Items.EndUpdate;
+  end;
+end;
+
+function FbMakeList(AOwner: TComponent; AParent: TWinControl): TListView;
+begin
+  Result := TListView.Create(AOwner);
+  Result.Parent := AParent;
+  Result.Align := alClient;
+  Result.ViewStyle := vsReport;
+  Result.ReadOnly := True;
+  Result.RowSelect := True;
+end;
 
 constructor TFbPage.CreatePage(AOwner: TPageControl; AHost: IFbHost;
   const AKey, ACaption: string);

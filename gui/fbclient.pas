@@ -77,7 +77,7 @@ type
     procedure SetBaseURL(const AValue: string);
   public
     TimeoutMs: Integer;
-    constructor Create(AWorkers: Integer = 2);
+    constructor Create(AWorkers: Integer = 4);
     destructor Destroy; override;
     { Makes ARequest here, now, on the calling thread.  The workers call it; so do the tests
       and anything that must have its answer before it can go on. }

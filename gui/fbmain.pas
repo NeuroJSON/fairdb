@@ -27,7 +27,8 @@ uses
 type
   { What a navigator node stands for.  Kept on the node (TTreeNode.Data) so a click can say
     what was clicked without parsing captions. }
-  TFbNodeKind = (nkNone, nkServer, nkDatabases, nkDatabase, nkFolder, nkLoading);
+  TFbNodeKind = (nkNone, nkServer, nkDatabases, nkDatabase, nkFolder, nkLoading,
+    nkReplication, nkTasks, nkUsers, nkConfig);
 
   TFbNode = class
     Kind: TFbNodeKind;
@@ -104,6 +105,7 @@ type
     procedure AddPlaceholder(ANode: TTreeNode);
     procedure SaveClick(Sender: TObject);
     procedure QueryClick(Sender: TObject);
+    procedure ReplicateClick(Sender: TObject);
     procedure NewDocClick(Sender: TObject);
     procedure FilesDropped(Sender: TObject; const FileNames: array of string);
     function CurrentDb: string;
@@ -145,6 +147,7 @@ type
     procedure LiveTest(var AFailures: Integer);
     procedure DocumentTest(var AFailures: Integer);
     procedure QueryTest(var AFailures: Integer);
+    procedure AdminTest(var AFailures: Integer);
     { IFbHost }
     function Client: TFbClient;
     function ServerInfo: TFbServerInfo;
@@ -154,6 +157,9 @@ type
     procedure OpenFolder(const ADb, AFolder: string);
     procedure OpenQuery(const ADb, ADdoc, AView: string);
     procedure OpenDesign(const ADb, ADdoc: string);
+    procedure OpenManage(const ADb: string);
+    { One of the server's pages: 'replication', 'tasks', 'users', 'config'. }
+    procedure OpenServerAdmin(const AKey: string);
     procedure NewDocument(const ADb: string);
     procedure DocumentsChanged(const ADb: string);
     procedure ClosePage(APage: TTabSheet);
@@ -171,7 +177,7 @@ implementation
 
 uses
   fbicons, fbtheme, fbdpi, fbabout, fbconnect, fbdbspage, fbdbpage, fbdocpage, fbserverpage,
-  fbquerypage, fbdesignpage;
+  fbquerypage, fbdesignpage, fbadminpages;
 
 type
   TColourAccess = class(TControl);
@@ -181,6 +187,7 @@ const
   ToolIconNames: array[0..12] of string = (
     'host', 'reload', 'database', 'newfile', 'save', 'delete', 'find', 'share',
     'run', 'stop', 'prefs', 'help', 'about');
+  { the first fourteen are what the navigator's nodes show, by index }
   TreeIconNames: array[0..15] of string = (
     'host', 'database', 'folder', 'doc', 'docmodified', 'codeform', 'bookmark', 'watch',
     'accept', 'figures', 'share', 'profiler', 'workspace', 'prefs', 'collapsed', 'expanded');
@@ -327,7 +334,7 @@ begin
   AddTool('delete', 'Delete the selection', @DeleteClick);
   AddSeparator;
   AddTool('find', 'Query: Mango, a view, search or aggregation (Ctrl+F)', @QueryClick);
-  AddTool('share', 'Replicate', @NotYet);
+  AddTool('share', 'Replicate', @ReplicateClick);
   AddSeparator;
   AddTool('run', 'Start the local server', @StartLocalClick);
   AddTool('stop', 'Stop the local server', @StopLocalClick);
@@ -709,6 +716,10 @@ begin
   Say(Format('Connected to %s %s', [FInfo.Vendor, FInfo.Version]));
   UpdateStatus;
   FDbsNode := AddNode(FServerNode, 'Databases', nkDatabases, '', 1);
+  AddNode(FServerNode, 'Replication', nkReplication, '', 10);
+  AddNode(FServerNode, 'Active tasks', nkTasks, '', 11);
+  AddNode(FServerNode, 'Users', nkUsers, '', 12);
+  AddNode(FServerNode, 'Configuration', nkConfig, '', 13);
   FServerNode.Expand(False);
   FClient.Ask('GET', '/_all_dbs', Self, @GotDbNames);
   OpenDatabases;
@@ -882,6 +893,10 @@ begin
     nkServer, nkDatabases: OpenDatabases;
     nkDatabase: OpenDatabase(D.Db);
     nkFolder: OpenFolder(D.Db, D.Folder);
+    nkReplication: OpenServerAdmin('replication');
+    nkTasks: OpenServerAdmin('tasks');
+    nkUsers: OpenServerAdmin('users');
+    nkConfig: OpenServerAdmin('config');
   end;
 end;
 
@@ -1129,6 +1144,42 @@ begin
   if P = nil then
   begin
     P := TFbDatabasePage.CreateFor(FPages, Self, ADb, AFolder);
+    P.Reload;
+  end;
+  FPages.ActivePage := P;
+  PageChange(nil);
+end;
+
+procedure TFbMain.ReplicateClick(Sender: TObject);
+begin
+  if FConnected then OpenServerAdmin('replication') else Say('Connect to a server first');
+end;
+
+procedure TFbMain.OpenManage(const ADb: string);
+var
+  P: TFbPage;
+begin
+  P := FindPage('manage:' + ADb);
+  if P = nil then
+  begin
+    P := TFbManagePage.CreateFor(FPages, Self, ADb);
+    P.Reload;
+  end;
+  FPages.ActivePage := P;
+  PageChange(nil);
+end;
+
+procedure TFbMain.OpenServerAdmin(const AKey: string);
+var
+  P: TFbPage;
+begin
+  P := FindPage(AKey);
+  if P = nil then
+  begin
+    if AKey = 'replication' then P := TFbReplicationPage.CreateFor(FPages, Self)
+    else if AKey = 'tasks' then P := TFbTasksPage.CreateFor(FPages, Self)
+    else if AKey = 'users' then P := TFbUsersPage.CreateFor(FPages, Self)
+    else P := TFbConfigPage.CreateFor(FPages, Self);
     P.Reload;
   end;
   FPages.ActivePage := P;
@@ -1749,6 +1800,151 @@ begin
   Check(WaitFor(@Summed), 'an aggregation sums them to 15');
 end;
 
+{ Phase 6's part: access set and changes followed on a database's Manage page, its usage
+  read; a user added, a setting changed, a replication run, from the server's pages. }
+procedure TFbMain.AdminTest(var AFailures: Integer);
+var
+  M: TFbManagePage;
+  Users: TFbUsersPage;
+  Conf: TFbConfigPage;
+
+  procedure Check(AOk: Boolean; const AWhat: string);
+  begin
+    if AOk then Exit;
+    Inc(AFailures);
+    WriteLn('FAIL: ', AWhat);
+  end;
+
+  function WaitFor(ACond: TFbCondition; AMs: Integer = 10000): Boolean;
+  var
+    Stop: QWord;
+  begin
+    Stop := GetTickCount64 + QWord(AMs);
+    repeat
+      Application.ProcessMessages;
+      FClient.Pump;
+      if ACond() then Exit(True);
+      Sleep(10);
+    until GetTickCount64 > Stop;
+    Result := False;
+  end;
+
+  function Call(const AMethod, APath: string; const ABody: string = ''): TFbRequest;
+  begin
+    Result := TFbRequest.Create;
+    Result.Method := AMethod;
+    Result.Path := APath;
+    Result.Body := ABody;
+    FClient.Perform(Result);
+  end;
+
+  function LevelRead: Boolean;
+  begin
+    Result := M.Level.ItemIndex = 3;
+  end;
+
+  function IsPublic: Boolean;
+  var
+    R: TFbRequest;
+  begin
+    R := Call('GET', FbDbPath('fb-selftest') + '/_access');
+    try
+      Result := R.Ok and (FbParseAccess(R.Json).Level = 'public');
+    finally
+      R.Free;
+    end;
+  end;
+
+  function ChangesListed: Boolean;
+  begin
+    Result := M.ChangeList.Items.Count > 3;
+  end;
+
+  function LiveChange: Boolean;
+  begin
+    Result := (M.ChangeList.Items.Count > 0) and (M.ChangeList.Items[0].SubItems[0] = 'live-1');
+  end;
+
+  function UsageShown: Boolean;
+  begin
+    Result := M.Totals.Items.Count > 0;
+  end;
+
+  function AnnListed: Boolean;
+  begin
+    Result := (Users.List.Items.Count > 0) and (Users.List.FindCaption(0, 'ann', False, True, False) <> nil);
+  end;
+
+  function SettingListed: Boolean;
+  var
+    i: Integer;
+  begin
+    Result := False;
+    for i := 0 to High(Conf.Table.Rows) do
+      if (Conf.Table.Rows[i][0] = 'fairbird_test') and (Conf.Table.Rows[i][2] = 'yes') then Exit(True);
+  end;
+
+  function Replicated: Boolean;
+  var
+    R: TFbRequest;
+  begin
+    R := Call('GET', FbDbPath('fb-selftest-copy'));
+    try
+      Result := R.Ok and (FbParseDbInfo(R.Json).DocCount > 5);
+    finally
+      R.Free;
+    end;
+  end;
+
+var
+  R: TFbRequest;
+begin
+  OpenManage('fb-selftest');
+  M := FPages.ActivePage as TFbManagePage;
+  Check(WaitFor(@LevelRead), 'the Manage page reads the access level (admin only)');
+  M.Level.ItemIndex := 0;
+  M.SaveAccess;
+  Check(WaitFor(@IsPublic), 'it sets the database public');
+
+  M.Tabs.ActivePageIndex := 1;
+  M.Tabs.OnChange(M.Tabs);
+  Check(WaitFor(@ChangesListed), 'it lists the database''s changes');
+  M.Follow.Checked := True;
+  M.Follow.OnClick(M.Follow);
+  { the feed is held open on a worker; a write elsewhere comes through it }
+  Sleep(300);
+  R := Call('PUT', FbDocPath('fb-selftest', 'live-1'), '{"live": true}');
+  R.Free;
+  Check(WaitFor(@LiveChange), 'a new write appears at the top while followed');
+  M.Follow.Checked := False;
+
+  M.Tabs.ActivePageIndex := 2;
+  M.Tabs.OnChange(M.Tabs);
+  Check(WaitFor(@UsageShown), 'it shows the usage counts');
+
+  OpenServerAdmin('users');
+  Users := FPages.ActivePage as TFbUsersPage;
+  Users.AddUser('ann', 'pw-1234', 'lab');
+  Check(WaitFor(@AnnListed), 'the Users page adds a user');
+
+  OpenServerAdmin('config');
+  Conf := FPages.ActivePage as TFbConfigPage;
+  Conf.SetValue('fairbird_test', 'flag', 'yes');
+  Check(WaitFor(@SettingListed), 'the Configuration page sets a setting');
+
+  R := Call('PUT', '/_replicator');
+  R.Free;
+  OpenServerAdmin('replication');
+  (FPages.ActivePage as TFbReplicationPage).Replicate('fb-selftest', 'fb-selftest-copy', False, True);
+  Check(WaitFor(@Replicated, 30000), 'the Replication page copies a database');
+
+  OpenServerAdmin('tasks');
+  Check(FindPage('tasks') <> nil, 'the Active tasks page opens');
+
+  R := Call('DELETE', FbDbPath('fb-selftest-copy'));
+  R.Free;
+end;
+
 { The live half of the self-test: a real server, started on a free port with a temporary
   data folder, and the window driven through it the way a user would: connect, see the
   databases, open one, open a document, filter, delete. }
@@ -1898,6 +2094,7 @@ begin
 
     DocumentTest(AFailures);
     QueryTest(AFailures);
+    AdminTest(AFailures);
 
     R := TFbRequest.Create;
     R.Method := 'DELETE';

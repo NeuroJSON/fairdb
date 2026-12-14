@@ -626,10 +626,87 @@ type
     end;
   end;
 
+  procedure TestAdminHelpers;
+  var
+    J: TJSONData;
+    A: TFbAccess;
+    C: TFbChanges;
+    Last: string;
+    T: TFbTable;
+    Days: TStringList;
+    V: specialize TArray<Int64>;
+  begin
+    J := GetJSON('{"db":"t","level":"readers","read":{"names":["ann","bob"],"roles":["lab"]},' +
+      '"write":{"names":[],"roles":[]},"admins":{"names":[],"roles":["_admin"]},"stats":"readers"}');
+    try
+      A := FbParseAccess(J);
+      Check((A.Level = 'readers') and (A.ReadNames = 'ann, bob') and (A.ReadRoles = 'lab') and
+        (A.AdminRoles = '_admin') and (A.Stats = 'readers'), 'access parsed');
+    finally
+      J.Free;
+    end;
+    A.Level := 'public';
+    A.WriteNames := ' carl ,';
+    Same(FbAccessBody(A), '{ "level" : "public", "read" : { "names" : ["ann", "bob"], "roles" : ["lab"] }, ' +
+      '"write" : { "names" : ["carl"], "roles" : [] }, "stats" : "readers" }', 'access body');
+    J := GetJSON('{"results":[{"seq":"3-a","id":"x","changes":[{"rev":"1-b"}]},' +
+      '{"seq":"4-c","id":"y","changes":[{"rev":"2-d"}],"deleted":true}],"last_seq":"4-c"}');
+    try
+      C := FbParseChanges(J, Last);
+      Check((Length(C) = 2) and (C[1].Deleted) and (C[1].Rev = '2-d') and (Last = '4-c'), 'changes');
+    finally
+      J.Free;
+    end;
+    J := GetJSON('{"totals":{"doc_reads":2},"daily":[{"day":"2026-12-12"},{"day":"2026-12-13","doc_reads":2}],' +
+      '"top_docs":[{"id":"q1","reads":2,"writes":1}]}');
+    Days := TStringList.Create;
+    try
+      T := FbUsageTotals(J);
+      Check((Length(T.Rows) = 1) and (T.Rows[0][1] = '2'), 'usage totals');
+      T := FbUsageTop(J);
+      Check((Length(T.Rows) = 1) and (T.Ids[0] = 'q1') and (T.Rows[0][1] = '2'), 'usage top');
+      FbUsageDaily(J, 'doc_reads', Days, V);
+      Check((Days.Count = 2) and (V[0] = 0) and (V[1] = 2), 'usage daily');
+    finally
+      Days.Free;
+      J.Free;
+    end;
+    J := GetJSON('{"couchdb":{"max_document_size":"8000000"},"admins":{"adm":"-pbkdf2-x"}}');
+    try
+      T := FbConfigTable(J);
+      Check((Length(T.Rows) = 2) and (T.Rows[1][0] = 'admins') and (T.Rows[1][1] = 'adm'), 'config');
+    finally
+      J.Free;
+    end;
+    J := GetJSON('{"rows":[{"doc":{"_id":"_design/_auth"}},{"doc":{"_id":"org.couchdb.user:ann",' +
+      '"name":"ann","roles":["lab","x"]}}]}');
+    try
+      T := FbUsersTable(J);
+      Check((Length(T.Rows) = 1) and (T.Rows[0][1] = 'lab, x') and (T.Ids[0] = 'org.couchdb.user:ann'),
+        'users');
+    finally
+      J.Free;
+    end;
+    Same(FbUserDoc('ann', 'pw', 'lab'), '{ "_id" : "org.couchdb.user:ann", "name" : "ann", ' +
+      '"type" : "user", "roles" : ["lab"], "password" : "pw" }', 'user doc');
+    Same(FbReplicationDoc('a', 'http://h/b', True, False, '{"n":1}'),
+      '{ "source" : "a", "target" : "http://h/b", "continuous" : true, "selector" : { "n" : 1 } }',
+      'replication doc');
+    J := GetJSON('[{"type":"indexer","database":"t","progress":50}]');
+    try
+      T := FbTable(J);
+      Check((Length(T.Columns) = 3) and (T.Columns[0] = 'type') and (T.Rows[0][2] = '50'),
+        'a bare array as a table');
+    finally
+      J.Free;
+    end;
+  end;
+
 begin
   TestApi;
   TestDocHelpers;
   TestQueryHelpers;
+  TestAdminHelpers;
   TestProfiles;
   TestServer;
   TestFirstRun;

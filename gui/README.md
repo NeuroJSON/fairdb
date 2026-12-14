@@ -35,6 +35,15 @@ It is being built in phases. What works now:
   row's document.
 - **Design documents**: views listed and edited (map, and a reduce: none, a built-in one,
   or a function), the validation function, Save, and Run to open a view in the Query page.
+- **Managing a database** (its Manage button): FairDB's access levels (public, readers,
+  members, admin only, open) with readers and writers by name and role, and who sees the
+  usage counts (CouchDB's `_security` is shown); its changes, followed live (a longpoll
+  feed) or since a time; usage counts with a daily chart and the most read documents; the
+  largest documents; compaction and view cleanup.
+- **Managing the server** (in the navigator): Replication (what the scheduler runs, and a
+  form to start one, continuous or not, with a selector), Active tasks (refreshed while
+  shown), Users (add, change a password or roles, delete), Configuration (every setting;
+  change, add, delete).
 - **Folders** (FairDB): a database opened in the navigator lists its folders with their
   document counts; a folder opens as a page of its documents, and can be moved or deleted.
   Documents can be selected and deleted together.
@@ -66,6 +75,7 @@ needs your own IDE settings. From the repository root, `make gui` does the same.
 | `fbmain.pas` | the main window: navigator, tabs, inspector, activity pane |
 | `fbpage.pas`, `fbdbspage.pas`, `fbdbpage.pas`, `fbdocpage.pas` | the pages: databases, a database, a document |
 | `fbquerypage.pas`, `fbdesignpage.pas` | the Query page (and its Indexes dialog); a design document's page |
+| `fbadminpages.pas` | a database's Manage page; Replication, Active tasks, Users, Configuration |
 | `fbconnect.pas` | the Connect dialog |
 | `fbserverpage.pas` | the Local server page |
 | `fbcli.pas` | the version, and the options answered before any window (`--version`, `--help`) |

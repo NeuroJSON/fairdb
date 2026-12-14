@@ -14,7 +14,7 @@ unit fbapi;
 interface
 
 uses
-  Classes, SysUtils, fpjson;
+  Classes, SysUtils, fpjson, jsonparser;
 
 type
   { What the server says about itself (GET /) and who we are to it (GET /_session). }
@@ -86,6 +86,22 @@ type
   end;
   TFbDesignDocs = array of TFbDesignDoc;
 
+  { A database's access (FairDB's GET /<db>/_access); names and roles as comma lists. }
+  TFbAccess = record
+    Level: string;           // public, readers, members, admin_only, open
+    ReadNames, ReadRoles: string;
+    WriteNames, WriteRoles: string;
+    AdminNames, AdminRoles: string;
+    Stats: string;           // who sees the usage counts: readers, public, admins
+  end;
+
+  { One change of a _changes feed. }
+  TFbChange = record
+    Seq, Id, Rev: string;
+    Deleted: Boolean;
+  end;
+  TFbChanges = array of TFbChange;
+
   { What a query answered, made into rows and columns for a grid. }
   TFbTable = record
     Columns: TStringArray;
@@ -146,6 +162,32 @@ function FbTableCsv(const ATable: TFbTable): string;
 
 { A cell's text for a JSON value: strings as they are, everything else as JSON. }
 function FbCellText(AValue: TJSONData): string;
+
+function FbParseAccess(AJson: TJSONData): TFbAccess;
+{ The body of PUT /<db>/_access for A (the admins are left as they are). }
+function FbAccessBody(const A: TFbAccess): string;
+{ 'ann, bob' -> a JSON array of the names. }
+function FbNamesArray(const AList: string): TJSONArray;
+
+function FbParseChanges(AJson: TJSONData; out ALastSeq: string): TFbChanges;
+
+{ A usage answer's totals and its top documents as tables; ADays and AValues get one value
+  of AMetric per day, oldest first. }
+function FbUsageTotals(AJson: TJSONData): TFbTable;
+function FbUsageTop(AJson: TJSONData): TFbTable;
+procedure FbUsageDaily(AJson: TJSONData; const AMetric: string; ADays: TStrings;
+  out AValues: specialize TArray<Int64>);
+{ The documents of a _sizes answer as a table. }
+function FbSizesTable(AJson: TJSONData): TFbTable;
+{ /_node/_local/_config as a table of section, key, value. }
+function FbConfigTable(AJson: TJSONData): TFbTable;
+{ The users of an _all_docs answer of _users (with include_docs): name, roles. }
+function FbUsersTable(AJson: TJSONData): TFbTable;
+{ A _users document for a new user, or one whose password or roles change. }
+function FbUserDoc(const AName, APassword, ARoles: string; const ARev: string = ''): string;
+{ A _replicator document. }
+function FbReplicationDoc(const ASource, ATarget: string; AContinuous, ACreateTarget: Boolean;
+  const ASelector: string = ''): string;
 
 { S as a JSON string, quotes included. }
 function FbJsonString(const S: string): string;
@@ -504,6 +546,269 @@ begin
   SetLength(Result, n);
 end;
 
+function NamesOf(AObj: TJSONObject; const AKey: string): string;
+var
+  A: TJSONData;
+  i: Integer;
+begin
+  Result := '';
+  if AObj = nil then Exit;
+  A := AObj.Find(AKey);
+  if not (A is TJSONArray) then Exit;
+  for i := 0 to TJSONArray(A).Count - 1 do
+  begin
+    if Result <> '' then Result := Result + ', ';
+    Result := Result + TJSONArray(A)[i].AsString;
+  end;
+end;
+
+function FbParseAccess(AJson: TJSONData): TFbAccess;
+var
+  O: TJSONObject;
+begin
+  Result := Default(TFbAccess);
+  if not (AJson is TJSONObject) then Exit;
+  O := TJSONObject(AJson);
+  Result.Level := Str(O, 'level');
+  Result.Stats := Str(O, 'stats');
+  Result.ReadNames := NamesOf(Obj(O, 'read'), 'names');
+  Result.ReadRoles := NamesOf(Obj(O, 'read'), 'roles');
+  Result.WriteNames := NamesOf(Obj(O, 'write'), 'names');
+  Result.WriteRoles := NamesOf(Obj(O, 'write'), 'roles');
+  Result.AdminNames := NamesOf(Obj(O, 'admins'), 'names');
+  Result.AdminRoles := NamesOf(Obj(O, 'admins'), 'roles');
+end;
+
+function FbNamesArray(const AList: string): TJSONArray;
+var
+  Parts: TStringArray;
+  i: Integer;
+  L: string;
+begin
+  Result := TJSONArray.Create;
+  L := AList;
+  Parts := L.Split([',']);
+  for i := 0 to High(Parts) do
+    if Trim(Parts[i]) <> '' then Result.Add(Trim(Parts[i]));
+end;
+
+function FbAccessBody(const A: TFbAccess): string;
+var
+  O: TJSONObject;
+begin
+  O := TJSONObject.Create(['level', A.Level,
+    'read', TJSONObject.Create(['names', FbNamesArray(A.ReadNames),
+    'roles', FbNamesArray(A.ReadRoles)]),
+    'write', TJSONObject.Create(['names', FbNamesArray(A.WriteNames),
+    'roles', FbNamesArray(A.WriteRoles)])]);
+  try
+    if A.Stats <> '' then O.Add('stats', A.Stats);
+    Result := O.AsJSON;
+  finally
+    O.Free;
+  end;
+end;
+
+function FbParseChanges(AJson: TJSONData; out ALastSeq: string): TFbChanges;
+var
+  A: TJSONData;
+  C: TJSONObject;
+  Revs: TJSONData;
+  i: Integer;
+begin
+  Result := nil;
+  ALastSeq := '';
+  if not (AJson is TJSONObject) then Exit;
+  ALastSeq := FbCellText(TJSONObject(AJson).Find('last_seq'));
+  A := TJSONObject(AJson).Find('results');
+  if not (A is TJSONArray) then Exit;
+  SetLength(Result, TJSONArray(A).Count);
+  for i := 0 to TJSONArray(A).Count - 1 do
+  begin
+    if not (TJSONArray(A)[i] is TJSONObject) then Continue;
+    C := TJSONObject(TJSONArray(A)[i]);
+    Result[i].Seq := FbCellText(C.Find('seq'));
+    Result[i].Id := Str(C, 'id');
+    Result[i].Deleted := (C.Find('deleted') <> nil) and
+      (C.Find('deleted').JSONType = jtBoolean) and C.Booleans['deleted'];
+    Revs := C.Find('changes');
+    if (Revs is TJSONArray) and (TJSONArray(Revs).Count > 0) and
+      (TJSONArray(Revs)[0] is TJSONObject) then
+      Result[i].Rev := Str(TJSONObject(TJSONArray(Revs)[0]), 'rev');
+  end;
+end;
+
+function PairsTable(AObj: TJSONObject; const AName, AValue: string): TFbTable;
+var
+  i: Integer;
+begin
+  Result := Default(TFbTable);
+  Result.Columns := [AName, AValue];
+  if AObj = nil then Exit;
+  SetLength(Result.Rows, AObj.Count);
+  SetLength(Result.Ids, AObj.Count);
+  for i := 0 to AObj.Count - 1 do
+    Result.Rows[i] := [AObj.Names[i], FbCellText(AObj.Items[i])];
+end;
+
+function FbUsageTotals(AJson: TJSONData): TFbTable;
+begin
+  Result := PairsTable(Obj(AJson, 'totals'), 'metric', 'count');
+end;
+
+function FbUsageTop(AJson: TJSONData): TFbTable;
+var
+  A: TJSONData;
+  D: TJSONObject;
+  i: Integer;
+begin
+  Result := Default(TFbTable);
+  Result.Columns := ['document', 'reads', 'writes', 'read bytes'];
+  if not (AJson is TJSONObject) then Exit;
+  A := TJSONObject(AJson).Find('top_docs');
+  if not (A is TJSONArray) then Exit;
+  SetLength(Result.Rows, TJSONArray(A).Count);
+  SetLength(Result.Ids, TJSONArray(A).Count);
+  for i := 0 to TJSONArray(A).Count - 1 do
+  begin
+    if not (TJSONArray(A)[i] is TJSONObject) then Continue;
+    D := TJSONObject(TJSONArray(A)[i]);
+    Result.Rows[i] := [Str(D, 'id'), IntToStr(Int(D, 'reads')), IntToStr(Int(D, 'writes')),
+      FbFormatBytes(Int(D, 'read_bytes'))];
+    Result.Ids[i] := Str(D, 'id');
+  end;
+end;
+
+procedure FbUsageDaily(AJson: TJSONData; const AMetric: string; ADays: TStrings;
+  out AValues: specialize TArray<Int64>);
+var
+  A: TJSONData;
+  i: Integer;
+begin
+  AValues := nil;
+  ADays.Clear;
+  if not (AJson is TJSONObject) then Exit;
+  A := TJSONObject(AJson).Find('daily');
+  if not (A is TJSONArray) then Exit;
+  SetLength(AValues, TJSONArray(A).Count);
+  for i := 0 to TJSONArray(A).Count - 1 do
+  begin
+    ADays.Add(Str(TJSONObject(TJSONArray(A)[i]), 'day'));
+    AValues[i] := Int(TJSONObject(TJSONArray(A)[i]), AMetric);
+  end;
+end;
+
+function FbSizesTable(AJson: TJSONData): TFbTable;
+var
+  A: TJSONData;
+  D: TJSONObject;
+  i: Integer;
+begin
+  Result := Default(TFbTable);
+  Result.Columns := ['document', 'total', 'stored', 'body', 'attachments', 'arrays', 'leaves'];
+  if not (AJson is TJSONObject) then Exit;
+  A := TJSONObject(AJson).Find('docs');
+  if not (A is TJSONArray) then Exit;
+  SetLength(Result.Rows, TJSONArray(A).Count);
+  SetLength(Result.Ids, TJSONArray(A).Count);
+  for i := 0 to TJSONArray(A).Count - 1 do
+  begin
+    if not (TJSONArray(A)[i] is TJSONObject) then Continue;
+    D := TJSONObject(TJSONArray(A)[i]);
+    Result.Rows[i] := [Str(D, 'id'), FbFormatBytes(Int(Obj(D, 'total'), 'bytes')),
+      FbFormatBytes(Int(Obj(D, 'total'), 'stored')), FbFormatBytes(Int(Obj(D, 'body'), 'bytes')),
+      Format('%d (%s)', [Int(Obj(D, 'attachments'), 'count'),
+      FbFormatBytes(Int(Obj(D, 'attachments'), 'bytes'))]),
+      FbFormatBytes(Int(Obj(D, 'arrays'), 'bytes')),
+      IntToStr(Int(Obj(D, 'revisions'), 'leaves'))];
+    Result.Ids[i] := Str(D, 'id');
+  end;
+end;
+
+function FbConfigTable(AJson: TJSONData): TFbTable;
+var
+  O, Sec: TJSONObject;
+  i, j, n: Integer;
+begin
+  Result := Default(TFbTable);
+  Result.Columns := ['section', 'key', 'value'];
+  if not (AJson is TJSONObject) then Exit;
+  O := TJSONObject(AJson);
+  n := 0;
+  for i := 0 to O.Count - 1 do
+    if O.Items[i] is TJSONObject then Inc(n, TJSONObject(O.Items[i]).Count);
+  SetLength(Result.Rows, n);
+  SetLength(Result.Ids, n);
+  n := 0;
+  for i := 0 to O.Count - 1 do
+  begin
+    if not (O.Items[i] is TJSONObject) then Continue;
+    Sec := TJSONObject(O.Items[i]);
+    for j := 0 to Sec.Count - 1 do
+    begin
+      Result.Rows[n] := [O.Names[i], Sec.Names[j], FbCellText(Sec.Items[j])];
+      Inc(n);
+    end;
+  end;
+end;
+
+function FbUsersTable(AJson: TJSONData): TFbTable;
+var
+  Rows: TJSONData;
+  D: TJSONObject;
+  i, n: Integer;
+begin
+  Result := Default(TFbTable);
+  Result.Columns := ['user', 'roles'];
+  if not (AJson is TJSONObject) then Exit;
+  Rows := TJSONObject(AJson).Find('rows');
+  if not (Rows is TJSONArray) then Exit;
+  SetLength(Result.Rows, TJSONArray(Rows).Count);
+  SetLength(Result.Ids, TJSONArray(Rows).Count);
+  n := 0;
+  for i := 0 to TJSONArray(Rows).Count - 1 do
+  begin
+    D := Obj(TJSONArray(Rows)[i], 'doc');
+    if (D = nil) or (Copy(Str(D, '_id'), 1, 17) <> 'org.couchdb.user:') then Continue;
+    Result.Rows[n] := [Str(D, 'name'), NamesOf(D, 'roles')];
+    Result.Ids[n] := Str(D, '_id');
+    Inc(n);
+  end;
+  SetLength(Result.Rows, n);
+  SetLength(Result.Ids, n);
+end;
+
+function FbUserDoc(const AName, APassword, ARoles: string; const ARev: string): string;
+var
+  O: TJSONObject;
+begin
+  O := TJSONObject.Create(['_id', 'org.couchdb.user:' + AName, 'name', AName, 'type', 'user',
+    'roles', FbNamesArray(ARoles)]);
+  try
+    if APassword <> '' then O.Add('password', APassword);
+    if ARev <> '' then O.Add('_rev', ARev);
+    Result := O.AsJSON;
+  finally
+    O.Free;
+  end;
+end;
+
+function FbReplicationDoc(const ASource, ATarget: string; AContinuous, ACreateTarget: Boolean;
+  const ASelector: string): string;
+var
+  O: TJSONObject;
+begin
+  O := TJSONObject.Create(['source', ASource, 'target', ATarget]);
+  try
+    if AContinuous then O.Add('continuous', True);
+    if ACreateTarget then O.Add('create_target', True);
+    if Trim(ASelector) <> '' then O.Add('selector', GetJSON(ASelector, True));
+    Result := O.AsJSON;
+  finally
+    O.Free;
+  end;
+end;
+
 function FbCellText(AValue: TJSONData): string;
 begin
   if AValue = nil then Result := ''
@@ -521,10 +826,22 @@ var
   IsView: Boolean;
 begin
   Result := Default(TFbTable);
+  { a bare array of objects (_active_tasks): a table of their keys }
+  if AJson is TJSONArray then
+  begin
+    O := TJSONObject.Create(['docs', AJson.Clone]);
+    try
+      Result := FbTable(O, AMaxColumns);
+    finally
+      O.Free;
+    end;
+    Exit;
+  end;
   if not (AJson is TJSONObject) then Exit;
   O := TJSONObject(AJson);
   IsView := False;
-  if O.Find('docs') is TJSONArray then Docs := TJSONArray(O.Find('docs'))
+  if O.Find('jobs') is TJSONArray then Docs := TJSONArray(O.Find('jobs'))
+  else if O.Find('docs') is TJSONArray then Docs := TJSONArray(O.Find('docs'))
   else if O.Find('rows') is TJSONArray then
   begin
     Docs := TJSONArray(O.Find('rows'));
@@ -553,7 +870,8 @@ begin
 
   Cols := TStringList.Create;
   try
-    Cols.Add('_id');
+    if (Docs.Count > 0) and (Docs[0] is TJSONObject) and (TJSONObject(Docs[0]).Find('_id') <> nil) then
+      Cols.Add('_id');
     for i := 0 to Docs.Count - 1 do
     begin
       if i >= 200 then Break;
