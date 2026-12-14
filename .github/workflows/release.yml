@@ -4,11 +4,21 @@ name: Release
 # macOS (.pkg, .tar.gz; one universal binary), Windows (Inno Setup installer, .zip). Each is
 # installed or started and asked for a page before it is kept. A tag makes a draft release
 # with them (and SHA256SUMS) to be checked and published by hand; a manual run only builds.
+# Each commit on main whose CI passes gets the same build (no release): its packages are
+# kept as the run's artifacts, and a newer commit's run replaces one still in progress.
 
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+concurrency:
+  group: release-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_run' }}
 
 permissions:
   contents: read
@@ -20,9 +30,12 @@ env:
 
 jobs:
   fauxton:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - name: build Fauxton (in a node container)
         run: scripts/build-fauxton.sh
       - uses: actions/upload-artifact@v4
@@ -44,6 +57,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       # built against glibc 2.28 (Rocky Linux 8), so it runs on RHEL/Rocky 8+, Debian 10+,
       # Ubuntu 18.04+ (a static musl build was 15-75% slower)
       - name: build (in Rocky Linux 8)
@@ -97,6 +112,7 @@ jobs:
   # FairBird, the desktop client: packages of its own (it needs GTK 2, the server does not),
   # built on Ubuntu 22.04 (glibc 2.34: Ubuntu 22.04, Debian 12, RHEL/Rocky 9 and later)
   fairbird-linux:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     strategy:
       fail-fast: false
       matrix:
@@ -108,6 +124,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - name: Lazarus and packaging tools
         run: sudo apt-get update -qq && sudo apt-get install -y -qq lazarus rpm imagemagick xvfb
       - name: build
@@ -137,6 +155,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RELEASE_TOOLCHAIN }}
@@ -217,6 +237,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RELEASE_TOOLCHAIN }}
@@ -295,6 +317,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - uses: actions/download-artifact@v4
         with:
           path: dist
