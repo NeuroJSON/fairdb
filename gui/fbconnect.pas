@@ -20,6 +20,12 @@ uses
 function FbAskConnection(AOwner: TComponent; AProfiles: TFbProfiles;
   out AProfile: TFbProfile): Boolean;
 
+{ Asks for the user name and password to sign in to AServer with.  True when the user chose
+  to sign in; AUser and APassword hold what was typed, and ARemember whether the password is
+  to be saved with the connection. }
+function FbAskSignIn(AOwner: TComponent; const AServer: string; var AUser, APassword: string;
+  var ARemember: Boolean): Boolean;
+
 implementation
 
 type
@@ -206,6 +212,85 @@ begin
     except
       { not being able to save is no reason not to connect }
     end;
+    Result := True;
+  finally
+    F.Free;
+  end;
+end;
+
+function FbAskSignIn(AOwner: TComponent; const AServer: string; var AUser, APassword: string;
+  var ARemember: Boolean): Boolean;
+var
+  F: TForm;
+  Y: Integer;
+  Note, L: TLabel;
+  User, Password: TEdit;
+  Remember: TCheckBox;
+  Ok, Cancel: TButton;
+
+  function Field(const ACaption: string): TEdit;
+  begin
+    L := TLabel.Create(F);
+    L.Parent := F;
+    L.Caption := ACaption;
+    L.Left := 16;
+    L.Top := Y + 4;
+    Result := TEdit.Create(F);
+    Result.Parent := F;
+    Result.Left := 130;
+    Result.Top := Y;
+    Result.Width := 320;
+    Inc(Y, 36);
+  end;
+
+begin
+  Result := False;
+  F := TForm.CreateNew(AOwner);
+  try
+    F.Caption := 'Sign in';
+    F.BorderStyle := bsDialog;
+    F.Position := poOwnerFormCenter;
+    F.ClientWidth := 470;
+    Y := 16;
+    Note := TLabel.Create(F);
+    Note.Parent := F;
+    Note.Caption := 'Sign in to ' + AServer + ' as one of its users or admins.';
+    Note.Left := 16;
+    Note.Top := Y;
+    Inc(Y, 34);
+    User := Field('User');
+    User.Text := AUser;
+    Password := Field('Password');
+    Password.EchoMode := emPassword;
+    Password.PasswordChar := '*';
+    Password.Text := APassword;
+    Remember := TCheckBox.Create(F);
+    Remember.Parent := F;
+    Remember.Caption := 'Remember the password on this computer';
+    Remember.Left := 130;
+    Remember.Top := Y;
+    Remember.Checked := ARemember;
+    Inc(Y, 44);
+    Ok := TButton.Create(F);
+    Ok.Parent := F;
+    Ok.Caption := 'Sign in';
+    Ok.Default := True;
+    Ok.ModalResult := mrOk;
+    Ok.SetBounds(260, Y, 90, 30);
+    Cancel := TButton.Create(F);
+    Cancel.Parent := F;
+    Cancel.Caption := 'Cancel';
+    Cancel.Cancel := True;
+    Cancel.ModalResult := mrCancel;
+    Cancel.SetBounds(360, Y, 90, 30);
+    F.ClientHeight := Y + 46;
+    if AUser = '' then F.ActiveControl := User
+    else F.ActiveControl := Password;
+    if F.ShowModal <> mrOk then Exit;
+    if Trim(User.Text) = '' then Exit;
+    AUser := Trim(User.Text);
+    APassword := Password.Text;
+    ARemember := Remember.Checked;
     Result := True;
   finally
     F.Free;

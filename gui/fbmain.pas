@@ -63,6 +63,10 @@ type
     FTimer: TTimer;
     FProfiles: TFbProfiles;
     FProfile: TFbProfile;
+    { a sign-in waiting for the server's answer }
+    FSignUser, FSignPassword: string;
+    FSignRemember, FSignAsked: Boolean;
+    FSignOutItem: TMenuItem;
     FInfo: TFbServerInfo;
     FRootJson: string;
     FConnected: Boolean;
@@ -102,6 +106,10 @@ type
     procedure ClientLog(ARequest: TFbRequest);
     procedure GotRoot(R: TFbRequest);
     procedure GotSession(R: TFbRequest);
+    procedure GotSignIn(R: TFbRequest);
+    procedure SignInClick(Sender: TObject);
+    procedure SignOutClick(Sender: TObject);
+    procedure StatusClick(Sender: TObject);
     procedure GotDbNames(R: TFbRequest);
     procedure GotDbInfo(R: TFbRequest);
     procedure GotStartArray(R: TFbRequest);
@@ -140,6 +148,12 @@ type
     procedure BuildIcons;
     { Connects to the server AProfile describes: asks who it is and what it holds. }
     procedure ConnectTo(const AProfile: TFbProfile);
+    { Signs in to the server as AUser: the server is asked who that is, and only when it
+      agrees are the name and password kept (and saved with the connection, the password
+      when ARemember).  The window then shows what that user may see. }
+    procedure SignInAs(const AUser, APassword: string; ARemember: Boolean);
+    { Back to anonymous. }
+    procedure SignOut;
     { Connects to the connection used last, when Preferences say to and it needs no password
       that was not remembered. }
     procedure ReconnectLast;
@@ -164,6 +178,7 @@ type
     procedure OpenDatabase(const ADb: string);
     procedure OpenDocument(const ADb, AId: string);
     procedure DatabasesChanged;
+    procedure SignIn;
     procedure OpenFolder(const ADb, AFolder: string);
     procedure OpenQuery(const ADb, ADdoc, AView: string);
     procedure OpenDesign(const ADb, ADdoc: string);
@@ -281,6 +296,9 @@ begin
 
   Head := Item(FMenu.Items, '&File', nil);
   Item(Head, '&Connect to a server...', @ConnectClick, ShortCut(Ord('L'), [ssCtrl]));
+  Item(Head, 'S&ign in...', @SignInClick);
+  FSignOutItem := Item(Head, 'Sign &out', @SignOutClick);
+  FSignOutItem.Enabled := False;
   Item(Head, '&Local server...', @LocalClick);
   Item(Head, '&New document', @NewDocClick, ShortCut(Ord('N'), [ssCtrl]));
   Item(Head, '&Save', @SaveClick, ShortCut(Ord('S'), [ssCtrl]));
@@ -376,6 +394,8 @@ begin
   end;
   with FStatus.Panels.Add do
     Width := 160;
+  { "not signed in" is where one signs in }
+  FStatus.OnClick := @StatusClick;
   with FStatus.Panels.Add do
     Width := 200;
 
@@ -821,6 +841,109 @@ begin
   UpdateStatus;
 end;
 
+procedure TFbMain.SignIn;
+var
+  U, P: string;
+  Remember: Boolean;
+begin
+  if FClient.BaseURL = '' then
+  begin
+    ConnectClick(nil);
+    Exit;
+  end;
+  U := FProfile.User;
+  P := '';
+  Remember := FProfile.Remember;
+  if not FbAskSignIn(Self, FProfile.Name, U, P, Remember) then Exit;
+  SignInAs(U, P, Remember);
+  { a refusal is then shown in a box, as an answer to the dialog }
+  FSignAsked := True;
+end;
+
+procedure TFbMain.SignInAs(const AUser, APassword: string; ARemember: Boolean);
+begin
+  FSignUser := AUser;
+  FSignPassword := APassword;
+  FSignRemember := ARemember;
+  FSignAsked := False;
+  { the client sends these from now on; GotSignIn puts the old ones back if refused }
+  FClient.User := AUser;
+  FClient.Password := APassword;
+  Say('Signing in as ' + AUser + '...');
+  FClient.Ask('GET', '/_session', Self, @GotSignIn);
+end;
+
+procedure TFbMain.GotSignIn(R: TFbRequest);
+var
+  S: TFbServerInfo;
+begin
+  if R.Ok then S := FbParseServerInfo(nil, R.Json)
+  else S := Default(TFbServerInfo);
+  if S.UserName = '' then
+  begin
+    FClient.User := FProfile.User;
+    FClient.Password := FProfile.Password;
+    if R.Ok or (R.Status = 401) then
+      Say('The server did not accept the user name and password for ' + FSignUser)
+    else
+      Say('Could not sign in: ' + R.Error);
+    if FSignAsked then
+      MessageDlg('Sign in', 'The server did not accept the user name and password for ' +
+        FSignUser + '.', mtError, [mbOK], 0);
+    Exit;
+  end;
+  FProfile.User := FSignUser;
+  FProfile.Password := FSignPassword;
+  FProfile.Remember := FSignRemember;
+  FProfiles.Put(FProfile);
+  FProfiles.Last := FProfile.Name;
+  FProfiles.Save;
+  FInfo.UserName := S.UserName;
+  FInfo.Roles := S.Roles;
+  FInfo.IsAdmin := S.IsAdmin;
+  UpdateStatus;
+  if S.IsAdmin then Say('Signed in as ' + S.UserName + ', an admin')
+  else Say('Signed in as ' + S.UserName);
+  { what was refused before may be allowed now }
+  DatabasesChanged;
+  if FindPage('dbs') <> nil then FindPage('dbs').Reload;
+end;
+
+procedure TFbMain.SignOut;
+begin
+  FClient.User := '';
+  FClient.Password := '';
+  FProfile.User := '';
+  FProfile.Password := '';
+  FProfiles.Put(FProfile);
+  FProfiles.Save;
+  FInfo.UserName := '';
+  FInfo.Roles := '';
+  FInfo.IsAdmin := False;
+  UpdateStatus;
+  Say('Signed out');
+  DatabasesChanged;
+  if FindPage('dbs') <> nil then FindPage('dbs').Reload;
+end;
+
+procedure TFbMain.SignInClick(Sender: TObject);
+begin
+  SignIn;
+end;
+
+procedure TFbMain.SignOutClick(Sender: TObject);
+begin
+  SignOut;
+end;
+
+procedure TFbMain.StatusClick(Sender: TObject);
+var
+  P: TPoint;
+begin
+  P := FStatus.ScreenToClient(Mouse.CursorPos);
+  if FStatus.GetPanelIndexAt(P.X, P.Y) = 1 then SignIn;
+end;
+
 procedure TFbMain.UpdateStatus;
 var
   Who: string;
@@ -834,6 +957,7 @@ begin
   Who := FInfo.UserName;
   if Who = '' then Who := 'not signed in'
   else if FInfo.IsAdmin then Who := Who + ' (admin)';
+  FSignOutItem.Enabled := FClient.User <> '';
   FStatus.Panels[1].Text := Who;
   if FInfo.Vendor <> '' then
     FStatus.Panels[2].Text := Format('%s %s at %s', [FInfo.Vendor, FInfo.Version, FClient.BaseURL])
@@ -2192,6 +2316,22 @@ procedure TFbMain.LiveTest(var AFailures: Integer);
     Result := (FInfo.UserName = 'boss') and FInfo.IsAdmin;
   end;
 
+  function Idle: Boolean;
+  begin
+    Result := FClient.Pending = 0;
+  end;
+
+  function RefusedShown: Boolean;
+  begin
+    Result := (FindPage('dbs') <> nil) and TFbDatabasesPage(FindPage('dbs')).Refused.Visible;
+  end;
+
+  function AdminAgain: Boolean;
+  begin
+    Result := (FInfo.UserName = 'adm') and FInfo.IsAdmin and (FClient.Pending = 0) and
+      not TFbDatabasesPage(FindPage('dbs')).Refused.Visible;
+  end;
+
   function DbsFilled: Boolean;
   var
     P: TFbPage;
@@ -2239,6 +2379,17 @@ begin
     ConnectTo(P);
     Check(WaitFor(@Connected), 'connects and opens the Databases page');
     Check(FInfo.IsFairDB and FInfo.IsAdmin, 'knows it is FairDB, and signed in as an admin');
+
+    { signing out, a wrong password, and signing in again }
+    SignOut;
+    Check(WaitFor(@RefusedShown) and (Pos('not signed in', FStatus.Panels[1].Text) > 0),
+      'signed out, the Databases page says the list needs a sign-in');
+    SignInAs('adm', 'wrong', False);
+    Check(WaitFor(@Idle) and (FInfo.UserName = '') and (FClient.User = ''),
+      'a wrong password is refused and leaves the window anonymous');
+    SignInAs('adm', 'pass', False);
+    Check(WaitFor(@AdminAgain) and FSignOutItem.Enabled,
+      'signs in as the admin again, and the databases are listed');
 
     R := TFbRequest.Create;
     R.Method := 'PUT';

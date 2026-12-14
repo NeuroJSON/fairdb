@@ -17,7 +17,7 @@ interface
 
 uses
   Classes, SysUtils, Controls, ComCtrls, ExtCtrls, StdCtrls, Dialogs, Forms, LCLType, Graphics,
-  fbpage, fbclient, fbapi;
+  fbpage, fbclient, fbapi, fbflat;
 
 type
   TFbDatabasesPage = class(TFbPage)
@@ -26,11 +26,19 @@ type
     FList: TListView;
     FNames: TStringArray;
     FCount: TLabel;
+    { shown when the server will not list its databases to this user }
+    FRefused: TPanel;
+    FRefusedText: TLabel;
+    FOpenName: TEdit;
+    procedure SignInClick(Sender: TObject);
+    procedure OpenNameClick(Sender: TObject);
+    procedure OpenNameKeyPress(Sender: TObject; var AKey: Char);
     procedure GotNames(R: TFbRequest);
     procedure GotInfo(R: TFbRequest);
     procedure GotCreated(R: TFbRequest);
     procedure GotDeleted(R: TFbRequest);
     procedure Fill;
+    procedure BuildRefused;
     procedure FilterChange(Sender: TObject);
     procedure ListDblClick(Sender: TObject);
     procedure ListKeyDown(Sender: TObject; var AKey: Word; Shift: TShiftState);
@@ -47,6 +55,8 @@ type
     procedure Shown; override;
     { The rows shown (the self-test reads them). }
     property List: TListView read FList;
+    { The notice that the server would not list its databases (the self-test reads it). }
+    property Refused: TPanel read FRefused;
     { Asks for a name and creates the database (the toolbar's "New database"). }
     procedure NewDatabase;
     { Asks for confirmation and deletes ADb. }
@@ -73,8 +83,6 @@ begin
   AddToBar(FFilter);
   FFilter.BorderSpacing.Left := 18;
   FFilter.Width := 220;
-  FFilter.Top := 6;
-  FFilter.Left := 420;
   FFilter.TextHint := 'Filter by name';
   FFilter.OnChange := @FilterChange;
 
@@ -82,6 +90,8 @@ begin
   AddToBar(FCount);
   FCount.Layout := tlCenter;
   FCount.BorderSpacing.Left := 12;
+
+  BuildRefused;
 
   FList := TListView.Create(Self);
   FList.Parent := Self;
@@ -115,6 +125,79 @@ begin
   Col.Alignment := taRightJustify;
 end;
 
+procedure TFbDatabasesPage.BuildRefused;
+var
+  Row: TPanel;
+  B: TFbButton;
+begin
+  FRefused := TPanel.Create(Self);
+  FRefused.Parent := Self;
+  FRefused.Align := alTop;
+  FRefused.Top := 100;
+  FRefused.AutoSize := True;
+  FRefused.BorderSpacing.Around := 12;
+  FRefused.ParentColor := True;
+  FRefused.Visible := False;
+  FRefusedText := TLabel.Create(Self);
+  FRefusedText.Parent := FRefused;
+  FRefusedText.Align := alTop;
+  FRefusedText.WordWrap := True;
+  FRefusedText.BorderSpacing.Bottom := 10;
+  Row := TPanel.Create(Self);
+  Row.Parent := FRefused;
+  Row.Align := alTop;
+  Row.Top := 100;
+  Row.Height := 30;
+  Row.ParentColor := True;
+  B := TFbButton.Create(Self);
+  B.Parent := Row;
+  B.Align := alLeft;
+  B.Caption := 'Sign in...';
+  B.Hint := 'Sign in with a user name and password';
+  B.ShowHint := True;
+  B.AutoSize := True;
+  B.Constraints.MinWidth := 90;
+  B.OnClick := @SignInClick;
+  FOpenName := TEdit.Create(Self);
+  FOpenName.Parent := Row;
+  FOpenName.Align := alLeft;
+  FOpenName.Left := 300;
+  FOpenName.Width := 240;
+  FOpenName.BorderSpacing.Left := 18;
+  FOpenName.TextHint := 'database name, e.g. openneuro';
+  FOpenName.OnKeyPress := @OpenNameKeyPress;
+  B := TFbButton.Create(Self);
+  B.Parent := Row;
+  B.Align := alLeft;
+  B.Left := 600;
+  B.Caption := 'Open';
+  B.Hint := 'Open the database of that name';
+  B.ShowHint := True;
+  B.AutoSize := True;
+  B.Constraints.MinWidth := 72;
+  B.BorderSpacing.Left := 6;
+  B.OnClick := @OpenNameClick;
+end;
+
+procedure TFbDatabasesPage.SignInClick(Sender: TObject);
+begin
+  FHost.SignIn;
+end;
+
+procedure TFbDatabasesPage.OpenNameClick(Sender: TObject);
+begin
+  if Trim(FOpenName.Text) <> '' then FHost.OpenDatabase(Trim(FOpenName.Text));
+end;
+
+procedure TFbDatabasesPage.OpenNameKeyPress(Sender: TObject; var AKey: Char);
+begin
+  if AKey = #13 then
+  begin
+    AKey := #0;
+    OpenNameClick(Sender);
+  end;
+end;
+
 procedure TFbDatabasesPage.Reload;
 begin
   FHost.Say('Listing the databases...');
@@ -142,8 +225,20 @@ begin
   if not R.Ok then
   begin
     FHost.Say('Could not list the databases: ' + R.Error);
+    if (R.Status = 401) or (R.Status = 403) then
+    begin
+      if FHost.ServerInfo.UserName = '' then
+        FRefusedText.Caption := 'This server lists its databases only to users who sign in. ' +
+          'Its databases may still be open to read: open one by its name.'
+      else
+        FRefusedText.Caption := 'This server lists its databases only to its admins, and ' +
+          FHost.ServerInfo.UserName + ' is not one. Open a database by its name, or sign in ' +
+          'as an admin.';
+      FRefused.Visible := True;
+    end;
     Exit;
   end;
+  FRefused.Visible := False;
   FNames := FbParseNames(R.Json);
   Fill;
   FHost.Say(Format('%s databases', [FbFormatCount(Length(FNames))]));

@@ -53,6 +53,8 @@ type
     { The server FairBird runs on this computer (stopped until started). }
     function LocalServer: TFbLocalServer;
     procedure ConnectTo(const AProfile: TFbProfile);
+    { Asks for a user name and password and signs in to the server with them. }
+    procedure SignIn;
   end;
 
   TFbPage = class(TTabSheet)

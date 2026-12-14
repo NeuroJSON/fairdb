@@ -10,6 +10,11 @@ What it does:
 - **Connect** to any FairDB or CouchDB server (File > Connect, Ctrl+L): saved connections,
   with the password kept only when you ask; or give the address when starting it:
   `fairbird http://user:password@host:5984 [--db NAME [--doc ID [--array PATH] | --query]]`.
+- **Sign in** (File > Sign in, or click "not signed in" in the status bar) to browse
+  anonymously first and sign in later, or to change user; File > Sign out goes back to
+  anonymous. A server that lists its databases only to admins (CouchDB's default, and
+  neurojson.io's) gets a notice on the Databases page with a Sign in button and a box to
+  open a database by its name.
 - **A local server** (File > Local server, the toolbar's start and stop buttons, or
   `fairbird --local`): runs the `fairdb` found next to FairBird or on PATH, on a data folder
   of your choosing, on this computer only. The first start of a new data folder makes its
@@ -99,7 +104,7 @@ needs your own IDE settings. From the repository root, `make gui` does the same.
 | `fbquerypage.pas`, `fbdesignpage.pas` | the Query page (and its Indexes dialog); a design document's page |
 | `fbadminpages.pas` | a database's Manage page; Replication, Active tasks, Users, Configuration |
 | `fbarraypage.pas`, `fbjd.pas` | the N-D array viewer; JData decoding (no LCL) |
-| `fbconnect.pas` | the Connect dialog |
+| `fbconnect.pas` | the Connect and Sign in dialogs |
 | `fbserverpage.pas` | the Local server page |
 | `fbcli.pas` | the version, and the options answered before any window (`--version`, `--help`) |
 | `fbclient.pas` | requests on worker threads, handed back on the UI thread (no LCL) |
