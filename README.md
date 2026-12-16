@@ -335,9 +335,9 @@ installer (a component, chosen by default), and as Linux packages of its own, as
 
 | system | file | installs |
 |---|---|---|
-| Debian 12, Ubuntu 22.04 or later (x86_64, arm64) | `fairbird_VERSION_amd64.deb`, `..._arm64.deb` | `sudo apt install ./fairbird_*.deb` |
-| RHEL, Rocky, Alma 9 or later, Fedora | `fairbird-VERSION-1.x86_64.rpm`, `...aarch64.rpm` | `sudo dnf install ./fairbird-*.rpm` |
-| any Linux with GTK 2 (glibc 2.34 or later) | `fairbird-VERSION-linux-ARCH.tar.gz` | unpack; `./fairbird` |
+| Debian 10, Ubuntu 18.04 or later (x86_64, arm64) | `fairbird_VERSION_amd64.deb`, `..._arm64.deb` | `sudo apt install ./fairbird_*.deb` |
+| RHEL, Rocky, Alma 8 or later, Fedora | `fairbird-VERSION-1.x86_64.rpm`, `...aarch64.rpm` | `sudo dnf install ./fairbird-*.rpm` |
+| any Linux with GTK 2 | `fairbird-VERSION-linux-ARCH.tar.gz` | unpack; `./fairbird` |
 
 - **Linux packages** install `/usr/bin/fairdb`, the settings `/etc/fairdb/fairdb.ini`
   (kept on upgrades), the data directory `/var/lib/fairdb` (kept on removal), a

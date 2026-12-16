@@ -76,7 +76,8 @@ command line.
 
 Releases carry FairBird in the macOS `.pkg` (`/Applications/FairBird.app`) and the Windows
 installer (a component beside the server), and as Linux packages of its own, which need GTK 2
-and glibc 2.34 (Ubuntu 22.04, Debian 12, RHEL/Rocky 9 or later):
+and run on Ubuntu 18.04, Debian 10, RHEL/Rocky 8 or later (the release builds them in Rocky
+Linux 8 with `packaging/linux/build-el8.sh`, so they need no newer glibc):
 `gui/packaging/linux/build.sh bin/fairbird OUT` makes the `.deb`, `.rpm` and `.tar.gz`;
 `make app` makes `bin/FairBird.app` on a Mac (arm64 and x86_64 joined).
 

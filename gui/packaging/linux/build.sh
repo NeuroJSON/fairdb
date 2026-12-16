@@ -4,8 +4,8 @@
 #   gui/packaging/linux/build.sh BINARY OUT_DIR
 #
 # BINARY: gui/bin/fairbird.  A package of its own, not part of the server's: it needs GTK 2,
-# which a server has no use for.  Built on Ubuntu 22.04, so it needs glibc 2.34 or newer
-# (Ubuntu 22.04, Debian 12, RHEL/Rocky 9 and later).
+# which a server has no use for.  The release builds it in Rocky Linux 8 (build-el8.sh), and
+# it runs on RHEL/Rocky 8, Debian 10, Ubuntu 18.04 and later.
 set -eu
 BIN=$1
 OUT=$2
@@ -68,7 +68,7 @@ Version: $VERSION
 Section: database
 Priority: optional
 Architecture: $DEB_ARCH
-Depends: libc6 (>= 2.34), libgtk2.0-0
+Depends: libc6, libgtk2.0-0
 Recommends: fairdb, curl
 Installed-Size: $(du -sk "$R" | cut -f1)
 Maintainer: NeuroJSON project <https://github.com/NeuroJSON/fairdb/issues>

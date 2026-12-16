@@ -126,10 +126,14 @@ jobs:
       - uses: actions/checkout@v5
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
-      - name: Lazarus and packaging tools
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq lazarus rpm imagemagick xvfb
-      - name: build
-        run: make -C gui
+      # built against glibc 2.28 (Rocky Linux 8), the same floor as the server
+      - name: build (in Rocky Linux 8)
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src rockylinux:8 sh -c "
+            sh gui/packaging/linux/build-el8.sh
+            chown -R $(id -u):$(id -g) gui"
+      - name: packaging and test tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libgtk2.0-0 rpm imagemagick xvfb
       - name: packages
         run: gui/packaging/linux/build.sh gui/bin/fairbird dist
       - name: smoke test (the .deb installed, its self-test)
@@ -140,9 +144,9 @@ jobs:
           fairbird --version | grep -q FairBird
           test -f /usr/share/applications/fairbird.desktop
           HOME=$RUNNER_TEMP xvfb-run -a fairbird --self-test
-      - name: smoke test (the .rpm on Rocky Linux 9)
+      - name: smoke test (the .rpm on Rocky Linux 8)
         run: |
-          docker run --rm -v "$PWD/dist:/dist:ro" rockylinux:9 sh -c \
+          docker run --rm -v "$PWD/dist:/dist:ro" rockylinux:8 sh -c \
             'dnf install -y -q gtk2 >/dev/null && rpm -i /dist/fairbird-*.rpm && fairbird --version'
       - uses: actions/upload-artifact@v4
         with:
