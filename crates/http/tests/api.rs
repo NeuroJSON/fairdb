@@ -364,6 +364,54 @@ async fn basic_auth_with_admins() {
     assert_eq!(v["userCtx"], json!({"name": "adm", "roles": ["_admin"]}));
 }
 
+/// The session cookie is `Secure` over TLS: the server's own (the `Https` extension the
+/// binary adds), or a proxy's (`X-Forwarded-Proto`, `X-Forwarded-Ssl`); `absolute_uri`
+/// (a `Location`) follows the same scheme.
+#[tokio::test]
+async fn secure_cookies_over_tls() {
+    let couch = Couch::new(fairdb_http::Config {
+        admins: vec![("adm".into(), "pass".into())],
+        ..Default::default()
+    })
+    .unwrap();
+    let app = router(couch);
+    let login = |https: bool, header: Option<(&'static str, &'static str)>| {
+        let mut b = Request::builder()
+            .method("POST")
+            .uri("/_session?next=/db")
+            .header("host", "h:1")
+            .header("content-type", "application/json");
+        if let Some((k, v)) = header {
+            b = b.header(k, v);
+        }
+        let mut req = b.body(Body::from(r#"{"name":"adm","password":"pass"}"#)).unwrap();
+        if https {
+            req.extensions_mut().insert(fairdb_http::Https);
+        }
+        let app = app.clone();
+        async move {
+            let resp = app.oneshot(req).await.unwrap();
+            let get = |h: &str| {
+                resp.headers()
+                    .get(h)
+                    .map(|v| v.to_str().unwrap().to_string())
+                    .unwrap_or_default()
+            };
+            (get("set-cookie"), get("location"))
+        }
+    };
+    let (c, l) = login(false, None).await;
+    assert!(!c.contains("Secure"), "{c}");
+    assert_eq!(l, "http://h:1/db");
+    let (c, l) = login(true, None).await;
+    assert!(c.ends_with("; HttpOnly; Secure"), "{c}");
+    assert_eq!(l, "https://h:1/db");
+    let (c, _) = login(false, Some(("x-forwarded-proto", "https"))).await;
+    assert!(c.contains("; Secure"), "{c}");
+    let (c, _) = login(false, Some(("x-forwarded-ssl", "on"))).await;
+    assert!(c.contains("; Secure"), "{c}");
+}
+
 #[tokio::test]
 async fn cookie_sessions() {
     let couch = Couch::new(fairdb_http::Config {

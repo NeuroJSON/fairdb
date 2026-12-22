@@ -30,19 +30,25 @@ pub(crate) fn url_encode(t: &str) -> String {
     out
 }
 
+/// Whether the client reached the server over TLS: the server's own (`[ssl]`), or a proxy's
+/// that says so (`X-Forwarded-Ssl: on`, `X-Forwarded-Proto: https`, or the headers
+/// `[chttpd] x_forwarded_ssl` and `x_forwarded_proto` name).
+pub(crate) fn is_https(couch: &Couch, req: &Req) -> bool {
+    if req.https {
+        return true;
+    }
+    let xssl = crate::node::setting(couch, "chttpd", "x_forwarded_ssl").unwrap_or_else(|| "X-Forwarded-Ssl".into());
+    let xproto =
+        crate::node::setting(couch, "chttpd", "x_forwarded_proto").unwrap_or_else(|| "X-Forwarded-Proto".into());
+    req.header(&xssl) == Some("on") || req.header(&xproto) == Some("https")
+}
+
 /// `chttpd:absolute_uri/2`: the request's scheme and host (`X-Forwarded-Host`, or the header
 /// `[chttpd] x_forwarded_host` names, then `Host`) before `path`.
 pub(crate) fn absolute_uri(couch: &Couch, req: &Req, path: &str) -> Option<HeaderValue> {
     let xhost = crate::node::setting(couch, "chttpd", "x_forwarded_host").unwrap_or_else(|| "X-Forwarded-Host".into());
     let host = req.header(&xhost).or_else(|| req.header("host")).unwrap_or("127.0.0.1");
-    let xssl = crate::node::setting(couch, "chttpd", "x_forwarded_ssl").unwrap_or_else(|| "X-Forwarded-Ssl".into());
-    let xproto =
-        crate::node::setting(couch, "chttpd", "x_forwarded_proto").unwrap_or_else(|| "X-Forwarded-Proto".into());
-    let scheme = if req.header(&xssl) == Some("on") || req.header(&xproto) == Some("https") {
-        "https"
-    } else {
-        "http"
-    };
+    let scheme = if is_https(couch, req) { "https" } else { "http" };
     HeaderValue::from_str(&format!("{scheme}://{host}{path}")).ok()
 }
 

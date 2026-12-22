@@ -584,9 +584,17 @@ fn redirected(
     Ok(r)
 }
 
-fn cookie_header(value: &str, max_age: u64) -> HeaderValue {
+/// The session cookie. `Secure` when the client came over TLS (`couch_httpd_auth:cookie_scheme/1`,
+/// which looks at the connection only; a proxy's `X-Forwarded-Proto: https` counts here too,
+/// so that a cookie set behind Caddy or nginx is never sent over plain HTTP).
+fn cookie_header(couch: &Couch, req: &Req, value: &str, max_age: u64) -> HeaderValue {
+    let secure = if crate::api::is_https(couch, req) {
+        "; Secure"
+    } else {
+        ""
+    };
     HeaderValue::from_str(&format!(
-        "AuthSession={value}; Version=1; Path=/; Max-Age={max_age}; HttpOnly"
+        "AuthSession={value}; Version=1; Path=/; Max-Age={max_age}; HttpOnly{secure}"
     ))
     .expect("cookie text is ASCII")
 }
@@ -651,14 +659,14 @@ pub fn session(couch: &Couch, req: &Req, via: Via) -> Result<Response, ApiError>
                     ("error", s("unauthorized")),
                     ("reason", s("Name or password is incorrect.")),
                 ]);
-                return redirected(couch, req, "fail", 401, &body, cookie_header("", 0));
+                return redirected(couch, req, "fail", 401, &body, cookie_header(couch, req, "", 0));
             };
             let body = obj(vec![
                 ("ok", JValue::Bool(true)),
                 ("name", s(&name)),
                 ("roles", JValue::Array(k.user.roles.iter().map(s).collect())),
             ]);
-            let cookie = cookie_header(&make_cookie(couch, &name, &k.salt, now()), SESSION_SECONDS);
+            let cookie = cookie_header(couch, req, &make_cookie(couch, &name, &k.salt, now()), SESSION_SECONDS);
             redirected(couch, req, "next", 200, &body, cookie)
         }
         Method::DELETE => redirected(
@@ -667,7 +675,7 @@ pub fn session(couch: &Couch, req: &Req, via: Via) -> Result<Response, ApiError>
             "next",
             200,
             &obj(vec![("ok", JValue::Bool(true))]),
-            cookie_header("", 0),
+            cookie_header(couch, req, "", 0),
         ),
         _ => Err(ApiError::method_not_allowed("GET,HEAD,POST,DELETE")),
     }

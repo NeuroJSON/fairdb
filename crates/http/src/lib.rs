@@ -57,6 +57,11 @@ use axum::Router;
 pub use couch::{Config, Couch, DbHandle};
 pub use lenient::{LenientIo, LenientListener};
 pub use util::ApiError;
+
+/// Marks a request that came over the server's own TLS listener (`[ssl]`): the binary puts
+/// it in the request's extensions, and the request is then `https`.
+#[derive(Clone, Copy, Debug)]
+pub struct Https;
 use util::{split_path, Req};
 
 /// Starts the jobs of the `_replicator` documents (at server start).
@@ -279,6 +284,7 @@ async fn handle_inner(
         body,
         user: Default::default(),
         max_inline: None,
+        https: parts.extensions.get::<Https>().is_some(),
     };
     let mut req = req;
     let internal = as_user.is_some();

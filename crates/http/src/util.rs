@@ -138,6 +138,8 @@ pub struct Req {
     pub user: fairdb_auth::UserCtx,
     /// The response budget ([`max_inline`]), set once the request is authenticated.
     pub max_inline: Option<u64>,
+    /// Whether it came over a TLS connection of the server's own (`[ssl]`).
+    pub https: bool,
 }
 
 impl Req {
