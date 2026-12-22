@@ -24,6 +24,7 @@ fn replicate(db: &Database, v: Value) -> Result<Rev, Error> {
         UpdateOptions {
             new_edits: false,
             all_or_nothing: false,
+            max_partition_size: 0,
         },
     )
     .unwrap()
@@ -198,6 +199,7 @@ fn gzip_encoded_data_is_stored_decoded() {
         UpdateOptions {
             new_edits: false,
             all_or_nothing: false,
+            max_partition_size: 0,
         },
     )
     .unwrap()

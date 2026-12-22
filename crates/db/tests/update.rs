@@ -29,6 +29,7 @@ fn replicate(db: &Database, t: &str) -> Result<Rev, Error> {
         UpdateOptions {
             new_edits: false,
             all_or_nothing: false,
+            max_partition_size: 0,
         },
     )
     .unwrap()
@@ -266,6 +267,7 @@ fn all_or_nothing_allows_conflicts() {
             UpdateOptions {
                 new_edits: true,
                 all_or_nothing: true,
+                max_partition_size: 0,
             },
         )
         .unwrap();
@@ -286,6 +288,7 @@ fn all_or_nothing_allows_conflicts() {
             UpdateOptions {
                 new_edits: true,
                 all_or_nothing: true,
+                max_partition_size: 0,
             },
         )
         .unwrap();
@@ -389,6 +392,7 @@ fn very_long_histories() {
             UpdateOptions {
                 new_edits: false,
                 all_or_nothing: false,
+                max_partition_size: 0,
             },
         )
         .unwrap()

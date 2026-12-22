@@ -160,6 +160,7 @@ impl Couch {
                 ),
             ),
             ("suffix", wire::s(&map.suffix)),
+            ("partitioned", JValue::Bool(map.partitioned)),
             (
                 "placement",
                 JValue::Array(
@@ -268,6 +269,7 @@ fn serve(couch: &Couch, op: &str, body: &[u8]) -> Result<JValue, Error> {
                             .collect()
                     })
                     .collect(),
+                partitioned: matches!(a.get("partitioned"), Some(JValue::Bool(true))),
             };
             couch.adopt_db(&name, &map).map_err(to_db)?;
             return Ok(JValue::Null);

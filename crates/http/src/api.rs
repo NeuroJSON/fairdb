@@ -54,6 +54,10 @@ pub(crate) fn absolute_uri(couch: &Couch, req: &Req, path: &str) -> Option<Heade
 
 /// Answers every request but the streaming `_changes` feeds.
 pub fn dispatch(couch: &Couch, req: Req) -> ApiResult {
+    // a partition's info, or a request limited to a partition
+    if req.path.get(1).map(String::as_str) == Some("_partition") {
+        return crate::partition::partition_req(couch, req);
+    }
     // `/db/_design%2Fname/...` is `/db/_design/name/...` (with more after the id)
     let split: Option<Vec<&str>> = match req.path.as_slice() {
         [db, id, rest @ ..] if !rest.is_empty() && id.starts_with("_design/") && id.len() > 8 => {
@@ -406,6 +410,14 @@ pub(crate) fn db_info(couch: &Couch, h: &DbHandle) -> Result<JValue, ApiError> {
     // in use: what redb holds data in (CouchDB's active); never more than the file
     let active = h.db.space().map(|(used, _)| used as i64).unwrap_or(file);
     let active = if file > 0 { active.min(file - 1).max(0) } else { active };
+    // a partitioned database's documents: the sum of its partitions' (their sizes are
+    // counted as documents change)
+    let partitioned = h.db.is_partitioned();
+    let external = if partitioned {
+        h.db.partitions_total()?.external as i64
+    } else {
+        active
+    };
     let purge_seq = h.db.purge_seq()?;
     Ok(obj(vec![
         ("instance_start_time", s("0")),
@@ -417,14 +429,21 @@ pub(crate) fn db_info(couch: &Couch, h: &DbHandle) -> Result<JValue, ApiError> {
             "sizes",
             obj(vec![
                 ("file", JValue::Int(file)),
-                ("external", JValue::Int(active)),
+                ("external", JValue::Int(external)),
                 ("active", JValue::Int(active)),
             ]),
         ),
         // the keys before "sizes" (CouchDB 1.x), still given
         ("data_size", JValue::Int(active)),
         ("disk_size", JValue::Int(file)),
-        ("props", obj(vec![])),
+        (
+            "props",
+            if partitioned {
+                obj(vec![("partitioned", JValue::Bool(true))])
+            } else {
+                obj(vec![])
+            },
+        ),
         ("doc_del_count", JValue::Int(info.doc_del_count as i64)),
         ("doc_count", JValue::Int(info.doc_count as i64)),
         ("disk_format_version", JValue::Int(8)),
@@ -477,7 +496,8 @@ fn db_req(couch: &Couch, db: &str, req: &Req) -> ApiResult {
                     _ => return Err(ApiError::bad_request("n must be a positive integer")),
                 },
             };
-            couch.create_db_qn(db, q, n)?;
+            let partitioned = crate::partition::create_param(req)?;
+            couch.create_db_with(db, q, n, partitioned)?;
             let mut r = json(201, &ok_with(vec![]));
             if let Some(v) = absolute_uri(couch, req, &format!("/{}", url_encode(db))) {
                 r.headers_mut().insert(header::LOCATION, v);
@@ -563,6 +583,7 @@ fn purge(h: &DbHandle, req: &Req) -> ApiResult {
                     .and_then(parse_rev)
             })
             .collect();
+        crate::partition::check_id(h, id)?;
         reqs.push((id.to_string(), revs?));
     }
     let purged = h.db.purge(&reqs)?;
@@ -1239,6 +1260,7 @@ pub(crate) fn put_doc(
     }
     doc.id = id.to_string();
     fairdb_db::validate_doc_id(id)?;
+    crate::partition::check_id(h, id)?;
     validate_att_names(&doc)?;
     match (&rev, doc.rev()) {
         (Some(a), Some(b)) if *a != b => {
@@ -1271,6 +1293,7 @@ pub(crate) fn put_doc(
             UpdateOptions {
                 new_edits,
                 all_or_nothing: false,
+                max_partition_size: 0,
             },
         )?
         .remove(0);
@@ -1366,6 +1389,7 @@ fn bulk_docs(couch: &Couch, h: &DbHandle, req: &Req) -> ApiResult {
         if !d.id.starts_with("_local/") {
             validate_revs(&d, new_edits)?;
         }
+        crate::partition::check_id(h, &d.id)?;
         if d.id.starts_with("_local/") {
             slots.push(Err(d));
         } else {
@@ -1382,6 +1406,7 @@ fn bulk_docs(couch: &Couch, h: &DbHandle, req: &Req) -> ApiResult {
         UpdateOptions {
             new_edits,
             all_or_nothing: false,
+            max_partition_size: 0,
         },
     )?;
     h.notify(h.db.info()?.update_seq);
@@ -1535,6 +1560,14 @@ fn bulk_get(h: &DbHandle, req: &Req) -> ApiResult {
             ));
             continue;
         };
+        // an id a partitioned database cannot hold
+        if let Err(e) = crate::partition::check_id(h, id) {
+            texts.push((
+                Some(id.to_string()),
+                vec![Found::Value(err(id, rev, &e.error, &e.reason))],
+            ));
+            continue;
+        }
         // a document with readers the user is not among: not there
         if filter.as_ref().is_some_and(|f| !f.admits_id(h, id)) {
             texts.push((
@@ -2021,6 +2054,12 @@ fn all_docs_listed_all(
     if let Some(f) = folder {
         let delim = crate::tree::delimiter(req)?;
         crate::tree::folder_range(&mut q, &crate::tree::folder_prefix(&f, &delim));
+    }
+    // a partition: its range of ids (`p:` to `p;`), as a folder's
+    if let Some(p) = crate::partition::param(h, req)? {
+        crate::tree::folder_range(&mut q, &format!("{p}:"));
+        let couch = h.couch();
+        q.limit = crate::partition::limit(couch.as_deref(), true, q.limit)?;
     }
     if listing == Listing::Design {
         // _design_docs: the range within _design/...

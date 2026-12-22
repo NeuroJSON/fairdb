@@ -237,6 +237,8 @@ impl Database {
         let mut seq = u64_be(w.get(META, UPDATE_SEQ)?);
         let mut purge_seq = u64_be(w.get(META, PURGE_SEQ)?);
         let (mut live, mut deleted) = (u64_be(w.get(META, DOC_COUNT)?), u64_be(w.get(META, DOC_DEL_COUNT)?));
+        let partitioned = w.get(META, crate::partition::PARTITIONED)?.is_some();
+        let mut parts = crate::partition::Deltas::default();
         let mut out = Vec::with_capacity(reqs.len());
         for (n, (id, revs)) in reqs.iter().enumerate() {
             purge_seq += 1;
@@ -266,9 +268,13 @@ impl Database {
                 live -= 1;
             }
             crate::db::delete_seq(&mut w, old.seq)?;
+            let part = partitioned.then(|| crate::partition::partition_of(id)).flatten();
             if tree.is_empty() {
                 w.delete(BY_ID, id.as_bytes())?;
                 crate::db::count_live(&mut w, id, !old.deleted, false)?;
+                if let Some(p) = part {
+                    parts.change(p, crate::partition::share(&old), Default::default());
+                }
             } else {
                 // every leaf gets a new sequence, as CouchDB re-labels them
                 let tree = keytree::map(&tree, |_, _, v, is_leaf| match v {
@@ -295,6 +301,9 @@ impl Database {
                 crate::db::put_seq(&mut w, seq, id)?;
                 w.put(BY_ID, id.as_bytes(), &info.encode())?;
                 crate::db::count_live(&mut w, id, !old.deleted, !info.deleted)?;
+                if let Some(p) = part {
+                    parts.change(p, crate::partition::share(&old), crate::partition::share(&info));
+                }
             }
             out.push(removed.into_iter().map(|(pos, id)| Rev::new(pos, id)).collect());
         }
@@ -302,6 +311,7 @@ impl Database {
         w.put(META, PURGE_SEQ, &purge_seq.to_be_bytes())?;
         w.put(META, DOC_COUNT, &live.to_be_bytes())?;
         w.put(META, DOC_DEL_COUNT, &deleted.to_be_bytes())?;
+        parts.apply(&mut w)?;
         w.commit()?;
         self.design_changed();
         Ok(out)

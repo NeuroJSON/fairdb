@@ -9,6 +9,7 @@ pub mod doc;
 pub mod info;
 pub mod jdata;
 mod maint;
+pub mod partition;
 mod reads;
 pub mod sizes;
 pub mod time;
@@ -20,6 +21,7 @@ pub use db::{
 pub use doc::{validate_doc_id, Doc, DocTimes, Revs};
 pub use info::{FullDocInfo, Leaf, RevValue};
 pub use maint::PurgeInfo;
+pub use partition::PartitionInfo;
 pub use reads::{AllDocs, AllDocsQuery, Change, ChangesStyle, DocRow, OpenRevs, RevsDiff};
 
 /// An error, with the `error` and `reason` CouchDB would report and its HTTP status.

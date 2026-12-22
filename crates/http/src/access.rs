@@ -236,8 +236,12 @@ pub fn update(
     h: &DbHandle,
     req: &Req,
     docs: Vec<Doc>,
-    opts: UpdateOptions,
+    mut opts: UpdateOptions,
 ) -> Result<Vec<Result<Rev, fairdb_db::Error>>, ApiError> {
+    // a partitioned database's partitions have a size limit
+    if h.db.is_partitioned() && opts.max_partition_size == 0 {
+        opts.max_partition_size = crate::partition::max_size(couch);
+    }
     // snapshots do not change: a server admin may withdraw one, or replicate them to a mirror
     if crate::snapshot::is_companion(h.db.name())
         && !(req.user.is_admin() && (!opts.new_edits || docs.iter().all(|d| d.deleted)))

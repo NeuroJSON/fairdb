@@ -335,6 +335,7 @@ pub fn update_options(o: &UpdateOptions) -> JValue {
     obj(vec![
         ("new_edits", b(o.new_edits)),
         ("all_or_nothing", b(o.all_or_nothing)),
+        ("max_partition_size", JValue::UInt(o.max_partition_size)),
     ])
 }
 
@@ -342,6 +343,12 @@ pub fn update_options_of(v: &JValue) -> R<UpdateOptions> {
     Ok(UpdateOptions {
         new_edits: get_bool(v, "new_edits")?,
         all_or_nothing: get_bool(v, "all_or_nothing")?,
+        // absent from a node of an earlier version: no limit
+        max_partition_size: match v.get("max_partition_size") {
+            Some(JValue::UInt(n)) => *n,
+            Some(JValue::Int(n)) => u64::try_from(*n).unwrap_or(0),
+            _ => 0,
+        },
     })
 }
 
@@ -521,6 +528,24 @@ pub fn db_info(i: &DbInfo) -> JValue {
         ("doc_count", u(i.doc_count)),
         ("doc_del_count", u(i.doc_del_count)),
     ])
+}
+
+pub fn partition_info(i: &fairdb_db::PartitionInfo) -> JValue {
+    obj(vec![
+        ("doc_count", u(i.doc_count)),
+        ("doc_del_count", u(i.doc_del_count)),
+        ("external", u(i.external)),
+        ("active", u(i.active)),
+    ])
+}
+
+pub fn partition_info_of(v: &JValue) -> R<fairdb_db::PartitionInfo> {
+    Ok(fairdb_db::PartitionInfo {
+        doc_count: get_u64(v, "doc_count")?,
+        doc_del_count: get_u64(v, "doc_del_count")?,
+        external: get_u64(v, "external")?,
+        active: get_u64(v, "active")?,
+    })
 }
 
 pub fn db_info_of(v: &JValue) -> R<DbInfo> {

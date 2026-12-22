@@ -512,6 +512,34 @@ impl Shard {
         }
     }
 
+    pub fn is_partitioned(&self) -> R<bool> {
+        match self {
+            Shard::Local(d) => d.is_partitioned(),
+            Shard::Remote(r) => Ok(matches!(r.call("is_partitioned", vec![])?, JValue::Bool(true))),
+        }
+    }
+
+    pub fn set_partitioned(&self) -> R<()> {
+        match self {
+            Shard::Local(d) => d.set_partitioned(),
+            Shard::Remote(r) => r.call("set_partitioned", vec![]).map(|_| ()),
+        }
+    }
+
+    pub fn partition_info(&self, p: &str) -> R<fairdb_db::PartitionInfo> {
+        match self {
+            Shard::Local(d) => d.partition_info(p),
+            Shard::Remote(r) => wire::partition_info_of(&r.call("partition_info", vec![("p", s(p))])?),
+        }
+    }
+
+    pub fn partitions_total(&self) -> R<fairdb_db::PartitionInfo> {
+        match self {
+            Shard::Local(d) => d.partitions_total(),
+            Shard::Remote(r) => wire::partition_info_of(&r.call("partitions_total", vec![])?),
+        }
+    }
+
     pub fn space(&self) -> R<(u64, u64)> {
         match self {
             Shard::Local(d) => d.space(),
@@ -788,6 +816,13 @@ pub fn serve(db: &Database, op: &str, a: &JValue, validator_of: ValidatorOf<'_>)
             JValue::Null
         }
         "info" => wire::db_info(&db.info()?),
+        "is_partitioned" => b(db.is_partitioned()?),
+        "set_partitioned" => {
+            db.set_partitioned()?;
+            JValue::Null
+        }
+        "partition_info" => wire::partition_info(&db.partition_info(&get_str(a, "p")?)?),
+        "partitions_total" => wire::partition_info(&db.partitions_total()?),
         "space" => {
             let (used, free) = db.space()?;
             obj(vec![("used", u(used)), ("free", u(free))])

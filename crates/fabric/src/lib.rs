@@ -34,6 +34,18 @@ use fairdb_revtree::Rev;
 pub use copies::Range;
 pub use remote::{Loopback, Remote, Rpc, Shard};
 
+/// Where a document id falls in the hash space: `crc32` of the id (`mem3_hash:crc32/1`), or
+/// in a partitioned database of its partition (`couch_partition:hash/1`), so that a
+/// partition is in one shard.
+pub fn hash_of(id: &str, partitioned: bool) -> u32 {
+    let key = if partitioned {
+        fairdb_db::partition::shard_key(id)
+    } else {
+        id
+    };
+    crc32fast::hash(key.as_bytes())
+}
+
 /// The hash ranges of `q` shards, `[lo, hi]` inclusive, as `mem3_util:make_key_ranges/1`
 /// makes them: equal widths, the last one ending at `ffffffff`.
 pub fn ranges(q: usize) -> Vec<(u32, u32)> {
@@ -81,6 +93,8 @@ pub struct Db {
     /// The ranges, each with its copies.
     shards: Vec<Range>,
     ranges: Vec<(u32, u32)>,
+    /// Partitioned (`?partitioned=true`): documents are placed by their partition.
+    partitioned: bool,
 }
 
 fn invalid(m: &str) -> Error {
@@ -90,10 +104,12 @@ fn invalid(m: &str) -> Error {
 impl Db {
     /// A database of one shard.
     pub fn single(db: Database) -> Db {
+        let partitioned = db.is_partitioned().unwrap_or(false);
         Db {
             name: db.name().to_string(),
             shards: vec![Range::one(Shard::from(db))],
             ranges: ranges(1),
+            partitioned,
         }
     }
 
@@ -120,7 +136,9 @@ impl Db {
             name: name.into(),
             ranges: ranges(shards.len()),
             shards,
-        })
+            partitioned: false,
+        }
+        .detect_partitioned())
     }
 
     /// A database of these ranges (sorted, covering the hash space), each with its copies on
@@ -144,7 +162,9 @@ impl Db {
             name: name.into(),
             ranges,
             shards,
-        })
+            partitioned: false,
+        }
+        .detect_partitioned())
     }
 
     /// `q` shards in memory (tests).
@@ -155,8 +175,72 @@ impl Db {
         Db::sharded(name, shards)
     }
 
+    /// The flag as the shards here hold it (a database of copies only elsewhere asks the
+    /// first range).
+    fn detect_partitioned(mut self) -> Db {
+        let flag = match self.local_shards().next() {
+            Some(d) => d.is_partitioned().unwrap_or(false),
+            None => self.shards[0].is_partitioned().unwrap_or(false),
+        };
+        self.partitioned = flag;
+        self
+    }
+
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Reads the flag from the shards again (after they were made partitioned one by one).
+    pub fn refresh_partitioned(&mut self) {
+        let db = std::mem::replace(
+            self,
+            Db {
+                name: String::new(),
+                shards: Vec::new(),
+                ranges: Vec::new(),
+                partitioned: false,
+            },
+        );
+        *self = db.detect_partitioned();
+    }
+
+    /// Whether the database is partitioned.
+    pub fn is_partitioned(&self) -> bool {
+        self.partitioned
+    }
+
+    /// Makes the database partitioned (every shard; it must never have held a document).
+    pub fn set_partitioned(&mut self) -> Result<(), Error> {
+        self.shards.iter().try_for_each(Range::set_partitioned)?;
+        self.partitioned = true;
+        Ok(())
+    }
+
+    /// The shard index a key of the hash space falls in.
+    fn index_of_hash(&self, h: u32) -> usize {
+        self.ranges
+            .iter()
+            .position(|(lo, hi)| (*lo..=*hi).contains(&h))
+            .expect("the ranges cover the hash space")
+    }
+
+    /// The shard holding a partition's documents.
+    pub fn partition_shard(&self, partition: &str) -> &Range {
+        &self.shards[self.index_of_hash(crc32fast::hash(partition.as_bytes()))]
+    }
+
+    /// A partition's counts and sizes: its shard's (`fabric:get_partition_info/2`).
+    pub fn partition_info(&self, partition: &str) -> Result<fairdb_db::PartitionInfo, Error> {
+        self.partition_shard(partition).partition_info(partition)
+    }
+
+    /// Every partition's counts and sizes, summed over the shards.
+    pub fn partitions_total(&self) -> Result<fairdb_db::PartitionInfo, Error> {
+        let mut sum = fairdb_db::PartitionInfo::default();
+        for d in &self.shards {
+            sum = sum.plus(d.partitions_total()?);
+        }
+        Ok(sum)
     }
 
     /// How many shards.
@@ -208,11 +292,7 @@ impl Db {
         if self.shards.len() == 1 {
             return 0;
         }
-        let h = crc32fast::hash(id.as_bytes());
-        self.ranges
-            .iter()
-            .position(|(lo, hi)| (*lo..=*hi).contains(&h))
-            .expect("the ranges cover the hash space")
+        self.index_of_hash(hash_of(id, self.partitioned))
     }
 
     /// The range of a document.

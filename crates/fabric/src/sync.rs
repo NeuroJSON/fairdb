@@ -32,9 +32,10 @@ pub fn sync(source: &Shard, target: &Shard, since: u64) -> R<Synced> {
     sync_range(source, target, since, None)
 }
 
-/// Whether a document belongs to a range of the hash space (`None`: any).
-pub fn in_range(id: &str, range: Option<(u32, u32)>) -> bool {
-    range.is_none_or(|(lo, hi)| (lo..=hi).contains(&crc32fast::hash(id.as_bytes())))
+/// Whether a document belongs to a range of the hash space (`None`: any); in a partitioned
+/// database by its partition.
+pub fn in_range(id: &str, range: Option<(u32, u32)>, partitioned: bool) -> bool {
+    range.is_none_or(|(lo, hi)| (lo..=hi).contains(&crate::hash_of(id, partitioned)))
 }
 
 /// [`sync`] of the documents in a range of the hash space only (`None`: all): what a shard
@@ -44,6 +45,12 @@ pub fn sync_range(source: &Shard, target: &Shard, since: u64, range: Option<(u32
         seq: since,
         ..Default::default()
     };
+    // a partitioned database's documents go by their partition, and a new shard of it is
+    // partitioned too
+    let partitioned = source.is_partitioned().unwrap_or(false);
+    if partitioned && since == 0 && !target.is_partitioned().unwrap_or(true) {
+        let _ = target.set_partitioned();
+    }
     loop {
         let mut batch: Vec<(u64, String, Vec<fairdb_revtree::Rev>)> = Vec::new();
         source.changes(out.seq, false, ChangesStyle::AllDocs, &mut |c| {
@@ -58,7 +65,7 @@ pub fn sync_range(source: &Shard, target: &Shard, since: u64, range: Option<(u32
         };
         let mut docs = Vec::new();
         for (_, id, revs) in &batch {
-            if id.starts_with("_local/") || !in_range(id, range) {
+            if id.starts_with("_local/") || !in_range(id, range, partitioned) {
                 continue;
             }
             let missing = target.revs_diff(id, revs)?.missing;
@@ -87,6 +94,7 @@ pub fn sync_range(source: &Shard, target: &Shard, since: u64, range: Option<(u32
                 UpdateOptions {
                     new_edits: false,
                     all_or_nothing: false,
+                    max_partition_size: 0,
                 },
                 &fairdb_db::NoValidation,
             )? {
@@ -161,7 +169,7 @@ pub fn copy_locals(source: &Shard, target: &Shard, range: Option<(u32, u32)>) ->
         ..Default::default()
     })?;
     for row in all.rows {
-        if row.id.starts_with("_local/shard-sync-") || !in_range(&row.id, range) {
+        if row.id.starts_with("_local/shard-sync-") || !in_range(&row.id, range, false) {
             continue;
         }
         if target.get_local(&row.id).is_ok() {

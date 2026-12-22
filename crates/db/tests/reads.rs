@@ -22,6 +22,7 @@ fn replicate(db: &Database, t: &str) {
         UpdateOptions {
             new_edits: false,
             all_or_nothing: false,
+            max_partition_size: 0,
         },
     )
     .unwrap()
@@ -364,6 +365,7 @@ fn documents_member_by_member() {
         UpdateOptions {
             new_edits: false,
             all_or_nothing: false,
+            max_partition_size: 0,
         },
     )
     .unwrap();

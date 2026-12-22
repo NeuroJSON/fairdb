@@ -88,6 +88,11 @@ pub struct DbHandle {
 type DesignCache = std::collections::HashMap<String, (Vec<(u64, u64)>, Arc<dyn std::any::Any + Send + Sync>)>;
 
 impl DbHandle {
+    /// The server it belongs to (while it runs).
+    pub(crate) fn couch(&self) -> Option<Arc<Couch>> {
+        self.couch.upgrade()
+    }
+
     /// What `make` reads from the design documents, kept until one of them changes (made
     /// anew each time while a shard copy is on another node).
     pub(crate) fn design_read<T: std::any::Any + Send + Sync>(
@@ -176,6 +181,12 @@ pub struct Couch {
 
 /// `couch_db:validate_dbname/1`: a letter first, then a-z 0-9 _ $ ( ) + - /; or one of the
 /// system databases.
+/// A system database, which cannot be partitioned (`couch_partition:validate_dbname/2`): one
+/// whose name starts with `_`, or a `_users` or `_replicator` database of a prefix.
+pub fn is_system_db(name: &str) -> bool {
+    name.starts_with('_') || name.ends_with("/_users") || name.ends_with("/_replicator")
+}
+
 pub fn validate_db_name(name: &str) -> Result<(), ApiError> {
     const SYSTEM: [&str; 3] = ["_users", "_replicator", "_global_changes"];
     let ok = SYSTEM.contains(&name)
@@ -475,6 +486,21 @@ impl Couch {
     /// Creates a database of `q` shards with `n` copies of each (`PUT /db?q=..&n=..`;
     /// `[cluster] n`, else 3, at most the cluster's nodes).
     pub fn create_db_qn(&self, name: &str, q: Option<usize>, n: Option<usize>) -> Result<Arc<DbHandle>, ApiError> {
+        self.create_db_with(name, q, n, false)
+    }
+
+    /// Creates a database of `q` shards with `n` copies, partitioned or not
+    /// (`PUT /db?partitioned=true`).
+    pub fn create_db_with(
+        &self,
+        name: &str,
+        q: Option<usize>,
+        n: Option<usize>,
+        partitioned: bool,
+    ) -> Result<Arc<DbHandle>, ApiError> {
+        if partitioned && is_system_db(name) {
+            return Err(ApiError::bad_request("Cannot partition a system database"));
+        }
         let nodes = self.cluster_nodes().len().max(1);
         let n = n
             .or_else(|| crate::node::setting(self, "cluster", "n").and_then(|v| v.trim().parse().ok()))
@@ -512,6 +538,7 @@ impl Couch {
                 suffix: format!(".{secs}"),
                 // over the cluster's nodes, in turn (all here on a node of its own)
                 placement: self.placement(q, n),
+                partitioned,
             };
             let db = self.open_shards(name, &map)?;
             self.put_shard_map(name, &map)?;
@@ -535,6 +562,10 @@ impl Couch {
                 None => Database::in_memory(name)?,
             })
         };
+        let mut db = db;
+        if partitioned {
+            db.set_partitioned()?;
+        }
         let h = self.handle(name, db, opened_map)?;
         dbs.insert(name.into(), h.clone());
         drop(dbs);
@@ -583,8 +614,17 @@ impl Couch {
         if dbs.contains_key(name) {
             return Ok(());
         }
-        let db = self.open_shards(name, map)?;
+        let mut db = self.open_shards(name, map)?;
         self.put_shard_map(name, map)?;
+        // this node's shards of a partitioned database are partitioned from the start
+        if map.partitioned {
+            for d in db.local_shards() {
+                if !d.is_partitioned()? {
+                    d.set_partitioned()?;
+                }
+            }
+            db.refresh_partitioned();
+        }
         let h = self.handle(name, db, Some(map.clone()))?;
         dbs.insert(name.into(), h);
         drop(dbs);

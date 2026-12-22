@@ -157,6 +157,10 @@ pub struct UpdateOptions {
     pub new_edits: bool,
     /// Apply all or none; edits may then create conflicts.
     pub all_or_nothing: bool,
+    /// `[couchdb] max_partition_size` (0: none): in a partitioned database, an interactive
+    /// edit that would make a partition already this big (external bytes) bigger is refused
+    /// with `partition_overflow` (`couch_db_updater:is_overflowed/3`).
+    pub max_partition_size: u64,
 }
 
 impl Default for UpdateOptions {
@@ -164,6 +168,7 @@ impl Default for UpdateOptions {
         UpdateOptions {
             new_edits: true,
             all_or_nothing: false,
+            max_partition_size: 0,
         }
     }
 }
@@ -497,6 +502,34 @@ impl Database {
         Ok(())
     }
 
+    /// Whether the database is partitioned (`PUT /{db}?partitioned=true`).
+    pub fn is_partitioned(&self) -> Result<bool, Error> {
+        Ok(self.store().read()?.get(META, crate::partition::PARTITIONED)?.is_some())
+    }
+
+    /// Makes the database partitioned: only while it has never held a document.
+    pub fn set_partitioned(&self) -> Result<(), Error> {
+        let mut w = self.store().write()?;
+        if u64_be(w.get(META, UPDATE_SEQ)?) != 0 {
+            return Err(Error::BadRequest(
+                "a database that holds documents cannot be partitioned".into(),
+            ));
+        }
+        w.put(META, crate::partition::PARTITIONED, &[1])?;
+        w.commit()?;
+        Ok(())
+    }
+
+    /// A partition's counts and sizes (zeros for one that holds nothing).
+    pub fn partition_info(&self, partition: &str) -> Result<crate::partition::PartitionInfo, Error> {
+        crate::partition::read(&self.store().read()?, partition)
+    }
+
+    /// Every partition's counts and sizes, summed.
+    pub fn partitions_total(&self) -> Result<crate::partition::PartitionInfo, Error> {
+        crate::partition::total(&self.store().read()?)
+    }
+
     /// The revision record of a document id.
     pub fn doc_info(&self, id: &str) -> Result<Option<FullDocInfo>, Error> {
         load_info(&self.store().read()?, id)
@@ -545,6 +578,7 @@ impl Database {
             .map_or(DEFAULT_REVS_LIMIT, |v| u64_be(Some(v)))
             .max(1);
 
+        let partitioned = w.get(META, crate::partition::PARTITIONED)?.is_some();
         // group by id, in order of first appearance
         let mut order: Vec<String> = Vec::new();
         let mut groups: HashMap<String, Vec<(usize, Doc)>> = HashMap::new();
@@ -554,7 +588,14 @@ impl Database {
             // revisions, #4204) from becoming a path that deep, which the tree's recursive
             // walks could not take
             doc.revs.ids.truncate(revs_limit as usize);
-            if let Err(e) = validate_doc_id(&doc.id) {
+            let valid = validate_doc_id(&doc.id).and_then(|()| {
+                if partitioned {
+                    crate::partition::validate_partitioned_id(&doc.id)
+                } else {
+                    Ok(())
+                }
+            });
+            if let Err(e) = valid {
                 results[i] = Some(Err(e));
                 continue;
             }
@@ -615,6 +656,16 @@ impl Database {
         let (mut docs_live, mut docs_deleted) = (u64_be(w.get(META, DOC_COUNT)?), u64_be(w.get(META, DOC_DEL_COUNT)?));
         let mut stale = 0u64;
         let replicated = !opts.new_edits || opts.all_or_nothing;
+        // partitions: their counts kept, and those already full take no growing edit
+        let mut parts = crate::partition::Deltas::default();
+        let mut full: HashSet<String> = HashSet::new();
+        if partitioned && opts.new_edits && opts.max_partition_size > 0 {
+            for p in order.iter().filter_map(|id| crate::partition::partition_of(id)) {
+                if !full.contains(p) && crate::partition::read(&w, p)?.external >= opts.max_partition_size {
+                    full.insert(p.to_string());
+                }
+            }
+        }
         for id in &order {
             let old = &old_infos[id];
             let new_seq = seq + 1;
@@ -622,6 +673,8 @@ impl Database {
             let mut written: Vec<(Rev, StoredBody, Leaf)> = Vec::new();
             // the earliest creation time a replicated revision brings
             let mut created_given: Option<u64> = None;
+            // the documents of this id that were applied (refused together on an overflow)
+            let mut applied: Vec<usize> = Vec::new();
             for p in prepared.remove(id).unwrap_or_default() {
                 let size = p.body.as_ref().map_or(0, |(_, b)| b.len() as u64);
                 // a replicated revision keeps the times it was made with (FairDB's `_times`)
@@ -663,6 +716,7 @@ impl Database {
                             written.push((rev.clone(), b, leaf));
                         }
                         results[p.idx] = Some(Ok(rev));
+                        applied.push(p.idx);
                     }
                     None => {
                         results[p.idx] = Some(Ok(p.revs.rev().expect("revs")));
@@ -673,6 +727,18 @@ impl Database {
             info.deleted = info.all_deleted();
             if info.tree == old.tree {
                 continue;
+            }
+            if let Some(p) = partitioned.then(|| crate::partition::partition_of(id)).flatten() {
+                let (before, after) = (crate::partition::share(old), crate::partition::share(&info));
+                // a full partition takes an edit that does not make it bigger
+                // (`couch_db_updater:is_overflowed/3`); replicated edits always
+                if full.contains(p) && after.external > before.external {
+                    for i in applied {
+                        results[i] = Some(Err(crate::partition::overflow(id)));
+                    }
+                    continue;
+                }
+                parts.change(p, before, after);
             }
             seq = new_seq;
             info.seq = seq;
@@ -776,6 +842,7 @@ impl Database {
             }
         }
         counts.apply(&mut w)?;
+        parts.apply(&mut w)?;
         w.put(META, UPDATE_SEQ, &seq.to_be_bytes())?;
         w.put(META, DOC_COUNT, &docs_live.to_be_bytes())?;
         if stale > 0 {

@@ -27,6 +27,7 @@ mod mango_text;
 mod multipart;
 mod ndarray;
 mod node;
+mod partition;
 mod patch;
 mod pwrules;
 mod raw;

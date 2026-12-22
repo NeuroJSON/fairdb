@@ -164,6 +164,7 @@ fn replicated_documents_keep_their_form() {
         UpdateOptions {
             new_edits: false,
             all_or_nothing: false,
+            max_partition_size: 0,
         },
     )
     .unwrap()

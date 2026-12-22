@@ -525,6 +525,7 @@ impl Couch {
                     ranges: vec![(0, u32::MAX)],
                     suffix: suffix.clone(),
                     placement: vec![vec![self.config.node_name.clone()]],
+                    partitioned: self.get_db(db).is_ok_and(|h| h.db.is_partitioned()),
                 },
                 None => return Err(ApiError::new(409, "conflict", "The database is gone")),
             };

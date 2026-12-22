@@ -28,6 +28,8 @@ pub struct ShardMap {
     pub suffix: String,
     /// The nodes holding each range's copies, in range order (all this node's on one node).
     pub placement: Vec<Vec<String>>,
+    /// `props.partitioned`: a partitioned database, whose documents go by partition.
+    pub partitioned: bool,
 }
 
 fn internal(e: impl std::fmt::Display) -> ApiError {
@@ -105,7 +107,11 @@ impl Couch {
         body.insert("shard_suffix".into(), JValue::Str(map.suffix.as_str().into()));
         body.insert("by_range".into(), JValue::Object(by_range));
         body.insert("by_node".into(), JValue::Object(by_node));
-        body.insert("props".into(), JValue::Object(Object::new()));
+        let mut props = Object::new();
+        if map.partitioned {
+            props.insert("partitioned".into(), JValue::Bool(true));
+        }
+        body.insert("props".into(), JValue::Object(props));
         put_map_doc(d, name, body)
     }
 }
@@ -159,10 +165,15 @@ pub(crate) fn map_of(body: &Object) -> Option<ShardMap> {
             .unwrap_or_default()
             .to_string();
         let (ranges, placement): (Vec<_>, Vec<_>) = by_range.into_iter().unzip();
+        let partitioned = matches!(
+            body.get("props").and_then(|p| p.get("partitioned")),
+            Some(JValue::Bool(true))
+        );
         fairdb_fabric::covers(&ranges).then_some(ShardMap {
             ranges,
             suffix,
             placement,
+            partitioned,
         })
     }
 }

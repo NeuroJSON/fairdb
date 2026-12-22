@@ -14,6 +14,7 @@ fn put(db: &Database, t: &str, new_edits: bool) -> Rev {
         UpdateOptions {
             new_edits,
             all_or_nothing: false,
+            max_partition_size: 0,
         },
     )
     .unwrap()

@@ -264,6 +264,22 @@ impl Range {
         self.read(Shard::info)
     }
 
+    pub fn is_partitioned(&self) -> R<bool> {
+        self.read(Shard::is_partitioned)
+    }
+
+    pub fn set_partitioned(&self) -> R<()> {
+        Range::first(self.write(Shard::set_partitioned)?)
+    }
+
+    pub fn partition_info(&self, p: &str) -> R<fairdb_db::PartitionInfo> {
+        self.read(|c| c.partition_info(p))
+    }
+
+    pub fn partitions_total(&self) -> R<fairdb_db::PartitionInfo> {
+        self.read(Shard::partitions_total)
+    }
+
     pub fn space(&self) -> R<(u64, u64)> {
         self.read(Shard::space)
     }
