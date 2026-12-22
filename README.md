@@ -1552,7 +1552,7 @@ db.example.org {
 ## Compatibility with CouchDB
 
 **Checked by CouchDB's and PouchDB's own tests.** CouchDB's HTTP integration suite
-(`test/elixir`, 698 tests with the partition tests) passes in full on databases of one shard
+(`test/elixir`, 702 tests with the partition and index-info tests) passes in full on databases of one shard
 and of four, and its 572 tests before those on the first of three nodes of a cluster; its
 search tests (97) and Nouveau tests (37) pass too. PouchDB's suites pass as they pass against CouchDB (integration
 1933, find 340, mapreduce 209). CouchDB 3.5.3's replicator and FairDB's replicate with each

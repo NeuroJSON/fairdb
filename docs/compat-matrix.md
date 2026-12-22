@@ -106,8 +106,8 @@ Handler references are to apache/couchdb `src/chttpd/src/`.
 ## Elixir suite (test/elixir/test) pass rate
 
 `compat/run-elixir.sh` runs CouchDB's own suite (from a CouchDB checkout, `main` as of
-2026-12) against FairDB in Docker. Last run (2026-12-22): **all 698 tests pass** (572
-before the partition tests were run), on one shard and on four; 7 more are excluded by the
+2026-12) against FairDB in Docker. Last run (2026-12-22): **all 702 tests pass** (572
+before the partition and `_index_info` tests were run), on one shard and on four; 7 more are excluded by the
 suite itself or need CouchDB's own revision hashes. `SUITE=search`: 97 of 97;
 `SUITE=nouveau`: 37 of 37. Replication with CouchDB 3.5.3 both ways, by either
 side's replicator: passing (`compat/run-interop.sh`).
