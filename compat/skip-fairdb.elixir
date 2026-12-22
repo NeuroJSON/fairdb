@@ -5,11 +5,9 @@
 # Whole modules: features fairdb leaves out by design (see docs/compat-matrix.md), or
 # tests that need a CouchDB cluster or Erlang internals.
 skip_modules = [
-  # quorum and reshard tests (they expect a CouchDB dev cluster), partitions (not implemented)
+  # quorum and reshard tests (they expect a CouchDB dev cluster)
   "WithQuorumTest", "WithoutQuorumTest", "ReshardAllDocsTest", "ReshardBasicTest",
-  "ReshardChangesFeedTest", "PartitionAllDocsTest", "PartitionCrudTest", "PartitionDDocTest",
-  "PartitionDesignDocsTest", "PartitionMangoTest", "PartitionSizeLimitTest", "PartitionSizeTest",
-  "PartitionViewUpdateTest", "ViewPartitionTest", "PartitionedCoveringIndexTest",
+  "ReshardChangesFeedTest",
   # query servers other than JavaScript
   "CoffeeTest", "ErlangViewsTest",
   # rewrite functions, which CouchDB 3 deprecated: not implemented
@@ -23,17 +21,14 @@ skip_modules = [
 # Single tests: "module" => ["test name", ...]
 skip_tests = %{
   # search (SUITE=search, SUITE=nouveau): CouchDB's purge checkpoint documents
-  # (_local/purge-dreyfus-*), which fairdb keeps for no index; partitioned databases; the
-  # Nouveau Java service's own port
+  # (_local/purge-dreyfus-*), which fairdb keeps for no index; the Nouveau Java service's
+  # own port
   "DreyfusPurgeTest" => [
     "purge updates local checkpoint doc",
     "delete design doc cleans up local purge doc"
   ],
   "NouveauTest" => [
-    "user-agent header is forbidden",
-    "search GET (partitioned)",
-    "search POST (partitioned)",
-    "mango (partitioned)"
+    "user-agent header is forbidden"
   ],
   "DesignDocsTest" => [
     "design doc info reports updates_pending across all shard copies"
@@ -41,6 +36,7 @@ skip_tests = %{
   # the revisions it gives are CouchDB's own hashes (Erlang term_to_binary of the edit);
   # fairdb's are md5s of other bytes, so a client cannot know them in advance
   "RevisionTest" => ["`new_edits: false` prevents bulk updates (COUCHDB-1178)"],
+  "PartitionCrudTest" => ["POST and _bulk_get document"],
   "FindConflictsTest" => ["retrieve conflicts"],
   # appends to dev/lib/node1/etc/local.ini of a CouchDB dev cluster
   "ConfigTest" => ["Auto-reload config"],

@@ -33,6 +33,7 @@
 - [Aggregation](#aggregation)
 - [Document times](#document-times)
 - [Folders](#folders)
+- [Partitioned databases](#partitioned-databases)
 - [Original files](#original-files)
 - [Bundles](#bundles)
 - [Snapshots](#snapshots)
@@ -1042,6 +1043,58 @@ attachments, 2.4 ms at 3,000). Uploads to one document can't run in parallel: ea
 latest revision. A multipart `PUT` stores many files in one revision. Large or concurrently
 written collections are better as one document per file, in the document folders above.
 
+## Partitioned databases
+
+CouchDB 3's partitioned databases work as in CouchDB. Every document id is
+`partition:rest` (for instance one partition per subject or per dataset), and a query can
+read just one partition:
+
+```sh
+curl -X PUT "$H/scans?partitioned=true"                 # set when the database is made
+curl -X PUT "$H/scans/sub-01:T1w" -d '{"modality": "T1w"}'
+curl "$H/scans/_partition/sub-01"                       # its doc_count, doc_del_count, sizes
+curl "$H/scans/_partition/sub-01/_all_docs"
+curl "$H/scans/_partition/sub-01/_design/d/_view/by_run?limit=10"
+curl -X POST "$H/scans/_partition/sub-01/_find" -d '{"selector": {"modality": "T1w"}}'
+curl "$H/scans/_partition/sub-01/_design/d/_search/text?q=motion"
+```
+
+- **Ids**: an id without a partition is refused (`illegal_docid`), as are bad partitions
+  (`illegal_partition`: empty, or starting with `_`). `_design/` and `_local/` documents
+  have no partition. System databases cannot be partitioned.
+- **Placement**: in a database of several shards, a partition lives in one shard: the
+  partition, not the id, is hashed.
+- **Views and indexes** are partitioned by default. A design document with
+  `"options": {"partitioned": false}`, or a Mango index made with `"partitioned": false`,
+  is global. A partitioned one answers partition queries only, a global one global queries
+  only, and each refuses the other kind with CouchDB's message. A partition query of a view,
+  a Mango index or `_all_docs` reads one range of it, so its cost does not grow with the rest
+  of the database; a partition search filters the index's hits by id range.
+- **Limits**: `[query_server_config] partition_query_limit` caps the rows of a partition
+  query, and `[dreyfus] max_limit_partitions` (2000) a partition search. A partition that
+  has reached `[couchdb] max_partition_size` (10 GiB) takes no edit that makes it bigger
+  (`partition_overflow`, 403); replicated edits, deletions and edits that shrink it are
+  still taken. Searches of a partition cannot ask for counts, ranges, groups or drilldown.
+- **Sizes**: a partition's `external` size is the bytes of its live documents' bodies, and
+  `active` of every leaf revision stored. Attachments and array data, stored apart, are not
+  counted. A partitioned database's `sizes.external` is the sum of its partitions'.
+
+**Partitions and folders** are both ranges of ids, and they combine. Ids such as
+`ds000030:sub-01/anat/T1w` give a partition per dataset and a tree of folders in each:
+
+```sh
+curl "$H/atlas/_tree/?delimiter=:"                       # the partitions, with their counts
+curl "$H/atlas/_partition/ds000030/_tree/sub-01/"        # a folder within a partition
+curl -X POST "$H/atlas/_partition/ds000030/_tree/sub-01/" -d '{"move_to": "archive/sub-01"}'
+curl -X DELETE "$H/atlas/_partition/ds000030/_tree/?recursive=true"   # empty a partition
+```
+
+A move within `_partition/{p}/_tree` stays in the partition. A move that would make an id
+without a partition is refused for each document. For NeuroJSON's own data, folders alone
+are usually the better fit: any depth, chosen when reading, and movable. Partitions are for
+compatibility with partitioned CouchDB, Cloudant and PouchDB databases, and for indexes that
+are read one owner at a time.
+
 ## Original files
 
 A dataset digest (NeuroJSON's conversion of a folder of files into one JSON document) keeps
@@ -1499,14 +1552,15 @@ db.example.org {
 ## Compatibility with CouchDB
 
 **Checked by CouchDB's and PouchDB's own tests.** CouchDB's HTTP integration suite
-(`test/elixir`, 572 tests) passes in full on databases of one shard, of four, and on the first
-of three nodes of a cluster. PouchDB's suites pass as they pass against CouchDB (integration
+(`test/elixir`, 698 tests with the partition tests) passes in full on databases of one shard
+and of four, and its 572 tests before those on the first of three nodes of a cluster; its
+search tests (97) and Nouveau tests (37) pass too. PouchDB's suites pass as they pass against CouchDB (integration
 1933, find 340, mapreduce 209). CouchDB 3.5.3's replicator and FairDB's replicate with each
 other both ways, revisions, conflicts and deletions included. A headless browser walks
 Fauxton's pages and edits through them. The status of every endpoint is in
 [docs/compat-matrix.md](docs/compat-matrix.md).
 
-**Not implemented:** partitioned databases, rewrite functions (deprecated in CouchDB), `_temp_view`, and views,
+**Not implemented:** rewrite functions (deprecated in CouchDB), `_temp_view`, and views,
 filters or lists in Erlang or CoffeeScript. A FairDB node cannot join a CouchDB cluster
 (the two replicate over HTTP instead).
 

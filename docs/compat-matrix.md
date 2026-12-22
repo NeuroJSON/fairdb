@@ -48,7 +48,8 @@ Handler references are to apache/couchdb `src/chttpd/src/`.
 | `_compact`, `_compact/{ddoc}` (each index in a file of its own), `_view_cleanup` (unused index files) | 3/5 | done (compaction runs alongside reads and writes) | chttpd_httpd_handlers |
 | `_find`, `_index`, `_explain` | 5 | done (json indexes) | mango_httpd |
 | `_time_seq`, `_auto_purge` | – | won't (yet) | 1089 |
-| `_partition/*`, `_temp_view` | – | won't (yet) | |
+| Partitioned databases: `PUT /{db}?partitioned=true`, `/{db}/_partition/{p}` (info), `_partition/{p}/_all_docs`, `_find`, `_explain`, `_design/{d}/_view|_search|_nouveau/...`, `partition_query_limit`, `max_partition_size` | – | done (placement by partition; partitioned views, Mango and text indexes; `_partition/{p}/_tree` is FairDB's) | chttpd_db:handle_partition_req; Elixir Partition* tests pass (one skipped: CouchDB's own revision hash) |
+| `_temp_view` | – | won't (yet) | |
 
 ## Documents
 
@@ -66,7 +67,7 @@ Handler references are to apache/couchdb `src/chttpd/src/`.
 | `_design/{ddoc}/_show/{fn}[/{docid}]`, `_list/{fn}[/{ddoc}]/{view}` (also over `_all_docs`) | 5 | done | chttpd_show, couch_mrview_show; CouchDB's render.js and mimeparse.js run as they are |
 | `_design/{ddoc}/_rewrite` | 5 | won't (yet) | deprecated in CouchDB |
 | `_design/{ddoc}/_search/{index}` (GET, POST: Lucene query syntax, sort, bookmark, counts, ranges, drilldown, groups, highlights, include_fields, stale), `_search_info`, `_search_disk_size`, `/{db}/_search_cleanup` | – | done | dreyfus_httpd; Elixir SearchTest 23/23, DreyfusPurgeTest 13/15 (purge checkpoint documents are not kept) |
-| `_design/{ddoc}/_nouveau/{index}` (GET, POST: locale, top_n, counts, ranges, update=false), `_nouveau_info`, `/{db}/_nouveau_cleanup` | – | done | nouveau_httpd; Elixir NouveauTest 34/34 run (4 skipped: partitions, the Java service's port) |
+| `_design/{ddoc}/_nouveau/{index}` (GET, POST: locale, top_n, counts, ranges, update=false), `_nouveau_info`, `/{db}/_nouveau_cleanup` | – | done | nouveau_httpd; Elixir NouveauTest passes (1 skipped: the Java service's port) |
 | `/{db}/_index_info` (`type=view,search,nouveau`) | – | done | chttpd_db |
 | `PATCH /{db}/{doc}` (JSON Patch RFC 6902 with `incr`, JSON Merge Patch RFC 7386), `PUT`/`DELETE /{db}/{doc}/_jpath/{path}` (FairDB) | – | done | not in CouchDB |
 | Change hooks: `hooks` in design documents (URL, selector, transform, HMAC), `/{db}/_hooks`, `[hooks]` (FairDB) | – | done | not in CouchDB |
@@ -103,8 +104,10 @@ Handler references are to apache/couchdb `src/chttpd/src/`.
 ## Elixir suite (test/elixir/test) pass rate
 
 `compat/run-elixir.sh` runs CouchDB's own suite (from a CouchDB checkout, `main` as of
-2026-12) against FairDB in Docker. Last run (2026-12-10): **all 572 tests pass**; 6 more
-are excluded by the suite itself. Replication with CouchDB 3.5.3 both ways, by either
+2026-12) against FairDB in Docker. Last run (2026-12-22): **all 698 tests pass** (572
+before the partition tests were run), on one shard and on four; 7 more are excluded by the
+suite itself or need CouchDB's own revision hashes. `SUITE=search`: 97 of 97;
+`SUITE=nouveau`: 37 of 37. Replication with CouchDB 3.5.3 both ways, by either
 side's replicator: passing (`compat/run-interop.sh`).
 
 `compat/run-pouchdb.sh` runs PouchDB's own suites (from its master branch, 2026-12) against
@@ -115,7 +118,7 @@ Both suites also run on databases of 4 shards (`Q=4`, docs/clustering.md step 1)
 results. The Elixir suite also runs against the first of three nodes with databases of six
 shards spread over them (`CLUSTER=3 Q=6 compat/run-elixir.sh`, step 2).
 
-Left out on purpose (`compat/skip-fairdb.elixir`): partitions; CoffeeScript and Erlang
+Left out on purpose (`compat/skip-fairdb.elixir`): CoffeeScript and Erlang
 views, filters and lists; rewrite functions; `_index_info`; the disk monitor; tests that read
 CouchDB internals (Erlang-encoded sequences, its own revision hashes, a dev cluster's
 `local.ini`). CouchDB's quorum and reshard modules are skipped too: they expect a CouchDB dev

@@ -18,6 +18,12 @@ see the README's [Upgrades](README.md#upgrades) for what a version promises abou
 
 ### Added
 
+- Partitioned databases, as CouchDB 3's: `PUT /{db}?partitioned=true`, ids of the form
+  `partition:rest`, a partition per shard, `/{db}/_partition/{p}` (counts and sizes),
+  and `_all_docs`, views, `_find`/`_explain` and `_search`/`_nouveau` limited to a
+  partition, with partitioned design documents and Mango indexes,
+  `partition_query_limit` and `max_partition_size`. Beyond CouchDB:
+  `/{db}/_partition/{p}/_tree/...`, folders within a partition.
 - HTTPS, from CouchDB's `[ssl]` settings (`enable`, `port` 6984, `cert_file`, `key_file`,
   client certificates through `cacert_file`, `verify_ssl_certificates` and
   `fail_if_no_peer_cert`, `tls_versions`), or `--ssl-cert`, `--ssl-key` and `--ssl-port`.
