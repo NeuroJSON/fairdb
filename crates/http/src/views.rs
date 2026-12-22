@@ -64,7 +64,7 @@ pub(crate) fn readable(
 pub fn index_of(h: &DbHandle, ddoc: &str) -> Result<std::sync::Arc<ViewIndex>, ApiError> {
     h.design_read(&format!("view {ddoc}"), || {
         let d = h.db.open_doc(ddoc, &OpenOptions::default())?;
-        ViewIndex::from_ddoc(ddoc, &d)
+        ViewIndex::from_ddoc_in(ddoc, &d, h.db.is_partitioned())
             .map_err(view_error)?
             .ok_or_else(|| ApiError::not_found("missing_named_view"))
     })
@@ -207,6 +207,26 @@ fn parse_query(req: &Req, body: &Object) -> Result<(ViewQuery, bool), ApiError> 
     Ok((q, with_seq))
 }
 
+/// The partition a view query is limited to (`partition=`), and the most rows it may ask
+/// for: `[query_server_config] partition_query_limit` for a partitioned view,
+/// `query_limit` for another.
+fn partition_args(h: &DbHandle, ix: &ViewIndex, req: &Req, q: &mut ViewQuery) -> Result<(), ApiError> {
+    if let Some(p) = req.param("partition") {
+        fairdb_db::partition::validate_partition(p)?;
+        if !h.db.is_partitioned() {
+            return Err(ApiError::new(
+                400,
+                "query_parse_error",
+                "Invalid value for `partition`.",
+            ));
+        }
+        q.partition = Some(p.to_string());
+    }
+    let couch = h.couch();
+    q.limit = crate::partition::limit(couch.as_deref(), ix.partitioned, q.limit)?;
+    Ok(())
+}
+
 /// `/{db}/_design/{ddoc}/_view/{view}`.
 pub fn view(h: &DbHandle, ddoc: &str, view: &str, req: &Req) -> ApiResult {
     let body = match req.method {
@@ -219,7 +239,8 @@ pub fn view(h: &DbHandle, ddoc: &str, view: &str, req: &Req) -> ApiResult {
         _ => return Err(ApiError::method_not_allowed("GET,POST,HEAD")),
     };
     let ix = index_of(h, ddoc)?;
-    let (q, with_seq) = parse_query(req, &body)?;
+    let (mut q, with_seq) = parse_query(req, &body)?;
+    partition_args(h, &ix, req, &mut q)?;
     let r = readable(h, req, query(h, &ix, view, &q)?)?;
     if !req.wants_bjdata() {
         let seq = match &r {
@@ -321,7 +342,8 @@ pub(crate) fn result_for(h: &DbHandle, ddoc: &str, view: &str, req: &Req) -> Res
         _ => Object::new(),
     };
     let ix = index_of(h, ddoc)?;
-    let (q, with_seq) = parse_query(req, &body)?;
+    let (mut q, with_seq) = parse_query(req, &body)?;
+    partition_args(h, &ix, req, &mut q)?;
     let r = readable(h, req, query(h, &ix, view, &q)?)?;
     let mut out = result_json(&r, with_seq);
     if with_seq {
@@ -387,7 +409,7 @@ pub fn cleanup(h: &DbHandle, req: &Req) -> ApiResult {
     let mut live = std::collections::HashSet::new();
     for row in h.db.all_docs(&q)?.rows {
         if let Some(doc) = row.doc {
-            if let Ok(Some(ix)) = ViewIndex::from_ddoc(&row.id, &doc) {
+            if let Ok(Some(ix)) = ViewIndex::from_ddoc_in(&row.id, &doc, h.db.is_partitioned()) {
                 live.insert(ix.sig);
             }
         }

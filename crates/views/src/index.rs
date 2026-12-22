@@ -77,7 +77,31 @@ pub struct ViewIndex {
     pub include_design: bool,
     /// `options.local_seq`: map functions see `_local_seq`.
     pub local_seq: bool,
+    /// `options.partitioned`: rows are kept by partition, and queried one partition at a
+    /// time (a partitioned database's design documents are, unless they say otherwise:
+    /// [`ViewIndex::from_ddoc_in`]).
+    pub partitioned: bool,
     ddoc_json: String,
+}
+
+/// A design document with `options.partitioned` as a database gives it: in a partitioned
+/// database true unless the document says false; in another never true.
+pub fn with_partition_default(ddoc: &Object, db_partitioned: bool) -> std::borrow::Cow<'_, Object> {
+    let opts = ddoc.get("options").and_then(JValue::as_object);
+    let given = opts.and_then(|o| o.get("partitioned"));
+    let want = match given {
+        Some(JValue::Bool(b)) => db_partitioned && *b,
+        _ => db_partitioned,
+    };
+    let has = matches!(given, Some(JValue::Bool(true)));
+    if want == has {
+        return std::borrow::Cow::Borrowed(ddoc);
+    }
+    let mut d = ddoc.clone();
+    let mut o = opts.cloned().unwrap_or_default();
+    o.insert("partitioned".into(), JValue::Bool(want));
+    d.insert("options".into(), JValue::Object(o));
+    std::borrow::Cow::Owned(d)
 }
 
 fn hex(b: &[u8]) -> String {
@@ -126,6 +150,7 @@ impl ViewIndex {
         let collation = Collation::from_option(opts.and_then(|o| o.get("collation")).and_then(JValue::as_str));
         let include_design = matches!(opts.and_then(|o| o.get("include_design")), Some(JValue::Bool(true)));
         let local_seq = matches!(opts.and_then(|o| o.get("local_seq")), Some(JValue::Bool(true)));
+        let partitioned = matches!(opts.and_then(|o| o.get("partitioned")), Some(JValue::Bool(true)));
         let mut defs = Vec::new();
         for (name, v) in views {
             if &**name == "lib" {
@@ -196,8 +221,22 @@ impl ViewIndex {
             views: defs,
             include_design,
             local_seq,
+            partitioned,
             ddoc_json,
         }))
+    }
+
+    /// [`ViewIndex::from_ddoc`] of a design document of a database partitioned or not
+    /// ([`with_partition_default`]).
+    pub fn from_ddoc_in(id: &str, ddoc: &Object, db_partitioned: bool) -> Result<Option<ViewIndex>, Error> {
+        ViewIndex::from_ddoc(id, &with_partition_default(ddoc, db_partitioned))
+    }
+
+    /// The rows of one view's partition start with this.
+    pub fn partition_prefix(&self, view: usize, partition: &str) -> Vec<u8> {
+        let mut p = self.prefix(view);
+        push_doc_id(&mut p, partition);
+        p
     }
 
     pub fn signature(&self) -> String {
@@ -592,6 +631,16 @@ impl ViewIndex {
     /// workers that mapped the document.
     fn prepare(&self, id: &str, emitted: &Emitted) -> Result<Prepared, Error> {
         let mut rows = Vec::new();
+        // a partitioned index keeps rows by partition; documents of none (design ones) have
+        // no rows in it
+        let partition = if self.partitioned {
+            match fairdb_db::partition::partition_of(id) {
+                Some(p) => Some(p),
+                None => return Ok(rows),
+            }
+        } else {
+            None
+        };
         let mut n = 0u32;
         for (vi, list) in emitted.iter().enumerate() {
             let coll = self.views[vi].collation;
@@ -610,7 +659,10 @@ impl ViewIndex {
                 *times.entry(s.as_slice()).or_insert(0) += 1;
             }
             for ((k, v), sk) in list.iter().zip(&sort_keys) {
-                let mut key = self.prefix(vi);
+                let mut key = match partition {
+                    Some(p) => self.partition_prefix(vi, p),
+                    None => self.prefix(vi),
+                };
                 key.extend_from_slice(sk);
                 push_doc_id(&mut key, id);
                 if times[sk.as_slice()] > 1 {
@@ -1055,6 +1107,7 @@ pub(crate) fn rank(r: &(impl Reader + ?Sized), key: &[u8], inclusive: bool) -> R
 
 /// Which index signatures a database's design documents use (for `_view_cleanup`).
 pub fn live_signatures(db: &Database) -> Result<HashSet<[u8; 16]>, Error> {
+    let partitioned = db.is_partitioned()?;
     let q = fairdb_db::AllDocsQuery {
         start: Some("_design/".into()),
         end: Some("_design0".into()),
@@ -1065,7 +1118,7 @@ pub fn live_signatures(db: &Database) -> Result<HashSet<[u8; 16]>, Error> {
     let mut out = HashSet::new();
     for row in db.all_docs(&q)?.rows {
         if let Some(doc) = row.doc {
-            if let Ok(Some(ix)) = ViewIndex::from_ddoc(&row.id, &doc) {
+            if let Ok(Some(ix)) = ViewIndex::from_ddoc_in(&row.id, &doc, partitioned) {
                 out.insert(ix.sig);
             }
         }

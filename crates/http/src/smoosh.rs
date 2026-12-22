@@ -265,7 +265,7 @@ fn live_signatures(h: &DbHandle) -> HashSet<[u8; 16]> {
     if let Ok(res) = h.db.all_docs(&q) {
         for row in res.rows {
             if let Some(doc) = row.doc {
-                if let Ok(Some(ix)) = fairdb_views::ViewIndex::from_ddoc(&row.id, &doc) {
+                if let Ok(Some(ix)) = fairdb_views::ViewIndex::from_ddoc_in(&row.id, &doc, h.db.is_partitioned()) {
                     live.insert(ix.sig);
                 }
             }

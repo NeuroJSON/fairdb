@@ -29,6 +29,8 @@ pub(crate) struct TextIndex {
     /// The definition as stored.
     pub def: Object,
     pub mango: MangoDef,
+    /// A partitioned index: for partition queries only (else for global ones only).
+    pub partitioned: bool,
 }
 
 pub(crate) fn kind_name(f: Flavor) -> &'static str {
@@ -45,7 +47,7 @@ impl TextIndex {
             ("ddoc", s(&self.ddoc)),
             ("name", s(&self.name)),
             ("type", s(kind_name(self.flavor))),
-            ("partitioned", JValue::Bool(false)),
+            ("partitioned", JValue::Bool(self.partitioned)),
             ("def", def_to_json(&self.def)),
         ])
     }
@@ -87,8 +89,14 @@ fn def_to_json(def: &Object) -> JValue {
 
 /// The text and nouveau indexes of a "query" design document (invalid ones left out, as
 /// `validate_ddoc` leaves them).
-pub(crate) fn of_ddoc(id: &str, doc: &Object) -> Vec<TextIndex> {
+pub(crate) fn of_ddoc(id: &str, doc: &Object, db_partitioned: bool) -> Vec<TextIndex> {
     let mut out = Vec::new();
+    let partitioned = matches!(
+        fairdb_views::with_partition_default(doc, db_partitioned)
+            .get("options")
+            .and_then(|o| o.get("partitioned")),
+        Some(JValue::Bool(true))
+    );
     for flavor in [Flavor::Search, Flavor::Nouveau] {
         let Some(JValue::Object(all)) = doc.get(fairdb_search::engine::member(flavor)) else {
             continue;
@@ -107,6 +115,7 @@ pub(crate) fn of_ddoc(id: &str, doc: &Object) -> Vec<TextIndex> {
                 flavor,
                 def: def.clone(),
                 mango,
+                partitioned,
             });
         }
     }
@@ -273,6 +282,38 @@ pub(crate) fn create(couch: &Couch, h: &DbHandle, req: &Req, body: &Object, flav
             format!("{ddoc} is not a query design document"),
         ));
     }
+    // `partitioned` as for json indexes (mango_idx:set_ddoc_partitioned/2)
+    match body.get("partitioned") {
+        None => {}
+        Some(JValue::Str(v)) if &**v == "db_default" => {}
+        Some(JValue::Bool(want)) => {
+            let has = doc.body.get("options").and_then(|o| o.get("partitioned")).cloned();
+            if has != Some(JValue::Bool(*want)) {
+                if doc.rev().is_some() {
+                    return Err(mango_error(
+                        400,
+                        "invalid_partitioned_option",
+                        format!("Requested partitioned option does not match existing value on design document {ddoc}"),
+                    ));
+                }
+                let mut o = doc
+                    .body
+                    .get("options")
+                    .and_then(JValue::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                o.insert("partitioned".into(), JValue::Bool(*want));
+                doc.body.insert("options".into(), JValue::Object(o));
+            }
+        }
+        Some(_) => {
+            return Err(mango_error(
+                400,
+                "invalid_partitioned_value",
+                "Invalid value for partitioned: must be a boolean",
+            ))
+        }
+    }
     doc.body.insert("language".into(), s("query"));
     let member = fairdb_search::engine::member(flavor);
     let entry = doc
@@ -322,6 +363,8 @@ pub(crate) struct TextQuery<'a> {
     pub max_inline: Option<u64>,
     /// Documents with readers the user is not among are left out.
     pub filter: Option<&'a crate::access::DocFilter>,
+    /// A partition query's partition.
+    pub partition: Option<&'a str>,
 }
 
 /// The Lucene query and sort a text index gets (`_explain` shows them).
@@ -408,6 +451,7 @@ pub(crate) fn run(h: &DbHandle, ix: &TextIndex, q: &TextQuery<'_>) -> Result<Fou
             sort: sort.clone(),
             group_limit: 1,
             top_n: 10,
+            partition: q.partition.map(String::from),
             ..Default::default()
         };
         let (part, _) = crate::search::run_search(h, &def, &r, update)?;

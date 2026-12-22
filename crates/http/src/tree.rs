@@ -125,8 +125,10 @@ pub fn tree_req(couch: &Couch, h: &DbHandle, steps: &[&str], req: &Req) -> ApiRe
     let delim = delimiter(req)?;
     let folder = steps.is_empty() || steps.last().is_some_and(|l| l.is_empty());
     let names: Vec<&str> = steps.iter().copied().filter(|x| !x.is_empty()).collect();
+    // within a partition (`/{db}/_partition/{p}/_tree/...`): paths under `p:`
+    let base = crate::partition::param(h, req)?.map_or(String::new(), |p| format!("{p}:"));
     if !folder {
-        let id = names.join(&delim);
+        let id = format!("{base}{}", names.join(&delim));
         // a document with readers the user is not among: not there
         let reads = matches!(req.method, Method::GET | Method::HEAD | Method::PATCH) || req.method.as_str() == "COPY";
         if reads {
@@ -141,12 +143,12 @@ pub fn tree_req(couch: &Couch, h: &DbHandle, steps: &[&str], req: &Req) -> ApiRe
         }
         return crate::api::doc_req(couch, h, &id, req);
     }
-    let prefix = folder_prefix(&names.join(&delim), &delim);
+    let prefix = format!("{base}{}", folder_prefix(&names.join(&delim), &delim));
     match req.method {
         Method::GET | Method::HEAD if req.param("stats").is_some() => folder_stats(couch, h, &prefix, req),
         Method::GET | Method::HEAD => list(h, &prefix, &delim, req),
         Method::DELETE => delete_folder(couch, h, &prefix, req),
-        Method::POST => move_folder(couch, h, &prefix, &delim, req),
+        Method::POST => move_folder(couch, h, &prefix, &base, &delim, req),
         _ => Err(ApiError::method_not_allowed("GET,HEAD,DELETE,POST")),
     }
 }
@@ -373,13 +375,14 @@ fn delete_folder(couch: &Couch, h: &DbHandle, prefix: &str, req: &Req) -> ApiRes
 /// `POST /{db}/_tree/a/b/ {"move_to": "x/y/"}`: each document copied to the new path (its
 /// attachments and arrays too), then deleted; one that cannot be written there (an id
 /// already taken) stays where it was.
-fn move_folder(couch: &Couch, h: &DbHandle, prefix: &str, delim: &str, req: &Req) -> ApiResult {
+/// `base`: a partition's `p:`, which the new path is within too.
+fn move_folder(couch: &Couch, h: &DbHandle, prefix: &str, base: &str, delim: &str, req: &Req) -> ApiResult {
     let body = req.json_object()?;
     let to = body
         .get("move_to")
         .and_then(JValue::as_str)
         .ok_or_else(|| bad("move_to (the new folder path) is required"))?;
-    let dest = folder_prefix(to, delim);
+    let dest = format!("{base}{}", folder_prefix(to, delim));
     if prefix.is_empty() || dest.is_empty() {
         return Err(bad("the root cannot be moved, nor moved into"));
     }

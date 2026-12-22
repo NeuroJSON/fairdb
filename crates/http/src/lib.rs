@@ -273,9 +273,9 @@ async fn handle_inner(
         path: {
             let mut p = split_path(parts.uri.path(), hot.decode_plus);
             // under /{db}/_tree/, a trailing / names a folder
-            if (p.get(1).is_some_and(|s| s == "_tree") || p.get(2).is_some_and(|s| s == "_raw"))
-                && parts.uri.path().ends_with('/')
-            {
+            let tree = p.get(1).is_some_and(|s| s == "_tree")
+                || (p.get(1).is_some_and(|s| s == "_partition") && p.get(3).is_some_and(|s| s == "_tree"));
+            if (tree || p.get(2).is_some_and(|s| s == "_raw")) && parts.uri.path().ends_with('/') {
                 p.push(String::new());
             }
             p

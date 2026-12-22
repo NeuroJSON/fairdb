@@ -6,7 +6,8 @@
 //! - `/{db}/_partition/{p}/_all_docs`, `_find`, `_explain` and
 //!   `_design/{d}/_view|_search|_nouveau/...` are those requests with `partition={p}`, which
 //!   each reads: `_all_docs` reads the partition's range of ids (`p:` to `p;`, as a folder's),
-//!   a partitioned view or Mango index its partition's rows, a search its partition's hits.
+//!   a partitioned view or Mango index its partition's rows, a search its partition's hits;
+//!   `_partition/{p}/_tree/...` is a folder tree within the partition (paths under `p:`).
 //!
 //! In a partitioned database, design documents and Mango indexes are partitioned unless
 //! their `options.partitioned` (or the index's `partitioned`) is false: a partitioned one
@@ -140,7 +141,7 @@ pub(crate) fn partition_req(couch: &Couch, req: Req) -> ApiResult {
             }
             let rest: Vec<String> = req.path[3..].to_vec();
             let ok = match rest.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-                ["_all_docs"] | ["_find"] | ["_explain"] => true,
+                ["_all_docs"] | ["_find"] | ["_explain"] | ["_tree", ..] => true,
                 ["_design", _, op, ..] => op.starts_with('_'),
                 _ => false,
             };

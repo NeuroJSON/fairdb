@@ -30,6 +30,37 @@ pub fn search_error(e: fairdb_search::Error) -> ApiError {
     }
 }
 
+/// The partition a search is limited to (`partition=`, `/_partition/{p}/...`), checked
+/// against the index's design document: a partitioned one answers partition queries only, a
+/// global one global ones only.
+fn partition_of(h: &DbHandle, ddoc: &str, p: &Params) -> Result<Option<String>, ApiError> {
+    let mut given = p.all("partition");
+    let first = given.next().cloned();
+    if given.any(|v| Some(v) != first.as_ref()) {
+        return Err(qp("Conflicting value for `partition`"));
+    }
+    let partition = match first {
+        None => None,
+        Some(JValue::Str(v)) => {
+            fairdb_db::partition::validate_partition(&v)?;
+            Some(v.to_string())
+        }
+        Some(_) => return Err(qp("`partition` must be a string")),
+    };
+    let d = h.db.open_doc(ddoc, &OpenOptions::default())?;
+    let partitioned = matches!(
+        fairdb_views::with_partition_default(&d, h.db.is_partitioned())
+            .get("options")
+            .and_then(|o| o.get("partitioned")),
+        Some(JValue::Bool(true))
+    );
+    match (partitioned, &partition) {
+        (true, None) => Err(qp("`partition` parameter is mandatory for queries to this index.")),
+        (false, Some(_)) => Err(ApiError::bad_request("`partition` not supported on this index")),
+        _ => Ok(partition),
+    }
+}
+
 fn qp(m: &str) -> ApiError {
     ApiError::new(400, "query_parse_error", m.to_string())
 }
@@ -253,9 +284,6 @@ fn search_request(p: &Params, max_limit: i64) -> Result<(Request, bool, bool), A
             *slot = Some(n as usize);
         }
     }
-    if p.get("partition").is_some() {
-        return Err(ApiError::bad_request("`partition` not supported on this index"));
-    }
     Ok((r, include_docs, !stale))
 }
 
@@ -311,9 +339,6 @@ fn nouveau_request(p: &Params) -> Result<(Request, bool, bool), ApiError> {
         None => false,
         Some(v) => boolean(v, "include_docs")?,
     };
-    if p.get("partition").is_some() {
-        return Err(ApiError::bad_request("`partition` not supported on this index"));
-    }
     Ok((r, include_docs, update))
 }
 
@@ -333,13 +358,34 @@ pub fn search_req(couch: &Couch, h: &DbHandle, ddoc: &str, name: &str, flavor: F
     let started = Instant::now();
     let deadline = crate::node::setting(couch, "fabric", "search_timeout").and_then(|v| v.trim().parse::<u64>().ok());
     let p = Params::of(req, flavor)?;
-    let max_limit = crate::node::setting(couch, "dreyfus", "max_limit")
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(200);
-    let (r, include_docs, update) = match flavor {
+    let partition = partition_of(h, ddoc, &p)?;
+    // a partition query may ask for more ([dreyfus] max_limit_partitions)
+    let max_limit = if partition.is_some() {
+        crate::node::setting(couch, "dreyfus", "max_limit_partitions")
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(2000)
+    } else {
+        crate::node::setting(couch, "dreyfus", "max_limit")
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(200)
+    };
+    let (mut r, include_docs, update) = match flavor {
         Flavor::Search => search_request(&p, max_limit)?,
         Flavor::Nouveau => nouveau_request(&p)?,
     };
+    if partition.is_some() {
+        // dreyfus_httpd:validate_search_restrictions/1
+        let given = [
+            ("counts", r.counts.is_some()),
+            ("group_field", r.group_field.is_some()),
+            ("ranges", r.ranges.is_some()),
+            ("drilldown", !r.drilldown.is_empty()),
+        ];
+        if let Some((k, _)) = given.iter().find(|(_, on)| *on) {
+            return Err(qp(&format!("`partition` and `{k}` are incompatible")));
+        }
+    }
+    r.partition = partition;
     let def = def_of(h, ddoc, name, flavor)?;
     let filter = crate::access::doc_filter(h, req)?;
     if filter.is_some() && (r.counts.is_some() || r.ranges.is_some() || r.group_field.is_some()) {
@@ -616,7 +662,7 @@ pub fn index_info_req(h: &DbHandle, req: &Req) -> ApiResult {
     let mut nouveau = Vec::new();
     for (id, d) in ddocs(h)? {
         if want("view") {
-            if let Ok(Some(ix)) = fairdb_views::ViewIndex::from_ddoc(&id, &d) {
+            if let Ok(Some(ix)) = fairdb_views::ViewIndex::from_ddoc_in(&id, &d, h.db.is_partitioned()) {
                 let info = fairdb_views::info_shards(&ix, h.db.shards()).map_err(crate::views::view_error)?;
                 views.push(obj(vec![("ddoc", s(&id)), ("ok", JValue::Bool(true)), ("info", info)]));
             }

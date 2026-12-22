@@ -43,6 +43,8 @@ struct Index {
     name: String,
     fields: Vec<(String, bool)>,
     partial: Option<JValue>,
+    /// A partitioned index: for partition queries only (else for global ones only).
+    partitioned: bool,
 }
 
 impl Index {
@@ -64,7 +66,7 @@ impl Index {
             ("ddoc", s(&self.ddoc)),
             ("name", s(&self.name)),
             ("type", s("json")),
-            ("partitioned", JValue::Bool(false)),
+            ("partitioned", JValue::Bool(self.partitioned)),
             ("def", self.def_json()),
         ])
     }
@@ -120,7 +122,7 @@ fn text_indexes(h: &DbHandle) -> Result<std::sync::Arc<Vec<TextIndex>>, ApiError
         for row in h.db.all_docs(&q)?.rows {
             let Some(doc) = row.doc else { continue };
             if doc.get("language").and_then(JValue::as_str) == Some("query") {
-                out.extend(crate::mango_text::of_ddoc(&row.id, &doc));
+                out.extend(crate::mango_text::of_ddoc(&row.id, &doc, h.db.is_partitioned()));
             }
         }
         out.sort_by(|a, b| (&a.ddoc, &a.name).cmp(&(&b.ddoc, &b.name)));
@@ -137,11 +139,19 @@ fn read_indexes(h: &DbHandle) -> Result<Vec<Index>, ApiError> {
         ..Default::default()
     };
     let mut out = Vec::new();
+    let db_partitioned = h.db.is_partitioned();
     for row in h.db.all_docs(&q)?.rows {
         let Some(doc) = row.doc else { continue };
         if doc.get("language").and_then(JValue::as_str) != Some("query") {
             continue;
         }
+        // mango_idx:get_idx_partitioned/2: the design document's option, else the database's
+        let partitioned = matches!(
+            fairdb_views::with_partition_default(&doc, db_partitioned)
+                .get("options")
+                .and_then(|o| o.get("partitioned")),
+            Some(JValue::Bool(true))
+        );
         let Some(JValue::Object(views)) = doc.get("views") else {
             continue;
         };
@@ -159,6 +169,7 @@ fn read_indexes(h: &DbHandle) -> Result<Vec<Index>, ApiError> {
                 name: name.to_string(),
                 fields,
                 partial,
+                partitioned,
             });
         }
     }
@@ -392,11 +403,25 @@ fn create_index(couch: &Couch, h: &DbHandle, req: &Req) -> ApiResult {
         ),
         None => None,
     };
+    // `partitioned`: true, false, or the database's (absent)
+    let partitioned = match body.get("partitioned") {
+        None => None,
+        Some(JValue::Str(v)) if &**v == "db_default" => None,
+        Some(JValue::Bool(b)) => Some(*b),
+        Some(_) => {
+            return Err(mango_error(
+                400,
+                "invalid_partitioned_value",
+                "Invalid value for partitioned: must be a boolean",
+            ))
+        }
+    };
     let mut ix = Index {
         ddoc: String::new(),
         name: String::new(),
         fields,
         partial,
+        partitioned: partitioned.unwrap_or_else(|| h.db.is_partitioned()),
     };
     // mango_idx:gen_name/2 hashes the definition with its options, the name included: two
     // indexes of the same fields but different names go to different design documents
@@ -443,6 +468,31 @@ fn create_index(couch: &Couch, h: &DbHandle, req: &Req) -> ApiResult {
             "invalid_design_doc",
             format!("{} is not a query design document", ix.ddoc),
         ));
+    }
+    // mango_idx:set_ddoc_partitioned/2: a new design document takes the option given; an
+    // existing one must have the same
+    if let Some(want) = partitioned {
+        let has = doc.body.get("options").and_then(|o| o.get("partitioned")).cloned();
+        if has != Some(JValue::Bool(want)) {
+            if doc.rev().is_some() {
+                return Err(mango_error(
+                    400,
+                    "invalid_partitioned_option",
+                    format!(
+                        "Requested partitioned option does not match existing value on design document {}",
+                        ix.ddoc
+                    ),
+                ));
+            }
+            let mut o = doc
+                .body
+                .get("options")
+                .and_then(JValue::as_object)
+                .cloned()
+                .unwrap_or_default();
+            o.insert("partitioned".into(), JValue::Bool(want));
+            doc.body.insert("options".into(), JValue::Object(o));
+        }
     }
     doc.body.insert("language".into(), s("query"));
     let views = match doc
@@ -512,6 +562,8 @@ struct Find {
     allow_fallback: bool,
     /// Documents with readers the user is not among are left out (`doc_readers`).
     doc_filter: Option<crate::access::DocFilter>,
+    /// A partition query's partition (`/_partition/{p}/_find`).
+    partition: Option<String>,
 }
 
 /// FairDB's `"folder"` (with `"depth"` and `"delimiter"`) in a `_find` body: the selector
@@ -694,6 +746,7 @@ fn parse_find(req: &Req) -> Result<Find, ApiError> {
         stable: flag("stable", false)?,
         allow_fallback: flag("allow_fallback", true)?,
         doc_filter: None,
+        partition: None,
     })
 }
 
@@ -756,8 +809,18 @@ fn plan(h: &DbHandle, f: &Find) -> Result<(Plan, Option<String>), ApiError> {
         };
         fields_ok && sort_ok && ix.partial.as_ref().is_none_or(|_| f.use_index.is_some())
     };
-    let all = indexes(h)?;
-    let texts = text_indexes(h)?;
+    // a partition query uses partitioned indexes, a global one global indexes
+    // (mango_idx:filter_partition_indexes/2)
+    let all: Vec<Index> = indexes(h)?
+        .iter()
+        .filter(|ix| ix.partitioned == f.partition.is_some())
+        .cloned()
+        .collect();
+    let texts: Vec<TextIndex> = text_indexes(h)?
+        .iter()
+        .filter(|ix| ix.partitioned == f.partition.is_some())
+        .cloned()
+        .collect();
     let text_usable = |ix: &TextIndex| ix.mango.usable(&f.selector);
     // use_index naming a text or nouveau index
     if let Some((d, n)) = &f.use_index {
@@ -894,11 +957,13 @@ fn plan(h: &DbHandle, f: &Find) -> Result<(Plan, Option<String>), ApiError> {
         ));
     }
     if f.sort.iter().any(|(s, _)| s != "_id") {
-        return Err(mango_error(
-            400,
-            "no_usable_index",
-            "No index exists for this sort, try indexing by the sort fields.",
-        ));
+        // mango_idx:mango_sort_error/2
+        let msg = match (h.db.is_partitioned(), f.partition.is_some()) {
+            (false, _) => "No index exists for this sort, try indexing by the sort fields.",
+            (true, true) => "No partitioned index exists for this sort, try indexing by the sort fields.",
+            (true, false) => "No global index exists for this sort, try indexing by the sort fields.",
+        };
+        return Err(mango_error(400, "no_usable_index", msg));
     }
     // _all_docs, narrowed by conditions on _id
     let (mut start, mut end) = (None, None);
@@ -917,6 +982,15 @@ fn plan(h: &DbHandle, f: &Find) -> Result<(Plan, Option<String>), ApiError> {
             }
             _ => {}
         }
+    }
+    // a partition: its range of ids
+    if let Some(p) = &f.partition {
+        let (lo, hi) = fairdb_db::partition::id_range(p);
+        start = Some(start.map_or(lo.clone(), |s| s.max(lo)));
+        end = Some(match end {
+            Some((e, inc)) if e < hi => (e, inc),
+            _ => (hi, false),
+        });
     }
     let warning = warning.or(Some(
         "No matching index found, create an index to optimize query time.".into(),
@@ -1094,6 +1168,7 @@ fn text_query<'a>(f: &'a Find) -> crate::mango_text::TextQuery<'a> {
         conflicts: f.conflicts,
         max_inline: f.max_inline,
         filter: f.doc_filter.as_ref(),
+        partition: f.partition.as_deref(),
     }
 }
 
@@ -1227,6 +1302,7 @@ fn run(h: &DbHandle, f: &Find, p: &Plan) -> Result<Run, ApiError> {
                     limit: Some(lim),
                     reduce: Some(false),
                     update,
+                    partition: f.partition.clone(),
                     ..Default::default()
                 };
                 update = Update::False;
@@ -1511,6 +1587,7 @@ pub fn find_value(h: &DbHandle, req: &Req) -> Result<JValue, ApiError> {
     let t0 = Instant::now();
     let mut f = parse_find(req)?;
     f.doc_filter = crate::access::doc_filter(h, req)?;
+    f.partition = crate::partition::param(h, req)?;
     let (p, warning) = plan(h, &f)?;
     let r = run(h, &f, &p)?;
     let n = r.docs.len();
@@ -1576,11 +1653,16 @@ pub fn explain(h: &DbHandle, req: &Req) -> ApiResult {
 
 /// `_explain`'s answer.
 pub fn explain_value(h: &DbHandle, req: &Req) -> Result<JValue, ApiError> {
-    let f = parse_find(req)?;
+    let mut f = parse_find(req)?;
+    f.partition = crate::partition::param(h, req)?;
     let (p, _) = plan(h, &f)?;
     if let Plan::Text(ix) = &p {
         return explain_text(h, &f, ix);
     }
+    let index_partitioned = match &p {
+        Plan::Index { ix, .. } => ix.partitioned,
+        _ => h.db.is_partitioned(),
+    };
     // mango_cursor_view:maybe_replace_max_json/1: the open high end shows as "<MAX>"
     let max = || s("<MAX>");
     let (index, start_key, end_key, descending, columns) = match &p {
@@ -1657,7 +1739,7 @@ pub fn explain_value(h: &DbHandle, req: &Req) -> Result<JValue, ApiError> {
     Ok(obj(vec![
         ("dbname", s(h.db.name())),
         ("index", index),
-        ("partitioned", JValue::Bool(false)),
+        ("partitioned", JValue::Bool(index_partitioned)),
         ("selector", f.selector_json.clone()),
         (
             "opts",
@@ -1668,7 +1750,7 @@ pub fn explain_value(h: &DbHandle, req: &Req) -> Result<JValue, ApiError> {
                 ("skip", JValue::Int(f.skip as i64)),
                 ("sort", sort),
                 ("fields", fields.clone()),
-                ("partition", s("")),
+                ("partition", s(f.partition.as_deref().unwrap_or(""))),
                 ("r", JValue::Int(f.r)),
                 ("conflicts", JValue::Bool(f.conflicts)),
                 ("execution_stats", JValue::Bool(f.stats)),
@@ -1689,7 +1771,7 @@ pub fn explain_value(h: &DbHandle, req: &Req) -> Result<JValue, ApiError> {
                 ("include_docs", JValue::Bool(!covering)),
                 ("view_type", s("map")),
                 ("reduce", JValue::Bool(false)),
-                ("partition", JValue::Null),
+                ("partition", f.partition.as_deref().map_or(JValue::Null, s)),
                 ("start_key", start_key),
                 ("end_key", end_key),
                 ("direction", s(if descending { "rev" } else { "fwd" })),
@@ -1723,7 +1805,7 @@ fn explain_opts(f: &Find) -> JValue {
         ("skip", JValue::Int(f.skip as i64)),
         ("sort", sort),
         ("fields", JValue::Array(f.fields.iter().flatten().map(s).collect())),
-        ("partition", s("")),
+        ("partition", s(f.partition.as_deref().unwrap_or(""))),
         ("r", JValue::Int(f.r)),
         ("conflicts", JValue::Bool(f.conflicts)),
         ("execution_stats", JValue::Bool(f.stats)),

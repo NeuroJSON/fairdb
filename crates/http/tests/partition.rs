@@ -327,3 +327,417 @@ async fn a_partition_is_in_one_shard() {
     assert_eq!(t.get("/s/_partition/foo").await.1["doc_count"], 50);
     assert_eq!(t.get("/s").await.1["doc_count"], 100);
 }
+
+#[tokio::test]
+async fn views_of_a_partition() {
+    let t = T::new();
+    t.with_docs("p", 1).await;
+    let map1 = "function(doc) { if (doc.some) { emit(doc.value, doc.some); } }";
+    let map2 = "function(doc) { if (doc.group) { emit([doc.some, doc.group], 1); } }";
+    let ddocs = json!({"docs": [
+        {"_id": "_design/map", "views": {"some": {"map": map1}}},
+        {"_id": "_design/map_some", "views": {"some": {"map": map2}}},
+        {"_id": "_design/partitioned_true", "views": {"some": {"map": map1}}, "options": {"partitioned": true}},
+        {"_id": "_design/partitioned_false", "views": {"some": {"map": map1}}, "options": {"partitioned": false}},
+        {"_id": "_design/reduce", "views": {"some": {"map": map2, "reduce": "_count"}}},
+        {"_id": "_design/include_ddocs", "views": {"some": {"map": map1}}, "options": {"include_design": true}}
+    ]});
+    assert_eq!(t.post("/p/_bulk_docs", ddocs).await.0, 201);
+    let v = |path: &str| format!("/p/_partition/foo/_design/{path}/_view/some");
+    for d in ["partitioned_true", "map"] {
+        let (s, r) = t.get(&v(d)).await;
+        assert_eq!(s, 200, "{r}");
+        assert_eq!(partitions(&r), ["foo"]);
+        assert_eq!(ids(&r).len(), 50);
+        let r = t.get(&format!("/p/_partition/bar/_design/{d}/_view/some")).await.1;
+        assert_eq!(partitions(&r), ["bar"]);
+    }
+    let (s, r) = t.get(&format!("{}?partition=bar", v("map"))).await;
+    assert_eq!(s, 400);
+    assert!(r["reason"].as_str().unwrap().contains("Conflicting value"));
+    assert_eq!(
+        t.get(&format!("{}?start_key=%22foo:12%22", v("map"))).await.1["rows"],
+        json!([])
+    );
+    // a partitioned design document answers partition queries only, a global one global ones
+    let (s, r) = t.get("/p/_design/map/_view/some").await;
+    assert_eq!(s, 400);
+    assert!(r["reason"]
+        .as_str()
+        .unwrap()
+        .contains("mandatory for queries to this view."));
+    let (s, r) = t.get(&v("partitioned_false")).await;
+    assert_eq!(s, 400);
+    assert!(r["reason"]
+        .as_str()
+        .unwrap()
+        .contains("is not supported in this design doc"));
+    assert_eq!(
+        ids(&t.get("/p/_design/partitioned_false/_view/some").await.1).len(),
+        100
+    );
+    // the global view of a partitioned database, with ?partition= too
+    let r = t.get("/p/_design/map/_view/some?partition=foo&limit=3").await.1;
+    assert_eq!(ids(&r), ["foo:2", "foo:4", "foo:6"]);
+    assert_eq!(t.get("/p/_partition/_bar/_design/map/_view/some").await.0, 400);
+    assert_eq!(t.get("/p/_partition//_design/map/_view/some").await.0, 400);
+    let r = t.get(&format!("{}?start_key=12&end_key=20", v("map"))).await.1;
+    assert_eq!(ids(&r), ["foo:12", "foo:14", "foo:16", "foo:18", "foo:20"]);
+    let r = t.post(&v("map"), json!({"keys": [2, 4, 6]})).await.1;
+    assert_eq!(ids(&r), ["foo:2", "foo:4", "foo:6"]);
+    let r = t
+        .post("/p/_design/partitioned_false/_view/some", json!({"keys": [2, 4, 6]}))
+        .await
+        .1;
+    assert_eq!(ids(&r), ["foo:2", "foo:4", "foo:6"]);
+    let r = t.get(&format!("{}?descending=true&limit=5", v("map"))).await.1;
+    assert_eq!(ids(&r), ["foo:100", "foo:98", "foo:96", "foo:94", "foo:92"]);
+    let r = t.get(&format!("{}?skip=5&limit=5", v("map"))).await.1;
+    assert_eq!(ids(&r), ["foo:12", "foo:14", "foo:16", "foo:18", "foo:20"]);
+    assert_eq!(ids(&t.get(&format!("{}?key=22", v("map"))).await.1), ["foo:22"]);
+    let r = t
+        .get(&format!(
+            "{}?startkey=%5B%22field%22,%22one%22%5D&endkey=%5B%22field%22,%22one%22%5D&startkey_docid=foo:12&endkey_docid=foo:30",
+            v("map_some")
+        ))
+        .await
+        .1;
+    assert_eq!(ids(&r), ["foo:12", "foo:18", "foo:24", "foo:30"]);
+    // reduce, grouped
+    let red = "/p/_partition/foo/_design/reduce/_view/some";
+    let r = t.get(&format!("{red}?reduce=true&group_level=1")).await.1;
+    assert_eq!(r["rows"], json!([{"key": ["field"], "value": 50}]));
+    let both = json!([{"key": ["field", "one"], "value": 16}, {"key": ["field", "two"], "value": 34}]);
+    assert_eq!(t.get(&format!("{red}?reduce=true&group_level=2")).await.1["rows"], both);
+    assert_eq!(t.get(&format!("{red}?reduce=true&group=true")).await.1["rows"], both);
+    let r = t.get(&format!("{red}?reduce=true")).await.1;
+    assert_eq!(r["rows"], json!([{"key": null, "value": 50}]));
+    // include_design: the partition's documents only
+    let r = t.get(&v("include_ddocs")).await.1;
+    assert_eq!(partitions(&r), ["foo"]);
+    assert_eq!(ids(&r).len(), 50);
+    // the query limit
+    t.put(
+        "/_node/_local/_config/query_server_config/partition_query_limit",
+        json!("2000"),
+    )
+    .await;
+    assert_eq!(ids(&t.get(&v("map")).await.1).len(), 50);
+    let (s, r) = t.get(&format!("{}?limit=2001", v("map"))).await;
+    assert_eq!(s, 400);
+    assert!(r["reason"].as_str().unwrap().contains("Limit is too large"));
+    // a design document under _partition without a view
+    assert_eq!(t.get("/p/_partition/fakekey/_design/mrtest/_view/some").await.0, 404);
+    // updates move rows, purges remove them
+    let (_, doc) = t.get("/p/foo:2").await;
+    let mut doc = doc;
+    doc["value"] = json!(4);
+    t.put("/p/foo:2", doc).await;
+    assert_eq!(ids(&t.get(&format!("{}?key=4", v("map"))).await.1).len(), 2);
+    assert_eq!(ids(&t.get(&format!("{}?key=2", v("map"))).await.1).len(), 0);
+    let rev = t.get("/p/foo:4").await.1["_rev"].clone();
+    t.post("/p/_purge", json!({"foo:4": [rev]})).await;
+    assert_eq!(ids(&t.get(&format!("{}?key=4", v("map"))).await.1), ["foo:2"]);
+    // a sharded database's partition view
+    t.with_docs("s", 4).await;
+    t.put("/s/_design/map", json!({"views": {"some": {"map": map1}}})).await;
+    let r = t.get("/s/_partition/foo/_design/map/_view/some?limit=3").await.1;
+    assert_eq!(ids(&r), ["foo:2", "foo:4", "foo:6"]);
+    let r = t
+        .get("/s/_partition/bar/_design/map/_view/some?descending=true&limit=2")
+        .await
+        .1;
+    assert_eq!(ids(&r), ["bar:99", "bar:97"]);
+}
+
+#[tokio::test]
+async fn mango_in_a_partition() {
+    let t = T::new();
+    t.with_docs("p", 1).await;
+    let find = |path: &'static str, body: Value| {
+        let t = &t;
+        async move { t.post(path, body).await }
+    };
+    // no index: _all_docs over the partition's ids
+    let (s, r) = find(
+        "/p/_partition/foo/_find",
+        json!({"selector": {"some": "field"}, "limit": 20}),
+    )
+    .await;
+    assert_eq!(s, 200, "{r}");
+    assert_eq!(partitions(&r), ["foo"]);
+    assert_eq!(ids(&r).len(), 20);
+    let r = find(
+        "/p/_partition/foo/_find",
+        json!({"selector": {"_id": {"$gt": "foo:"}}, "limit": 20}),
+    )
+    .await
+    .1;
+    assert_eq!(partitions(&r), ["foo"]);
+    let r = find("/p/_find", json!({"selector": {"_id": {"$lt": "foo:"}}, "limit": 20}))
+        .await
+        .1;
+    assert_eq!(partitions(&r), ["bar"]);
+    let r = find(
+        "/p/_partition/foo/_find",
+        json!({"selector": {"_id": {"$gt": 0}}, "limit": 20}),
+    )
+    .await
+    .1;
+    assert_eq!(partitions(&r), ["foo"]);
+    let r = find(
+        "/p/_partition/bar/_find",
+        json!({"selector": {"value": {"$gte": 6, "$lt": 16}}}),
+    )
+    .await
+    .1;
+    assert_eq!(ids(&r).len(), 5);
+    assert_eq!(partitions(&r), ["bar"]);
+    // a partitioned index (the database's default), used by partition queries only
+    let (s, r) = t.post("/p/_index", json!({"index": {"fields": ["value"]}})).await;
+    assert_eq!((s, r["result"].as_str()), (200, Some("created")));
+    let (_, list) = t.get("/p/_index").await;
+    let made = list["indexes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["def"]["fields"] == json!([{"value": "asc"}]))
+        .unwrap()
+        .clone();
+    assert_eq!(made["partitioned"], true);
+    let r = find(
+        "/p/_partition/foo/_find",
+        json!({"selector": {"value": {"$gte": 6, "$lt": 16}}}),
+    )
+    .await
+    .1;
+    assert_eq!(ids(&r), ["foo:6", "foo:8", "foo:10", "foo:12", "foo:14"]);
+    let (_, e) = find(
+        "/p/_partition/foo/_explain",
+        json!({"selector": {"value": {"$gte": 6}}}),
+    )
+    .await;
+    assert_eq!(e["index"]["def"], json!({"fields": [{"value": "asc"}]}));
+    assert_eq!(e["mrargs"]["partition"], "foo");
+    assert_eq!(e["opts"]["partition"], "foo");
+    // a global query does not use it
+    let (_, e) = find("/p/_explain", json!({"selector": {"value": {"$gte": 6}}})).await;
+    assert_eq!(e["index"]["name"], "_all_docs");
+    assert_eq!(e["mrargs"]["partition"], Value::Null);
+    assert_eq!(e["opts"]["partition"], "");
+    let r = find("/p/_find", json!({"selector": {"value": {"$gte": 6}}, "limit": 200}))
+        .await
+        .1;
+    assert_eq!(ids(&r).len(), 95);
+    // a global index, used by global queries only
+    let (s, _) = t
+        .post(
+            "/p/_index",
+            json!({"index": {"fields": ["some"]}, "partitioned": false, "ddoc": "global"}),
+        )
+        .await;
+    assert_eq!(s, 200);
+    let (_, e) = find("/p/_explain", json!({"selector": {"some": "field"}})).await;
+    assert_eq!(e["index"]["def"], json!({"fields": [{"some": "asc"}]}));
+    assert_eq!(e["partitioned"], false);
+    let (_, e) = find("/p/_partition/foo/_explain", json!({"selector": {"some": "field"}})).await;
+    assert_eq!(e["index"]["name"], "_all_docs");
+    let r = find(
+        "/p/_partition/foo/_find",
+        json!({"selector": {"some": "field"}, "limit": 100}),
+    )
+    .await
+    .1;
+    assert_eq!(ids(&r).len(), 50);
+    assert_eq!(partitions(&r), ["foo"]);
+    // a design document's partitioned option cannot change under it
+    let (s, r) = t
+        .post(
+            "/p/_index",
+            json!({"index": {"fields": ["group"]}, "partitioned": true, "ddoc": "global"}),
+        )
+        .await;
+    assert_eq!((s, r["error"].as_str()), (400, Some("invalid_partitioned_option")));
+    // sorts with no index
+    let (s, r) = find(
+        "/p/_partition/foo/_find",
+        json!({"selector": {"some": "field"}, "sort": ["group"]}),
+    )
+    .await;
+    assert_eq!(s, 400);
+    assert!(r["reason"]
+        .as_str()
+        .unwrap()
+        .contains("No partitioned index exists for this sort"));
+    let (s, r) = find("/p/_find", json!({"selector": {"some": "field"}, "sort": ["group"]})).await;
+    assert_eq!(s, 400);
+    assert!(r["reason"]
+        .as_str()
+        .unwrap()
+        .contains("No global index exists for this sort"));
+    // bookmarks within a partition
+    let body = json!({"selector": {"value": {"$gte": 6, "$lt": 16}}, "limit": 3});
+    let (_, a) = find("/p/_partition/foo/_find", body.clone()).await;
+    assert_eq!(ids(&a), ["foo:6", "foo:8", "foo:10"]);
+    let mut next = body;
+    next["bookmark"] = a["bookmark"].clone();
+    let (_, b) = find("/p/_partition/foo/_find", next).await;
+    assert_eq!(ids(&b), ["foo:12", "foo:14"]);
+    // a database that is not partitioned
+    t.put("/plain", json!(null)).await;
+    let (_, e) = find("/plain/_explain", json!({"selector": {"a": 1}})).await;
+    assert_eq!(e["mrargs"]["partition"], Value::Null);
+    assert_eq!(
+        find("/plain/_find?partition=foo", json!({"selector": {"a": 1}}))
+            .await
+            .0,
+        400
+    );
+}
+
+#[tokio::test]
+async fn search_in_a_partition() {
+    let t = T::new();
+    t.put("/p?partitioned=true", json!(null)).await;
+    let docs: Vec<Value> = (1..=10)
+        .map(|i| {
+            let p = if i % 2 == 0 { "foo" } else { "bar" };
+            json!({"_id": format!("{p}:{i}"), "value": i, "some": "field"})
+        })
+        .collect();
+    t.post("/p/_bulk_docs", json!({ "docs": docs })).await;
+    let index = "function(doc) { if (doc.some) { index('some', doc.some); } }";
+    let ddoc = |opts: Option<Value>| {
+        let mut d = json!({"indexes": {"books": {"analyzer": {"name": "standard"}, "index": index}}});
+        if let Some(o) = opts {
+            d["options"] = o;
+        }
+        d
+    };
+    assert_eq!(t.put("/p/_design/library", ddoc(None)).await.0, 201);
+    let url = "/p/_partition/foo/_design/library/_search/books";
+    let (s, r) = t.get(&format!("{url}?q=some:field")).await;
+    assert_eq!(s, 200, "{r}");
+    assert_eq!(ids(&r), ["foo:10", "foo:2", "foo:4", "foo:6", "foo:8"]);
+    let r = t
+        .get("/p/_partition/bar/_design/library/_search/books?q=some:field")
+        .await
+        .1;
+    assert_eq!(ids(&r), ["bar:1", "bar:3", "bar:5", "bar:7", "bar:9"]);
+    // bookmarks and limits
+    let r = t.get(&format!("{url}?q=some:field&limit=3")).await.1;
+    assert_eq!(ids(&r), ["foo:10", "foo:2", "foo:4"]);
+    let b = r["bookmark"].as_str().unwrap().to_string();
+    let r = t.get(&format!("{url}?q=some:field&limit=3&bookmark={b}")).await.1;
+    assert_eq!(ids(&r), ["foo:6", "foo:8"]);
+    assert_eq!(
+        t.get(&format!("{url}?q=some:field&limit=2000&bookmark={b}")).await.0,
+        200
+    );
+    assert_eq!(t.get(&format!("{url}?q=some:field&limit=2001")).await.0, 400);
+    assert_eq!(t.post(url, json!({"q": "some:field", "limit": 1})).await.0, 200);
+    // global queries of a partitioned index, and conflicting partitions
+    let (s, r) = t.get("/p/_design/library/_search/books?q=some:field").await;
+    assert_eq!(s, 400);
+    assert!(r["reason"]
+        .as_str()
+        .unwrap()
+        .contains("mandatory for queries to this index."));
+    assert_eq!(t.post(url, json!({"q": "some:field", "partition": "bar"})).await.0, 400);
+    for (k, v) in [
+        ("counts", "%5B%22type%22%5D"),
+        ("group_field", "some"),
+        ("drilldown", "%5B%22key%22,%22a%22%5D"),
+    ] {
+        let (s, r) = t.get(&format!("{url}?q=some:field&{k}={v}")).await;
+        assert_eq!(s, 400, "{k}");
+        assert!(r["reason"].as_str().unwrap().contains("are incompatible"), "{r}");
+    }
+    // a global search design document in a partitioned database
+    let rev = t.get("/p/_design/library").await.1["_rev"].clone();
+    let mut g = ddoc(Some(json!({"partitioned": false})));
+    g["_rev"] = rev;
+    assert_eq!(t.put("/p/_design/library", g).await.0, 201);
+    let (s, r) = t.get(&format!("{url}?q=some:field")).await;
+    assert_eq!(
+        (s, r["reason"].as_str()),
+        (400, Some("`partition` not supported on this index"))
+    );
+    assert_eq!(
+        ids(&t.get("/p/_design/library/_search/books?q=some:field").await.1).len(),
+        10
+    );
+}
+
+#[tokio::test]
+async fn folders_in_partitions() {
+    let t = T::new();
+    t.put("/p?partitioned=true", json!(null)).await;
+    for id in [
+        "ds1:sub-01/anat/T1w",
+        "ds1:sub-01/func/bold",
+        "ds1:sub-02/anat/T1w",
+        "ds2:sub-01/anat/T1w",
+    ] {
+        assert_eq!(
+            t.put(&format!("/p/{}", id.replace('/', "%2F")), json!({"m": 1}))
+                .await
+                .0,
+            201
+        );
+    }
+    // the partitions, as folders of the delimiter `:`
+    let (_, r) = t.get("/p/_tree/?delimiter=:").await;
+    let names: Vec<&str> = r["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["ds1", "ds2"]);
+    // a partition's tree
+    let (s, r) = t.get("/p/_partition/ds1/_tree/").await;
+    assert_eq!(s, 200, "{r}");
+    let names: Vec<&str> = r["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["sub-01", "sub-02"]);
+    assert_eq!(r["folders"][0]["docs"], 2);
+    let (_, r) = t.get("/p/_partition/ds1/_tree/sub-01/").await;
+    let names: Vec<&str> = r["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["anat", "func"]);
+    // a document by path within its partition
+    let (s, d) = t.get("/p/_partition/ds1/_tree/sub-02/anat/T1w").await;
+    assert_eq!((s, d["_id"].as_str()), (200, Some("ds1:sub-02/anat/T1w")));
+    assert_eq!(
+        t.put("/p/_partition/ds2/_tree/sub-02/anat/T1w", json!({"m": 2}))
+            .await
+            .0,
+        201
+    );
+    assert_eq!(t.get("/p/ds2:sub-02%2Fanat%2FT1w").await.0, 200);
+    // a move stays in the partition
+    let (s, r) = t
+        .post("/p/_partition/ds1/_tree/sub-02/", json!({"move_to": "archive/sub-02"}))
+        .await;
+    assert_eq!(s, 200, "{r}");
+    assert_eq!(t.get("/p/ds1:archive%2Fsub-02%2Fanat%2FT1w").await.0, 200);
+    assert_eq!(t.get("/p/ds1:sub-02%2Fanat%2FT1w").await.0, 404);
+    // a move out of a partitioned id form is refused per document
+    let (_, r) = t.post("/p/_tree/ds2:sub-01/", json!({"move_to": "nopartition"})).await;
+    assert!(r["errors"].as_array().is_some_and(|e| !e.is_empty()), "{r}");
+    assert_eq!(t.get("/p/ds2:sub-01%2Fanat%2FT1w").await.0, 200);
+    // a whole partition's documents deleted at once
+    let (s, _) = t.call("DELETE", "/p/_partition/ds2/_tree/?recursive=true", None).await;
+    assert_eq!(s, 200);
+    assert_eq!(t.get("/p/_partition/ds2").await.1["doc_count"], 0);
+    assert_eq!(t.get("/p/_partition/ds1").await.1["doc_count"], 3);
+}

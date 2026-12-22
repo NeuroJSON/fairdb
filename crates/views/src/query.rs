@@ -60,6 +60,8 @@ pub struct ViewQuery {
     /// FairDB's view `_find`: only the map rows that match, `skip` and `limit` counting
     /// those.
     pub filter: Option<RowFilter>,
+    /// A partitioned view's partition (`partition=`, `/_partition/{p}/...`): its rows only.
+    pub partition: Option<String>,
 }
 
 /// Which map rows a view `_find` keeps.
@@ -120,6 +122,7 @@ impl Default for ViewQuery {
             raw_bounds: None,
             unfinalized: false,
             filter: None,
+            partition: None,
         }
     }
 }
@@ -297,14 +300,32 @@ impl ViewIndex {
         if reduce.is_none() && (q.group || q.group_level.is_some()) {
             return Err(Error::BadRequest("Invalid use of grouping on a map view.".into()));
         }
+        // a partitioned view answers partition queries only, another view global ones only
+        // (couch_mrview_util:validate_args/2)
+        match (self.partitioned, &q.partition) {
+            (true, None) => {
+                return Err(Error::BadRequest(
+                    "`partition` parameter is mandatory for queries to this view.".into(),
+                ))
+            }
+            (false, Some(_)) => {
+                return Err(Error::BadRequest(
+                    "`partition` parameter is not supported in this design doc".into(),
+                ))
+            }
+            _ => {}
+        }
         let seq = match q.update {
             Update::True => self.update(db)?,
             Update::False | Update::Lazy => self.meta(db)?.seq,
         };
-        let prefix = {
-            let mut p = self.sig.to_vec();
-            p.extend_from_slice(&(vi as u16).to_be_bytes());
-            p
+        let prefix = match &q.partition {
+            Some(p) => self.partition_prefix(vi, p),
+            None => {
+                let mut p = self.sig.to_vec();
+                p.extend_from_slice(&(vi as u16).to_be_bytes());
+                p
+            }
         };
         let r = self.file(db)?.read()?;
         // one range, or one per key
@@ -415,7 +436,8 @@ impl ViewIndex {
                 // the same query on an unchanged index has the same answer
                 let meta = self.read_meta(&r)?;
                 let fingerprint = format!(
-                    "{vi}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{:?}|{:?}|{}",
+                    "{vi}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{:?}|{:?}|{}",
+                    q.partition,
                     q.keys,
                     q.start_key,
                     q.start_docid,

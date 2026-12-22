@@ -84,6 +84,7 @@ pub fn query(q: &ViewQuery) -> JValue {
                 .map_or(JValue::Null, |(lo, hi)| JValue::Array(vec![bound(lo), bound(hi)])),
         ),
         ("unfinalized", b(q.unfinalized)),
+        ("partition", q.partition.as_deref().map_or(JValue::Null, s)),
         (
             "filter",
             q.filter.as_ref().map_or(JValue::Null, |f| {
@@ -137,6 +138,7 @@ pub fn query_of(v: &JValue) -> Result<ViewQuery, Error> {
             _ => None,
         },
         unfinalized: flag("unfinalized")?,
+        partition: opt(v, "partition").and_then(JValue::as_str).map(String::from),
         filter: match opt(v, "filter") {
             None | Some(JValue::Null) => None,
             Some(f) => Some(crate::RowFilter {

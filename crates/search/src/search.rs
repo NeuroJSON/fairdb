@@ -45,6 +45,8 @@ pub struct Request {
     pub locale: Option<String>,
     /// Nouveau: the most counts and ranges kept per field.
     pub top_n: usize,
+    /// A partition query: only documents whose ids are `partition:...`.
+    pub partition: Option<String>,
 }
 
 /// One part of a sort.
@@ -751,6 +753,18 @@ pub fn run(e: &Engine, req: &Request) -> Result<Partial, Error> {
             must.push((Occur::Must, Box::new(BooleanQuery::new(any))));
         }
         q = Box::new(BooleanQuery::new(must));
+    }
+    // a partition's documents: the range of ids `p:` to `p;` (`_id` is kept as one term)
+    if let Some(p) = &req.partition {
+        let (lo, hi) = fairdb_db::partition::id_range(p);
+        let range = tantivy::query::RangeQuery::new(
+            std::ops::Bound::Included(tantivy::Term::from_field_text(e.f.id, &lo)),
+            std::ops::Bound::Excluded(tantivy::Term::from_field_text(e.f.id, &hi)),
+        );
+        q = Box::new(BooleanQuery::new(vec![
+            (Occur::Must, q),
+            (Occur::Must, Box::new(range)),
+        ]));
     }
     let grouping = req.group_field.is_some();
     let sort = if grouping {
