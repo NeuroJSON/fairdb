@@ -27,6 +27,8 @@ pub fn dtype_of(name: &str) -> Result<DType, Error> {
     Ok(match name {
         "int8" => DType::Int8,
         "uint8" => DType::UInt8,
+        // jdai's name for an array of bytes (BJData's `B`)
+        "byte" => DType::Byte,
         "int16" => DType::Int16,
         "uint16" => DType::UInt16,
         "int32" => DType::Int32,
@@ -115,7 +117,7 @@ impl Layout {
         let sdims = storage(dims.clone());
         let grid = match o.get("_ArrayChunks_") {
             Some(c) => Grid::new(&sdims, &storage(uints(Some(c), "_ArrayChunks_")?), es)?,
-            None => Grid::whole(&sdims, es),
+            None => Grid::whole(&sdims, es)?,
         };
         let n = payloads(o).len() as u64;
         if n != grid.ntiles.max(1) {
@@ -196,7 +198,7 @@ impl Layout {
     ) -> Result<Vec<u8>, Error> {
         let (slo, shi) = self.bounds(lo, hi)?;
         let n: u64 = slo.iter().zip(&shi).map(|(a, b)| b - a).product();
-        let mut out = vec![0u8; n as usize * self.grid.es];
+        let mut out = crate::try_zeroed(n as usize * self.grid.es)?;
         for c in self.grid.meeting(&slo, &shi) {
             let t = tile(c as usize)?;
             if t.len() != self.grid.tile_bytes(c) {
@@ -262,6 +264,7 @@ mod tests {
         ))
         .unwrap();
         assert!(l.colmajor);
+        assert_eq!(dtype_of("byte").unwrap(), DType::Byte, "as jdai annotates bytes");
         assert_eq!(l.grid.full, [6, 4], "storage order");
         for bad in [
             r#"{"_ArrayType_":"double","_ArraySize_":[4],"_ArrayZipData_":["a","b"]}"#,
@@ -271,6 +274,26 @@ mod tests {
             r#"{"_ArrayType_":"double","_ArraySize_":[4]}"#,
         ] {
             assert!(Layout::of(&obj(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn declared_sizes_are_checked_before_allocating() {
+        // _ArraySize_ past the address range: refused by the layout, not wrapped to 0 bytes
+        assert!(Layout::of(&obj(
+            r#"{"_ArrayType_":"double","_ArraySize_":[4294967296,4294967296,2],"_ArrayZipType_":"zlib","_ArrayZipData_":"x"}"#,
+        ))
+        .is_err());
+        // 8 TiB declared over a 16-byte payload: an error from the region read, where it used to
+        // end the process allocating the region
+        let z = Codec::Zlib.compress(&[0u8; 16]).unwrap();
+        for t in ["zlib", "lz4", "zstd"] {
+            let l = Layout::of(&obj(&format!(
+                r#"{{"_ArrayType_":"double","_ArraySize_":[1099511627776],"_ArrayZipType_":"{t}","_ArrayZipData_":"x"}}"#
+            )))
+            .unwrap();
+            assert!(l.read_region(&[0], &[1 << 40], |_| Ok(z.clone())).is_err(), "{t}");
+            assert!(l.decode_tile(0, &z).is_err(), "{t}");
         }
     }
 

@@ -157,10 +157,22 @@ impl NdArray {
 
     /// The array as nested lists in logical (row-major) order, as jdai writes typed arrays
     /// without JData annotations. Char arrays become strings along their last dimension.
-    /// `None` for complex arrays.
+    /// `None` for complex arrays, for data that do not fill the dims, and for an array without
+    /// elements whose nested form would be more than a million empty lists.
     pub fn to_nested(&self) -> Option<JValue> {
         if self.complex {
             return None;
+        }
+        if self.len().checked_mul(self.dtype.size() as u64) != Some(self.data.len() as u64) {
+            return None;
+        }
+        // dims [2^40, 0] hold nothing, yet nest as 2^40 empty lists: the dims before the first
+        // zero say how many, and a few bytes of BJData can declare any
+        if let Some(z) = self.dims.iter().position(|&d| d == 0) {
+            let lists = self.dims[..z].iter().try_fold(1u64, |a, &d| a.checked_mul(d));
+            if lists.is_none_or(|n| n > 1 << 20) {
+                return None;
+            }
         }
         if self.dims.is_empty() {
             return self.element(0);
@@ -196,9 +208,15 @@ impl NdArray {
         JValue::Array(out)
     }
 
-    /// Number of elements (product of dims; 1 for zero dims).
+    /// Number of elements (product of dims; 1 for zero dims; `u64::MAX` past that).
     pub fn len(&self) -> u64 {
-        self.dims.iter().product()
+        if self.dims.contains(&0) {
+            return 0;
+        }
+        self.dims
+            .iter()
+            .try_fold(1u64, |a, &d| a.checked_mul(d))
+            .unwrap_or(u64::MAX)
     }
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -599,6 +617,19 @@ mod tests {
             data: b"hijk".to_vec(),
         };
         assert_eq!(c.to_nested_json().unwrap().to_string(), r#"["hi","jk"]"#);
+        // no elements: a few empty lists nest; 2^40 of them (declared in 30 bytes) do not
+        let empty = |dims: Vec<u64>| NdArray {
+            dtype: DType::Float64,
+            dims,
+            order: Order::RowMajor,
+            complex: false,
+            data: Vec::new(),
+        };
+        assert_eq!(empty(vec![2, 0]).to_nested_json().unwrap().to_string(), "[[],[]]");
+        assert_eq!(empty(vec![0, 1 << 40]).to_nested_json().unwrap().to_string(), "[]");
+        assert!(empty(vec![1 << 40, 0]).to_nested().is_none());
+        assert_eq!(empty(vec![1 << 40, 1 << 40, 0]).len(), 0);
+        assert!(empty(vec![3]).to_nested().is_none(), "data that do not fill the dims");
         assert_eq!(f16_to_f32(0x3C00), 1.0);
         assert_eq!(f16_to_f32(0x0001), 5.960_464_5e-8);
         assert!(f16_to_f32(0x7E00).is_nan());

@@ -43,6 +43,12 @@ impl Grid {
                 .checked_mul(n)
                 .ok_or_else(|| Error::Invalid("too many tiles".into()))?;
         }
+        // the whole array must fit in memory's address range, so no tile's or region's size
+        // below can overflow
+        full.iter()
+            .try_fold(es as u64, |acc, &f| acc.checked_mul(f))
+            .filter(|&b| b <= isize::MAX as u64)
+            .ok_or_else(|| Error::Invalid("_ArraySize_ is too large".into()))?;
         Ok(Grid {
             full: full.to_vec(),
             cs,
@@ -53,8 +59,8 @@ impl Grid {
     }
 
     /// One tile covering the whole array (an unchunked array).
-    pub fn whole(full: &[u64], es: usize) -> Grid {
-        Grid::new(full, full, es).expect("a whole-array tile is valid")
+    pub fn whole(full: &[u64], es: usize) -> Result<Grid, Error> {
+        Grid::new(full, full, es)
     }
 
     /// Tile `c`'s first index and extent along each dimension.
@@ -194,6 +200,9 @@ mod tests {
         assert_eq!(region, [9, 10, 11, 12, 16, 17, 18, 19, 23, 24, 25, 26]);
         assert!(Grid::new(&[4], &[0], 1).is_err());
         assert!(Grid::new(&[4], &[2, 2], 1).is_err());
-        assert_eq!(Grid::whole(&[3, 3], 8).ntiles, 1);
+        assert_eq!(Grid::whole(&[3, 3], 8).unwrap().ntiles, 1);
+        // a declared size past the address range is refused, not wrapped
+        assert!(Grid::whole(&[1 << 32, 1 << 32, 2], 8).is_err());
+        assert!(Grid::new(&[1 << 62], &[1 << 20], 4).is_err());
     }
 }

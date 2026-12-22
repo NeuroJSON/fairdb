@@ -3,6 +3,23 @@
 All notable changes to FairDB. Versions follow [Semantic Versioning](https://semver.org);
 see the README's [Upgrades](README.md#upgrades) for what a version promises about files.
 
+## [Unreleased]
+
+### Fixed
+
+- A JData array declaring a size its payload cannot hold (8 TiB of doubles over 16 bytes of
+  zlib, or an `_ArraySize_` past 2^64) is refused with a 400; reading it through `_region`
+  used to end the server. Decompression is checked against each codec's largest expansion
+  before anything is allocated, and every size a document declares is allocated fallibly
+  (jdai-rs 0.2.0's fixes, ported).
+- An N-D array with a zero extent and huge other dimensions (`[2^40, 0]`, 30 bytes of BJData)
+  is written in JSON as `null` instead of 2^40 empty lists, which used to end the server.
+- `_region?r=` with an index of 2^64-1 is a 400.
+
+### Added
+
+- `_ArrayType_: "byte"` (jdai's name for byte arrays) is read.
+
 ## [0.1.0] - 2026-12-13
 
 The first release: one server, written in Rust, that answers CouchDB 3's HTTP API and

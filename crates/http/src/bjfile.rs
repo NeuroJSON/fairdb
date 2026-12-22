@@ -620,7 +620,7 @@ pub fn read_region(
             }
         }
         let n: u64 = slo.iter().zip(&shi).map(|(a, b)| b - a).product();
-        let mut out = Vec::with_capacity((n * es) as usize);
+        let mut out = fairdb_jdata::try_buffer((n * es) as usize).map_err(jerr)?;
         if n == 0 {
             return Ok((l, out, cost));
         }
@@ -645,10 +645,16 @@ pub fn read_region(
                 let blk = match decoded.entry(k) {
                     std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                     std::collections::hash_map::Entry::Vacant(slot) => {
+                        if Codec::Zlib
+                            .bound((ce - cs) as usize)
+                            .is_some_and(|b| ((ue - us) as usize) > b)
+                        {
+                            return Err(Error::JData(format!("block {k} cannot inflate to {} bytes", ue - us)));
+                        }
                         let comp = read_span(&mut file, (span_at + cs, ce - cs))?;
                         cost.read += ce - cs;
                         let mut d = flate2::Decompress::new(false);
-                        let mut buf = Vec::with_capacity((ue - us) as usize);
+                        let mut buf = fairdb_jdata::try_buffer((ue - us) as usize).map_err(jerr)?;
                         d.decompress_vec(&comp, &mut buf, flate2::FlushDecompress::Sync)
                             .map_err(|e| Error::JData(format!("block {k}: {e}")))?;
                         if buf.len() as u64 != ue - us {

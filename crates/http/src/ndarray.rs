@@ -98,7 +98,10 @@ pub(crate) fn parse_region(r: Option<&str>, dims: &[u64]) -> Result<(Vec<u64>, V
             Some((a, b)) => (num(a, 0)?, num(b, d)?),
             None => {
                 let i = num(t, 0)?;
-                (i, i + 1)
+                let next = i
+                    .checked_add(1)
+                    .ok_or_else(|| ApiError::bad_request(format!("bad range bound {t:?}")))?;
+                (i, next)
             }
         };
         lo.push(a);

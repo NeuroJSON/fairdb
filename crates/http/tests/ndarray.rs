@@ -278,3 +278,40 @@ async fn region_writes_make_revisions() {
     .await;
     assert_eq!(doubles(&b), [9.5]);
 }
+
+#[tokio::test]
+async fn hostile_declared_sizes_are_refused() {
+    // a 16-byte payload declaring 8 TiB of doubles, and one whose size overflows u64: each read
+    // is a 400, where the first used to end the server (jdai-rs's 8c4cb4d and 3b71c9a)
+    let app = router(Couch::in_memory());
+    call(&app, "PUT", "/db", &[], Vec::new()).await;
+    for (id, size) in [("big", "[1099511627776]"), ("wrap", "[4294967296,4294967296,2]")] {
+        let doc = format!(
+            r#"{{"a":{{"_ArrayType_":"double","_ArraySize_":{size},"_ArrayZipType_":"zlib","_ArrayZipData_":"eJxjYEAFAAAQAAE="}}}}"#
+        );
+        let (s, _, _) = call(
+            &app,
+            "PUT",
+            &format!("/db/{id}"),
+            &[("content-type", "application/json")],
+            doc.into(),
+        )
+        .await;
+        assert!(s == 201 || s == 400, "{id}: {s}");
+        let (s, _, b) = call(&app, "GET", &format!("/db/{id}/_region/$.a"), &[], Vec::new()).await;
+        assert!(s == 400 || s == 404, "{id}: {s} {}", String::from_utf8_lossy(&b));
+    }
+    // a range bound at u64's end is a bad request, not an overflow
+    let (app, _) = setup().await;
+    let (s, _, _) = call(
+        &app,
+        "GET",
+        "/db/vol/_region/$.vol?r=18446744073709551615,0,0",
+        &[],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(s, 400);
+    let (s, _, _) = call(&app, "GET", "/_up", &[], Vec::new()).await;
+    assert_eq!(s, 200, "still up");
+}

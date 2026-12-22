@@ -230,7 +230,8 @@ pub fn has_blob_refs(v: &JValue) -> bool {
     !s.is_empty()
 }
 
-/// JData's name of an element type (`dtype_name`; bytes are `uint8`).
+/// JData's name of an element type (`dtype_name`; bytes are `uint8`: jdai names them `byte`,
+/// and FairDB reads that, but jsonlab's decoder knows no `byte` type).
 fn type_name(t: fairdb_jvalue::DType) -> &'static str {
     use fairdb_jvalue::DType::*;
     match t {

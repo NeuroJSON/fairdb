@@ -43,13 +43,34 @@ impl Codec {
         }
     }
 
+    /// The most bytes `n` bytes of this codec's payload can decode to: DEFLATE's 1032:1 and
+    /// LZ4's 255:1, with room for headers. Zstandard has no bound worth checking (`None`).
+    pub fn bound(self, n: usize) -> Option<usize> {
+        match self {
+            Codec::Identity => Some(n),
+            Codec::Zlib | Codec::Gzip => Some(n.saturating_mul(1032).saturating_add(1 << 10)),
+            Codec::Lz4 | Codec::Lz4hc => Some(n.saturating_mul(255).saturating_add(16)),
+            Codec::Zstd => None,
+        }
+    }
+
     /// Decompresses a payload that must hold exactly `size` bytes.
+    ///
+    /// `size` is the document's to declare: a size the payload cannot decode to ([`Codec::bound`])
+    /// is refused before anything is allocated, and the output buffer is only reserved, never
+    /// filled ahead of the data, so a false declaration costs no more than the data produce.
     pub fn decompress(self, data: &[u8], size: usize) -> Result<Vec<u8>, Error> {
         let bad = |m: &str| Error::Corrupt(format!("{} payload: {m}", self.name()));
+        if self.bound(data.len()).is_some_and(|b| size > b) {
+            return Err(bad(&format!(
+                "{} bytes cannot decode to the {size} declared",
+                data.len()
+            )));
+        }
         let out = match self {
             Codec::Identity => data.to_vec(),
             Codec::Zlib | Codec::Gzip => {
-                let mut out = Vec::with_capacity(size);
+                let mut out = crate::try_buffer(size)?;
                 let r: Box<dyn Read> = if self == Codec::Zlib {
                     Box::new(flate2::read::ZlibDecoder::new(data))
                 } else {
@@ -61,8 +82,19 @@ impl Codec {
                     .map_err(|e| bad(&e.to_string()))?;
                 out
             }
-            Codec::Zstd => zstd::bulk::decompress(data, size).map_err(|e| bad(&e.to_string()))?,
-            Codec::Lz4 | Codec::Lz4hc => lz4_flex::block::decompress(data, size).map_err(|e| bad(&e.to_string()))?,
+            Codec::Zstd => {
+                let mut out = crate::try_buffer(size)?;
+                zstd::bulk::Decompressor::new()
+                    .and_then(|mut d| d.decompress_to_buffer(data, &mut out))
+                    .map_err(|e| bad(&e.to_string()))?;
+                out
+            }
+            Codec::Lz4 | Codec::Lz4hc => {
+                let mut out = crate::try_zeroed(size)?;
+                let n = lz4_flex::block::decompress_into(data, &mut out).map_err(|e| bad(&e.to_string()))?;
+                out.truncate(n);
+                out
+            }
         };
         if out.len() != size {
             return Err(bad(&format!("{} bytes where {size} were expected", out.len())));
@@ -142,6 +174,26 @@ mod tests {
             assert_eq!(Codec::from_name(c.name()).unwrap().name(), c.name());
         }
         assert!(Codec::Zlib.decompress(b"not zlib", 10).is_err());
+        assert!(Codec::Identity.decompress(b"abc", 4).is_err());
+    }
+
+    #[test]
+    fn declared_sizes_past_the_payload_are_refused() {
+        // tiny payloads declaring 4 GiB and 800 GiB: an error, never an allocation of that
+        // size (800 GiB used to end the process)
+        for c in [Codec::Zlib, Codec::Gzip, Codec::Zstd, Codec::Lz4, Codec::Identity] {
+            let z = c.compress(&[0u8; 16]).unwrap();
+            for size in [4usize << 30, 800 << 30, usize::MAX] {
+                assert!(c.decompress(&z, size).is_err(), "{c:?} {size}");
+            }
+        }
+        // the bound itself: a payload of zeros near DEFLATE's limit still decodes
+        let zeros = vec![0u8; 1 << 22];
+        let z = Codec::Zlib.compress(&zeros).unwrap();
+        assert!(Codec::Zlib.bound(z.len()).unwrap() >= zeros.len());
+        assert_eq!(Codec::Zlib.decompress(&z, zeros.len()).unwrap(), zeros);
+        let z = Codec::Lz4.compress(&zeros).unwrap();
+        assert_eq!(Codec::Lz4.decompress(&z, zeros.len()).unwrap(), zeros);
         assert!(Codec::from_name("lzma").is_err());
     }
 
