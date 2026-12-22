@@ -93,9 +93,28 @@ fn parse_args(h: &DbHandle, req: &Req) -> Result<Args, ApiError> {
         }
     };
     let since_text = req.header("last-event-id").or(req.param("since")).unwrap_or("0");
-    let since = match parse_since_vec(since_text, h.db.q()) {
-        SinceVec::Seq(v) => v,
-        SinceVec::Now => h.db.seq()?,
+    // `since_time` (FairDB), and CouchDB's `since` given as a time (`2026-01-09T19:00:00Z`):
+    // the feed starts where the time histogram (`_time_seq`) puts that time, and the exact
+    // times kept with each change leave out the earlier ones
+    let since_at = (since_text.len() == 20
+        && since_text.as_bytes()[4] == b'-'
+        && since_text.as_bytes()[10] == b'T'
+        && since_text.ends_with('Z'))
+    .then(|| fairdb_db::time::parse(since_text))
+    .flatten();
+    let since_time = match req.param("since_time") {
+        None => since_at,
+        Some(t) => Some(fairdb_db::time::parse_since(t).ok_or_else(|| {
+            ApiError::bad_request(
+                "since_time must be an ISO 8601 time (2026-12-10T09:30:00Z) or a span back from now (30s, 15m, 2h, 7d, 1w)",
+            )
+        })?),
+    };
+    let since = match (since_at, since_time, parse_since_vec(since_text, h.db.q())) {
+        (Some(ms), _, _) => h.db.time_seq_since(ms / 1000)?,
+        (None, Some(ms), SinceVec::Seq(v)) if v.0.iter().all(|s| *s == 0) => h.db.time_seq_since(ms / 1000)?,
+        (_, _, SinceVec::Seq(v)) => v,
+        (_, _, SinceVec::Now) => h.db.seq()?,
     };
     let style = match req.param("style").unwrap_or("main_only") {
         "main_only" => ChangesStyle::MainOnly,
@@ -213,14 +232,7 @@ fn parse_args(h: &DbHandle, req: &Req) -> Result<Args, ApiError> {
             None => None,
             Some(f) => Some(crate::tree::folder_prefix(f, &crate::tree::delimiter(req)?)).filter(|p| !p.is_empty()),
         },
-        since_time: match req.param("since_time") {
-            None => None,
-            Some(t) => Some(fairdb_db::time::parse_since(t).ok_or_else(|| {
-                ApiError::bad_request(
-                    "since_time must be an ISO 8601 time (2026-12-10T09:30:00Z) or a span back from now (30s, 15m, 2h, 7d, 1w)",
-                )
-            })?),
-        },
+        since_time,
         style,
         filter,
         heartbeat: match req.param("heartbeat") {

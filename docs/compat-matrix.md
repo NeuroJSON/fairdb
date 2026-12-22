@@ -44,10 +44,12 @@ Handler references are to apache/couchdb `src/chttpd/src/`.
 | `_ensure_full_commit` | 3 | done | 789 |
 | `_security` | 3 | done | 1044-1059 |
 | `_revs_limit` | 3 | done | 1061-1070 |
-| `_purge`, `_purged_infos`, `_purged_infos_limit` | 3 | done | 912, 945, 1072 |
+| `_purge`, `_purged_infos`, `_purged_infos_limit` (compaction keeps the newest; an index behind the requests dropped builds again) | 3 | done | 912, 945, 1072 |
 | `_compact`, `_compact/{ddoc}` (each index in a file of its own), `_view_cleanup` (unused index files) | 3/5 | done (compaction runs alongside reads and writes) | chttpd_httpd_handlers |
 | `_find`, `_index`, `_explain` | 5 | done (json indexes) | mango_httpd |
-| `_time_seq`, `_auto_purge` | – | won't (yet) | 1089 |
+| `_time_seq` (GET: each shard copy's histogram, CouchDB's 60 bins; DELETE), `_changes?since=YYYY-MM-DDTHH:MM:SSZ` (exact, from FairDB's per-change times, started where the histogram puts it) | – | done | chttpd_db, couch_time_seq |
+| `_auto_purge` | – | won't (yet) | |
+| `POST /_reload_query_servers` | – | done (nothing to restart: JavaScript contexts are made as used) | chttpd_misc |
 | Partitioned databases: `PUT /{db}?partitioned=true`, `/{db}/_partition/{p}` (info), `_partition/{p}/_all_docs`, `_find`, `_explain`, `_design/{d}/_view|_search|_nouveau/...`, `partition_query_limit`, `max_partition_size` | – | done (placement by partition; partitioned views, Mango and text indexes; `_partition/{p}/_tree` is FairDB's) | chttpd_db:handle_partition_req; Elixir Partition* tests pass (one skipped: CouchDB's own revision hash) |
 | `_temp_view` | – | won't (yet) | |
 
@@ -68,7 +70,7 @@ Handler references are to apache/couchdb `src/chttpd/src/`.
 | `_design/{ddoc}/_rewrite` | 5 | won't (yet) | deprecated in CouchDB |
 | `_design/{ddoc}/_search/{index}` (GET, POST: Lucene query syntax, sort, bookmark, counts, ranges, drilldown, groups, highlights, include_fields, stale), `_search_info`, `_search_disk_size`, `/{db}/_search_cleanup` | – | done | dreyfus_httpd; Elixir SearchTest 23/23, DreyfusPurgeTest 13/15 (purge checkpoint documents are not kept) |
 | `_design/{ddoc}/_nouveau/{index}` (GET, POST: locale, top_n, counts, ranges, update=false), `_nouveau_info`, `/{db}/_nouveau_cleanup` | – | done | nouveau_httpd; Elixir NouveauTest passes (1 skipped: the Java service's port) |
-| `/{db}/_index_info` (`type=view,search,nouveau`) | – | done | chttpd_db |
+| `GET`/`POST /{db}/_index_info` (`type`, paged as `_design_docs` with `total_rows` and `bookmark`, `keys`, `max_ddoc_number_for_index_info_req`) | – | done | chttpd_db, fabric_index_info; Elixir IndexInfoTest 4/4 run (1 skipped: it turns off the external search services) |
 | `PATCH /{db}/{doc}` (JSON Patch RFC 6902 with `incr`, JSON Merge Patch RFC 7386), `PUT`/`DELETE /{db}/{doc}/_jpath/{path}` (FairDB) | – | done | not in CouchDB |
 | Change hooks: `hooks` in design documents (URL, selector, transform, HMAC), `/{db}/_hooks`, `[hooks]` (FairDB) | – | done | not in CouchDB |
 | `POST`/`GET /{db}/_aggregate`, `/_aggregate/_explain`, `_design/{ddoc}/_aggregate/{name}`: MongoDB's pipeline (every stage but `$out`, `$merge`, `$densify`, `$geoNear`; `$search`/`$searchMeta` in Atlas Search's syntax) (FairDB) | – | done | not in CouchDB |
@@ -119,7 +121,7 @@ results. The Elixir suite also runs against the first of three nodes with databa
 shards spread over them (`CLUSTER=3 Q=6 compat/run-elixir.sh`, step 2).
 
 Left out on purpose (`compat/skip-fairdb.elixir`): CoffeeScript and Erlang
-views, filters and lists; rewrite functions; `_index_info`; the disk monitor; tests that read
+views, filters and lists; rewrite functions; the disk monitor; tests that read
 CouchDB internals (Erlang-encoded sequences, its own revision hashes, a dev cluster's
 `local.ini`). CouchDB's quorum and reshard modules are skipped too: they expect a CouchDB dev
 cluster and have not been tried against FairDB. FairDB's own tests cover the same ground

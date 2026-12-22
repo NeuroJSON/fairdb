@@ -486,6 +486,49 @@ impl Shard {
         }
     }
 
+    pub fn time_seq_since(&self, time: u64) -> R<u64> {
+        match self {
+            Shard::Local(d) => d.time_seq_since(time),
+            Shard::Remote(r) => as_u64(&r.call("time_seq_since", vec![("time", u(time))])?)
+                .ok_or_else(|| Error::Corrupt("time_seq_since".into())),
+        }
+    }
+
+    pub fn time_seq_histogram(&self) -> R<Vec<(u64, u64)>> {
+        match self {
+            Shard::Local(d) => d.time_seq_histogram(),
+            Shard::Remote(r) => Ok(get_list(&r.call("time_seq_histogram", vec![])?, "bins")?
+                .iter()
+                .filter_map(|b| match b.as_array() {
+                    Some([t, n]) => Some((as_u64(t)?, as_u64(n)?)),
+                    _ => None,
+                })
+                .collect()),
+        }
+    }
+
+    pub fn reset_time_seq(&self) -> R<()> {
+        match self {
+            Shard::Local(d) => d.reset_time_seq(),
+            Shard::Remote(r) => r.call("reset_time_seq", vec![]).map(|_| ()),
+        }
+    }
+
+    pub fn purged_infos_limit(&self) -> R<u64> {
+        match self {
+            Shard::Local(d) => d.purged_infos_limit(),
+            Shard::Remote(r) => as_u64(&r.call("purged_infos_limit", vec![])?)
+                .ok_or_else(|| Error::Corrupt("purged_infos_limit".into())),
+        }
+    }
+
+    pub fn set_purged_infos_limit(&self, limit: u64) -> R<()> {
+        match self {
+            Shard::Local(d) => d.set_purged_infos_limit(limit),
+            Shard::Remote(r) => r.call("set_purged_infos_limit", vec![("limit", u(limit))]).map(|_| ()),
+        }
+    }
+
     pub fn set_att_compression(&self, c: AttCompression) -> R<()> {
         match self {
             Shard::Local(d) => {
@@ -803,6 +846,25 @@ pub fn serve(db: &Database, op: &str, a: &JValue, validator_of: ValidatorOf<'_>)
             JValue::Null
         }
         "revs_limit" => u(db.revs_limit()?),
+        "purged_infos_limit" => u(db.purged_infos_limit()?),
+        "time_seq_since" => u(db.time_seq_since(get_u64(a, "time")?)?),
+        "time_seq_histogram" => obj(vec![(
+            "bins",
+            JValue::Array(
+                db.time_seq_histogram()?
+                    .into_iter()
+                    .map(|(t, n)| JValue::Array(vec![u(t), u(n)]))
+                    .collect(),
+            ),
+        )]),
+        "reset_time_seq" => {
+            db.reset_time_seq()?;
+            JValue::Null
+        }
+        "set_purged_infos_limit" => {
+            db.set_purged_infos_limit(get_u64(a, "limit")?)?;
+            JValue::Null
+        }
         "set_revs_limit" => {
             db.set_revs_limit(get_u64(a, "limit")?)?;
             JValue::Null

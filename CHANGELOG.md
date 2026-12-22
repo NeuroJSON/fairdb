@@ -18,6 +18,12 @@ see the README's [Upgrades](README.md#upgrades) for what a version promises abou
 
 ### Added
 
+- CouchDB's newer and smaller endpoints: `GET|POST /{db}/_index_info` as CouchDB `main`
+  has it (paged like `_design_docs`, `total_rows`, `bookmark`, `keys`, `type` in the body,
+  `[chttpd] max_ddoc_number_for_index_info_req`); `GET|PUT /{db}/_purged_infos_limit`
+  (compaction drops older purge requests; indexes behind them build again);
+  `GET|DELETE /{db}/_time_seq` and `_changes?since=2026-01-09T19:00:00Z`;
+  `POST /_reload_query_servers`.
 - Partitioned databases, as CouchDB 3's: `PUT /{db}?partitioned=true`, ids of the form
   `partition:rest`, a partition per shard, `/{db}/_partition/{p}` (counts and sizes),
   and `_all_docs`, views, `_find`/`_explain` and `_search`/`_nouveau` limited to a

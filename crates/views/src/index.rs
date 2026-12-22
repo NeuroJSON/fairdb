@@ -897,6 +897,8 @@ impl ViewIndex {
         // an index past its database (one restored from a backup, or written before a sync
         // of the database that a crash then took back) is built again
         let ahead = meta.seq > db.seqs()?.0;
+        // purges it has not seen that compaction dropped (`_purged_infos_limit`): built again
+        let ahead = ahead || (meta.seq > 0 && db.purges_missing(meta.purge_seq)?);
         if meta.collator != collator || meta.counts.len() != self.views.len() || ahead {
             if (meta.collator != collator || ahead) && !meta.collator.is_empty() {
                 self.clear(db)?;

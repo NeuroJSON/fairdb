@@ -650,45 +650,185 @@ pub fn cleanup_req(h: &DbHandle, flavor: Flavor, req: &Req) -> ApiResult {
     Ok(json(202, &ok_with(vec![])))
 }
 
-/// `GET /{db}/_index_info?type=view|search|nouveau`: each index of each design document,
-/// with its info.
-pub fn index_info_req(h: &DbHandle, req: &Req) -> ApiResult {
-    if req.method != Method::GET {
-        return Err(ApiError::method_not_allowed("GET"));
+/// The index types `_index_info` gathers (`chttpd_db:parse_index_info_types/2`): the query
+/// string's `type` (comma-separated) wins over the body's (a list), each checked; none
+/// means all three.
+fn index_info_types(req: &Req, body: &Object) -> Result<[bool; 3], ApiError> {
+    let parse = |names: Vec<String>| -> Result<[bool; 3], ApiError> {
+        if names.is_empty() {
+            return Err(qp("`type` must not be empty"));
+        }
+        let mut want = [false; 3];
+        for n in names {
+            match n.as_str() {
+                "view" => want[0] = true,
+                "search" => want[1] = true,
+                "nouveau" => want[2] = true,
+                other => return Err(qp(&format!("Invalid type: {other}. Must be view, search or nouveau"))),
+            }
+        }
+        Ok(want)
+    };
+    let from_body = match body.get("type") {
+        None => None,
+        Some(JValue::Array(a)) if a.iter().all(|v| matches!(v, JValue::Str(_))) => {
+            Some(parse(a.iter().filter_map(JValue::as_str).map(String::from).collect())?)
+        }
+        Some(_) => return Err(qp("`type` must be an array")),
+    };
+    let from_query: Vec<String> = req
+        .query
+        .iter()
+        .filter(|(k, _)| k == "type")
+        .flat_map(|(_, v)| {
+            v.split(',')
+                .filter(|t| !t.is_empty())
+                .map(String::from)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    if req.query.iter().any(|(k, _)| k == "type") {
+        return parse(from_query);
     }
-    let want = |t: &str| req.param("type").is_none_or(|x| x.split(',').any(|y| y == t));
+    Ok(from_body.unwrap_or([true; 3]))
+}
+
+/// `GET|POST /{db}/_index_info` (CouchDB's `chttpd_db:handle_index_info_req/2`): the
+/// indexes of a page of design documents, with each one's info. The design documents are
+/// paged as `_design_docs` pages them (`limit`, `skip`, `startkey`, `endkey`,
+/// `inclusive_end`, `descending`, `keys`); `total_rows` counts them, and `bookmark` is the
+/// first one after the page (the next page's `startkey`), null at the end or for `keys`.
+/// `type=view|search|nouveau` limits what is gathered. A request covers at most
+/// `[chttpd] max_ddoc_number_for_index_info_req` (1000) design documents.
+pub fn index_info_req(couch: &Couch, h: &DbHandle, req: &Req) -> ApiResult {
+    let body = match req.method {
+        Method::GET | Method::HEAD => Object::new(),
+        Method::POST if req.body.is_empty() => Object::new(),
+        Method::POST => req.json_object()?,
+        _ => return Err(ApiError::method_not_allowed("GET,HEAD,POST")),
+    };
+    let want = index_info_types(req, &body)?;
+    let max = crate::node::setting(couch, "chttpd", "max_ddoc_number_for_index_info_req")
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(1000);
+    // keys, from the body or the query string
+    let keys = match req.json_param("keys").map_err(|e| qp(&e.reason))? {
+        Some(k) => Some(k),
+        None => body.get("keys").cloned(),
+    };
+    let keyed = match &keys {
+        None => false,
+        Some(JValue::Array(k)) => {
+            if k.len() as u64 > max {
+                return Err(ApiError::bad_request("too_many_keys"));
+            }
+            true
+        }
+        Some(_) => return Err(ApiError::bad_request("`keys` member must be an array.")),
+    };
+    // the limit asked for (none: all), and the page: at most `max`, one more read to know
+    // the next design document
+    let limit = match req.param("limit") {
+        Some(v) => Some(
+            v.parse::<u64>()
+                .map_err(|_| qp(&format!("Invalid value for integer: \"{v}\"")))?,
+        ),
+        None => match body.get("limit") {
+            None => None,
+            Some(JValue::Int(n)) if *n >= 0 => Some(*n as u64),
+            Some(JValue::UInt(n)) => Some(*n),
+            Some(_) => return Err(qp("Invalid value for integer: limit")),
+        },
+    };
+    let page = limit.unwrap_or(u64::MAX).min(max);
+    let mut sub = req.clone();
+    sub.query.retain(|(k, _)| k != "limit" && k != "include_docs");
+    sub.query.push(("limit".into(), (page + 1).to_string()));
+    sub.query.push(("include_docs".into(), "true".into()));
+    let (total, mut rows) = crate::api::design_docs_rows(h, &sub)?;
+    let mut bookmark = JValue::Null;
+    if rows.len() as u64 > page {
+        if limit.unwrap_or(u64::MAX) > max {
+            return Err(ApiError::bad_request("too_many_design_docs"));
+        }
+        let next = rows.split_off(page as usize);
+        if !keyed {
+            bookmark = s(&next[0].0);
+        }
+    }
+    let descending = match req.flag("descending")? {
+        Some(d) => d,
+        None => matches!(body.get("descending"), Some(JValue::Bool(true))),
+    };
     let mut views = Vec::new();
     let mut search = Vec::new();
     let mut nouveau = Vec::new();
-    for (id, d) in ddocs(h)? {
-        if want("view") {
-            if let Ok(Some(ix)) = fairdb_views::ViewIndex::from_ddoc_in(&id, &d, h.db.is_partitioned()) {
-                let info = fairdb_views::info_shards(&ix, h.db.shards()).map_err(crate::views::view_error)?;
-                views.push(obj(vec![("ddoc", s(&id)), ("ok", JValue::Bool(true)), ("info", info)]));
+    let mut ids: Vec<(String, Object)> = rows.into_iter().filter_map(|(id, d)| d.map(|d| (id, d))).collect();
+    // each list in id order (reversed when descending), as fabric_index_info orders them
+    ids.sort_by(|a, b| a.0.cmp(&b.0));
+    for (id, d) in &ids {
+        if want[0] {
+            if let Ok(Some(ix)) = fairdb_views::ViewIndex::from_ddoc_in(id, d, h.db.is_partitioned()) {
+                let mut names: Vec<JValue> = ix.views.iter().map(|v| s(&v.name)).collect();
+                names.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+                let entry = match fairdb_views::info_shards(&ix, h.db.shards()) {
+                    Ok(info) => obj(vec![
+                        ("ddoc", s(id)),
+                        ("views", JValue::Array(names)),
+                        ("ok", JValue::Bool(true)),
+                        ("info", info),
+                    ]),
+                    Err(e) => {
+                        let e = crate::views::view_error(e);
+                        obj(vec![
+                            ("ddoc", s(id)),
+                            ("views", JValue::Array(names)),
+                            ("ok", JValue::Bool(false)),
+                            ("error", s(&e.error)),
+                            ("reason", s(&e.reason)),
+                        ])
+                    }
+                };
+                views.push(entry);
             }
         }
-        for (flavor, list) in [(Flavor::Search, &mut search), (Flavor::Nouveau, &mut nouveau)] {
-            if !want(match flavor {
-                Flavor::Search => "search",
-                Flavor::Nouveau => "nouveau",
-            }) {
+        for (on, flavor, list) in [
+            (want[1], Flavor::Search, &mut search),
+            (want[2], Flavor::Nouveau, &mut nouveau),
+        ] {
+            if !on {
                 continue;
             }
-            for def in SearchDef::all(&id, &d, flavor) {
-                let info = info_of(h, &def)?;
-                list.push(obj(vec![
-                    ("ddoc", s(&id)),
-                    ("name", s(&def.name)),
-                    ("ok", JValue::Bool(true)),
-                    ("info", info),
-                ]));
+            for def in SearchDef::all(id, d, flavor) {
+                let entry = match info_of(h, &def) {
+                    Ok(info) => obj(vec![
+                        ("ddoc", s(id)),
+                        ("name", s(&def.name)),
+                        ("ok", JValue::Bool(true)),
+                        ("info", info),
+                    ]),
+                    Err(e) => obj(vec![
+                        ("ddoc", s(id)),
+                        ("name", s(&def.name)),
+                        ("ok", JValue::Bool(false)),
+                        ("error", s(&e.error)),
+                        ("reason", s(&e.reason)),
+                    ]),
+                };
+                list.push(entry);
             }
         }
+    }
+    if descending {
+        views.reverse();
+        search.reverse();
+        nouveau.reverse();
     }
     Ok(json(
         200,
         &obj(vec![
-            ("bookmark", JValue::Null),
+            ("total_rows", JValue::UInt(total)),
+            ("bookmark", bookmark),
             ("view_indexes", JValue::Array(views)),
             ("search_indexes", JValue::Array(search)),
             ("nouveau_indexes", JValue::Array(nouveau)),

@@ -587,6 +587,14 @@ impl Db {
         self.shards[0].revs_limit()
     }
 
+    pub fn purged_infos_limit(&self) -> Result<u64, Error> {
+        self.shards[0].purged_infos_limit()
+    }
+
+    pub fn set_purged_infos_limit(&self, limit: u64) -> Result<(), Error> {
+        self.shards.iter().try_for_each(|d| d.set_purged_infos_limit(limit))
+    }
+
     pub fn set_revs_limit(&self, limit: u64) -> Result<(), Error> {
         self.shards.iter().try_for_each(|d| d.set_revs_limit(limit))
     }
@@ -626,6 +634,22 @@ impl Db {
     /// Each range's update sequence (tagged with the copy it is of).
     pub fn seq(&self) -> Result<SeqVec, Error> {
         Ok(SeqVec(self.shards.iter().map(Range::seq).collect::<Result<_, _>>()?))
+    }
+
+    /// Where a feed of the changes from `time` (seconds since 1970) starts, per shard
+    /// (`fabric:time_seq_since/2`).
+    pub fn time_seq_since(&self, time: u64) -> Result<SeqVec, Error> {
+        Ok(SeqVec(
+            self.shards
+                .iter()
+                .map(|r| r.time_seq_since(time))
+                .collect::<Result<_, _>>()?,
+        ))
+    }
+
+    /// Forgets every shard's time histogram.
+    pub fn reset_time_seq(&self) -> Result<(), Error> {
+        self.shards.iter().try_for_each(Range::reset_time_seq)
     }
 
     /// Bytes in use and free, summed.

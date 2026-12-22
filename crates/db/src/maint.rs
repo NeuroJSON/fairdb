@@ -21,6 +21,10 @@ pub(crate) const LOCAL: Table = Table::new("local");
 pub(crate) const PURGES: Table = Table::new("purges");
 const SECURITY: &[u8] = b"security";
 pub(crate) const PURGE_SEQ: &[u8] = b"purge_seq";
+/// `meta` key: how many purge requests compaction keeps (`_purged_infos_limit`).
+const PURGED_INFOS_LIMIT: &[u8] = b"purged_infos_limit";
+/// CouchDB's default `purged_infos_limit`.
+pub const DEFAULT_PURGED_INFOS_LIMIT: u64 = 1000;
 
 /// One purge request as recorded (`_purged_infos`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -317,6 +321,72 @@ impl Database {
         Ok(out)
     }
 
+    /// How many purge requests compaction keeps (`GET /{db}/_purged_infos_limit`).
+    pub fn purged_infos_limit(&self) -> Result<u64, Error> {
+        let r = self.store().read()?;
+        Ok(r.get(META, PURGED_INFOS_LIMIT)?
+            .map_or(DEFAULT_PURGED_INFOS_LIMIT, |v| u64_be(Some(v))))
+    }
+
+    pub fn set_purged_infos_limit(&self, limit: u64) -> Result<(), Error> {
+        if limit == 0 {
+            return Err(Error::BadRequest(
+                "`purged_infos_limit` must be positive integer".into(),
+            ));
+        }
+        let mut w = self.store().write()?;
+        w.put(META, PURGED_INFOS_LIMIT, &limit.to_be_bytes())?;
+        w.commit()?;
+        Ok(())
+    }
+
+    /// Whether purge requests after `since` that an index has not seen were dropped by
+    /// compaction (it then builds again rather than keep the purged documents).
+    pub fn purges_missing(&self, since: u64) -> Result<bool, Error> {
+        let r = self.store().read()?;
+        if u64_be(r.get(META, PURGE_SEQ)?) <= since {
+            return Ok(false);
+        }
+        let mut first = None;
+        r.scan(PURGES, Bound::Unbounded, Bound::Unbounded, false, &mut |k, _| {
+            first = Some(u64_be(Some(k.to_vec())));
+            false
+        })?;
+        Ok(first.is_none_or(|f| f > since + 1))
+    }
+
+    /// Drops the oldest purge requests past `purged_infos_limit` (compaction's part,
+    /// `couch_db_engine:purge_docs` keeps the newest).
+    fn prune_purges(&self) -> Result<(), Error> {
+        let limit = self.purged_infos_limit()?;
+        let r = self.store().read()?;
+        let purge_seq = u64_be(r.get(META, PURGE_SEQ)?);
+        let Some(keep_from) = purge_seq.checked_sub(limit) else {
+            return Ok(());
+        };
+        let mut old: Vec<Vec<u8>> = Vec::new();
+        r.scan(
+            PURGES,
+            Bound::Unbounded,
+            Bound::Included(&keep_from.to_be_bytes()),
+            false,
+            &mut |k, _| {
+                old.push(k.to_vec());
+                true
+            },
+        )?;
+        drop(r);
+        if old.is_empty() {
+            return Ok(());
+        }
+        let mut w = self.store().write()?;
+        for k in &old {
+            w.delete(PURGES, k)?;
+        }
+        w.commit()?;
+        Ok(())
+    }
+
     /// The purge requests after `since`, in order.
     pub fn purged_infos(&self, since: u64) -> Result<Vec<PurgeInfo>, Error> {
         let r = self.store().read()?;
@@ -370,6 +440,7 @@ impl Database {
         let snap = self.store().read()?;
         let stale = u64_be(snap.get(META, crate::db::STALE)?);
         self.prune_revisions(snap, progress)?;
+        self.prune_purges()?;
         self.sweep_blobs(progress)?;
         if stale > 0 {
             let mut w = self.store().write()?;

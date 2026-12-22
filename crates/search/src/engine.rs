@@ -579,6 +579,8 @@ impl Engine {
                 r => break r.map_err(io)?,
             }
         };
+        // purges it has not seen that compaction dropped (`_purged_infos_limit`): built again
+        let ahead = ahead || (meta.seq > 0 && db.purges_missing(meta.purge_seq)?);
         if ahead {
             writer.delete_all_documents().map_err(io)?;
             meta.seq = 0;

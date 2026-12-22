@@ -13,6 +13,7 @@ pub mod partition;
 mod reads;
 pub mod sizes;
 pub mod time;
+pub mod time_seq;
 
 pub use atts::{Att, AttCompression, AttData, RawFields, StoredAtt};
 pub use db::{

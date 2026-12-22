@@ -79,6 +79,12 @@ pub fn dispatch(couch: &Couch, req: Req) -> ApiResult {
         ["_dbs_info"] => crate::node::dbs_info(couch, &req),
         ["_access"] => crate::levels::server_access(couch, &req),
         ["_find"] => crate::crossfind::cross_find(couch, &req),
+        // CouchDB restarts its query server processes; FairDB's JavaScript contexts are made
+        // as they are used, so there is nothing to restart
+        ["_reload_query_servers"] => only(&req, &[Method::POST], || {
+            access::check_server_admin(&req)?;
+            Ok(json(200, &ok_with(vec![])))
+        }),
         ["_search_analyze"] => crate::search::analyze_req(Flavor::Search, &req),
         ["_nouveau_analyze"] => crate::search::analyze_req(Flavor::Nouveau, &req),
         ["_cas", spec] => crate::raw::cas_req(couch, &req, Some(spec)),
@@ -92,7 +98,7 @@ pub fn dispatch(couch: &Couch, req: Req) -> ApiResult {
             Ok(json(200, &JValue::Array(names.into_iter().map(s).collect())))
         }),
         // the global endpoints have nothing under them
-        ["_all_dbs" | "_dbs_info" | "_uuids" | "_up" | "_membership" | "_session" | "_replicate" | "_access" | "_find", _, ..] | ["_cas", _, _, ..] => {
+        ["_all_dbs" | "_dbs_info" | "_uuids" | "_up" | "_membership" | "_session" | "_replicate" | "_access" | "_find" | "_reload_query_servers", _, ..] | ["_cas", _, _, ..] => {
             Err(ApiError::not_found("missing"))
         }
         [first, ..] if first.starts_with('_') && validate_db_name(first).is_err() => {
@@ -150,7 +156,8 @@ pub fn dispatch(couch: &Couch, req: Req) -> ApiResult {
             let admin_only = matches!(
                 rest,
                 ["_compact", ..] | ["_view_cleanup"] | ["_search_cleanup"] | ["_nouveau_cleanup"] | ["_purge"]
-            ) || (matches!(rest, ["_revs_limit"]) && req.method == Method::PUT);
+            ) || (matches!(rest, ["_revs_limit" | "_purged_infos_limit"]) && req.method == Method::PUT)
+                || (matches!(rest, ["_time_seq"]) && req.method == Method::DELETE);
             if admin_only {
                 access::check_db_admin(&h, &req)?;
             }
@@ -192,6 +199,8 @@ pub fn dispatch(couch: &Couch, req: Req) -> ApiResult {
                 }
                 ["_tree", steps @ ..] => crate::tree::tree_req(couch, &h, steps, &req),
                 ["_revs_limit"] => revs_limit(&h, &req),
+                ["_purged_infos_limit"] => purged_infos_limit(&h, &req),
+                ["_time_seq"] => time_seq(couch, &h, &req),
                 ["_ensure_full_commit"] => only(&req, &[Method::POST], || {
                     Ok(json(201, &ok_with(vec![("instance_start_time", s("0"))])))
                 }),
@@ -270,7 +279,7 @@ pub fn dispatch(couch: &Couch, req: Req) -> ApiResult {
                 }
                 ["_search_cleanup"] => crate::search::cleanup_req(&h, Flavor::Search, &req),
                 ["_nouveau_cleanup"] => crate::search::cleanup_req(&h, Flavor::Nouveau, &req),
-                ["_index_info"] => crate::search::index_info_req(&h, &req),
+                ["_index_info"] => crate::search::index_info_req(couch, &h, &req),
                 ["_hooks", rest @ ..] => crate::hooks::hooks_req(couch, &h, db, rest, &req),
                 ["_local"] | ["_local/"] => Err(ApiError::bad_request("Invalid _local document id.")),
                 ["_local", name] => doc_req(couch, &h, &format!("_local/{name}"), &req),
@@ -559,6 +568,62 @@ fn revs_limit(h: &DbHandle, req: &Req) -> ApiResult {
                 Ok(json(200, &ok_with(vec![])))
             }
             _ => Err(ApiError::bad_request("Rev limit has to be an integer")),
+        },
+        _ => Err(ApiError::method_not_allowed("GET,PUT")),
+    }
+}
+
+/// `GET|DELETE /{db}/_time_seq` (CouchDB's `couch_time_seq`): each shard copy's histogram of
+/// changes over time, `[bin start, changes]` oldest first, by range and node; DELETE
+/// forgets them.
+fn time_seq(couch: &Couch, h: &DbHandle, req: &Req) -> ApiResult {
+    match req.method {
+        Method::GET | Method::HEAD => {
+            let mut by_range = Object::new();
+            for (range, r) in h.db.shard_ranges().iter().zip(h.db.shards()) {
+                let mut by_node = Object::new();
+                for (copy, hist) in r.time_seq_histograms() {
+                    let node = copy.remote().map_or(couch.config.node_name.clone(), |x| x.node.clone());
+                    let bins = hist
+                        .into_iter()
+                        .map(|(t, n)| {
+                            let iso = fairdb_db::time::iso(t * 1000);
+                            // seconds, as CouchDB writes them (2026-01-08T03:00:00Z)
+                            let iso = format!("{}Z", iso.trim_end_matches('Z').trim_end_matches(".000"));
+                            JValue::Array(vec![s(iso), JValue::UInt(n)])
+                        })
+                        .collect();
+                    by_node.insert(node.as_str().into(), JValue::Array(bins));
+                }
+                by_range.insert(
+                    fairdb_fabric::range_name(*range).as_str().into(),
+                    JValue::Object(by_node),
+                );
+            }
+            Ok(json(200, &obj(vec![("time_seq", JValue::Object(by_range))])))
+        }
+        Method::DELETE => {
+            h.db.reset_time_seq()?;
+            Ok(json(200, &ok_with(vec![])))
+        }
+        _ => Err(ApiError::method_not_allowed("GET,DELETE")),
+    }
+}
+
+/// `GET|PUT /{db}/_purged_infos_limit`: how many purge requests compaction keeps (1000).
+fn purged_infos_limit(h: &DbHandle, req: &Req) -> ApiResult {
+    match req.method {
+        Method::GET | Method::HEAD => Ok(json(200, &JValue::UInt(h.db.purged_infos_limit()?))),
+        Method::PUT => match req.json_body()? {
+            JValue::Int(n) if n > 0 => {
+                h.db.set_purged_infos_limit(n as u64)?;
+                Ok(json(200, &ok_with(vec![])))
+            }
+            JValue::UInt(n) if n > 0 => {
+                h.db.set_purged_infos_limit(n)?;
+                Ok(json(200, &ok_with(vec![])))
+            }
+            _ => Err(ApiError::bad_request("`purged_infos_limit` must be positive integer")),
         },
         _ => Err(ApiError::method_not_allowed("GET,PUT")),
     }
@@ -1835,6 +1900,30 @@ pub(crate) fn all_docs_result(h: &DbHandle, req: &Req) -> Result<JValue, ApiErro
     all_docs_value(h, req, Listing::All, None)
 }
 
+/// `_design_docs` as `_index_info` pages it (the request's parameters): the design documents
+/// counted, and each row's id and document (none for a key that names no document).
+pub(crate) fn design_docs_rows(h: &DbHandle, req: &Req) -> Result<(u64, Vec<(String, Option<Object>)>), ApiError> {
+    let l = all_docs_listed(h, req, Listing::Design, Docs::Values, None)?;
+    Ok((
+        l.res.total_rows,
+        l.res.rows.into_iter().map(|r| (r.id, r.doc)).collect(),
+    ))
+}
+
+/// How many design documents (`_design_docs`' total_rows, couch_mrview:get_total_rows/2).
+fn design_total(h: &DbHandle) -> Result<u64, ApiError> {
+    let rank = |k: &str| -> Result<u64, ApiError> {
+        Ok(h.db
+            .all_docs(&AllDocsQuery {
+                start: Some(k.to_string()),
+                limit: Some(0),
+                ..Default::default()
+            })?
+            .offset)
+    };
+    Ok(rank("_design0")?.saturating_sub(rank("_design/")?))
+}
+
 fn all_docs_value(h: &DbHandle, req: &Req, listing: Listing, max: Option<u64>) -> Result<JValue, ApiError> {
     all_docs_listed(h, req, listing, Docs::Values, max)?.value(h)
 }
@@ -2019,6 +2108,10 @@ fn all_docs_listed_all(
                 open = Some(o);
             }
             res.offset = 0;
+            // with keys too, _design_docs counts the design documents
+            if listing == Listing::Design {
+                res.total_rows = design_total(h)?;
+            }
             res
         };
         return Ok(Listed {
@@ -2097,16 +2190,7 @@ fn all_docs_listed_all(
     };
     if listing == Listing::Design {
         // total_rows counts the design documents (couch_mrview:get_total_rows/2)
-        let rank = |k: &str| -> Result<u64, ApiError> {
-            Ok(h.db
-                .all_docs(&AllDocsQuery {
-                    start: Some(k.to_string()),
-                    limit: Some(0),
-                    ..Default::default()
-                })?
-                .offset)
-        };
-        res.total_rows = rank("_design0")?.saturating_sub(rank("_design/")?);
+        res.total_rows = design_total(h)?;
     }
     Ok(Listed {
         res,

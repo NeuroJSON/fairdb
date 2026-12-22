@@ -13,9 +13,7 @@ skip_modules = [
   # rewrite functions, which CouchDB 3 deprecated: not implemented
   "RewriteTest", "RewriteJSTest",
   # needs a disk-space monitor or Erlang node access
-  "DiskMonitorTest",
-  # /{db}/_index_info, new in CouchDB main
-  "IndexInfoTest"
+  "DiskMonitorTest"
 ]
 
 # Single tests: "module" => ["test name", ...]
@@ -37,6 +35,9 @@ skip_tests = %{
   # fairdb's are md5s of other bytes, so a client cannot know them in advance
   "RevisionTest" => ["`new_edits: false` prevents bulk updates (COUCHDB-1178)"],
   "PartitionCrudTest" => ["POST and _bulk_get document"],
+  # makes search and nouveau unavailable by naming a Clouseau node that is not there and
+  # turning the Nouveau service off; FairDB's search is built in
+  "IndexInfoTest" => ["index info lists every index with its per index info object"],
   "FindConflictsTest" => ["retrieve conflicts"],
   # appends to dev/lib/node1/etc/local.ini of a CouchDB dev cluster
   "ConfigTest" => ["Auto-reload config"],

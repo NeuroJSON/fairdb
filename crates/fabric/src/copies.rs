@@ -377,6 +377,33 @@ impl Range {
         Err(last.expect("a copy"))
     }
 
+    /// Where a feed from `time` (seconds) starts in this range: a copy's sequence from its
+    /// time histogram, tagged with the copy.
+    pub fn time_seq_since(&self, time: u64) -> R<u64> {
+        let mut last = None;
+        for (i, c) in self.copies.iter().enumerate() {
+            match c.time_seq_since(time) {
+                Ok(0) => return Ok(0),
+                Ok(s) => return Ok(tag_seq(self.tags[i], s)),
+                Err(e) if unavailable(&e) => last = Some(e),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last.expect("a copy"))
+    }
+
+    /// Each copy's time histogram (an unavailable copy's left out).
+    pub fn time_seq_histograms(&self) -> Vec<(&Shard, Vec<(u64, u64)>)> {
+        self.copies
+            .iter()
+            .filter_map(|c| c.time_seq_histogram().ok().map(|h| (c, h)))
+            .collect()
+    }
+
+    pub fn reset_time_seq(&self) -> R<()> {
+        Range::first(self.write(Shard::reset_time_seq)?)
+    }
+
     pub fn pending_changes(&self, since: u64) -> R<u64> {
         let (tag, seq) = split_seq(since);
         match self.copy_of(tag).map(|c| &self.copies[c]) {
@@ -434,6 +461,14 @@ impl Range {
 
     pub fn set_security(&self, sec: &JValue) -> R<()> {
         Range::first(self.write(|c| c.set_security(sec))?)
+    }
+
+    pub fn purged_infos_limit(&self) -> R<u64> {
+        self.read(Shard::purged_infos_limit)
+    }
+
+    pub fn set_purged_infos_limit(&self, limit: u64) -> R<()> {
+        Range::first(self.write(|c| c.set_purged_infos_limit(limit))?)
     }
 
     pub fn set_revs_limit(&self, limit: u64) -> R<()> {

@@ -502,6 +502,40 @@ impl Database {
         Ok(())
     }
 
+    /// The sequence to read changes after so as to see every change written from `time`
+    /// (seconds since 1970) on, from the time histogram: at most a bin's span early, never
+    /// late (`couch_db:time_seq_since/2`).
+    pub fn time_seq_since(&self, time: u64) -> Result<u64, Error> {
+        let r = self.store().read()?;
+        let bins = r
+            .get(META, crate::time_seq::KEY)?
+            .map(|b| crate::time_seq::decode(&b))
+            .unwrap_or_default();
+        Ok(match crate::time_seq::since(&bins, time) {
+            Some(s) => s,
+            None => u64_be(r.get(META, UPDATE_SEQ)?),
+        })
+    }
+
+    /// Each bin of the time histogram: its start (seconds) and how many changes it holds,
+    /// oldest first (`GET /{db}/_time_seq`).
+    pub fn time_seq_histogram(&self) -> Result<Vec<(u64, u64)>, Error> {
+        let r = self.store().read()?;
+        let bins = r
+            .get(META, crate::time_seq::KEY)?
+            .map(|b| crate::time_seq::decode(&b))
+            .unwrap_or_default();
+        Ok(crate::time_seq::histogram(&bins, u64_be(r.get(META, UPDATE_SEQ)?)))
+    }
+
+    /// Forgets the time histogram (`DELETE /{db}/_time_seq`).
+    pub fn reset_time_seq(&self) -> Result<(), Error> {
+        let mut w = self.store().write()?;
+        w.delete(META, crate::time_seq::KEY)?;
+        w.commit()?;
+        Ok(())
+    }
+
     /// Whether the database is partitioned (`PUT /{db}?partitioned=true`).
     pub fn is_partitioned(&self) -> Result<bool, Error> {
         Ok(self.store().read()?.get(META, crate::partition::PARTITIONED)?.is_some())
@@ -651,6 +685,7 @@ impl Database {
         let now = self.clock.now();
         // merge, in order, each id once
         let mut seq = u64_be(w.get(META, UPDATE_SEQ)?);
+        let seq_before = seq;
         let mut design = false;
         let mut counts = BlockCounts::default();
         let (mut docs_live, mut docs_deleted) = (u64_be(w.get(META, DOC_COUNT)?), u64_be(w.get(META, DOC_DEL_COUNT)?));
@@ -843,6 +878,17 @@ impl Database {
         }
         counts.apply(&mut w)?;
         parts.apply(&mut w)?;
+        // when these sequences were written (`_time_seq`)
+        if seq > seq_before {
+            let bins = w
+                .get(META, crate::time_seq::KEY)?
+                .map(|b| crate::time_seq::decode(&b))
+                .unwrap_or_default();
+            let next = crate::time_seq::update(bins.clone(), now / 1000, seq_before);
+            if next != bins {
+                w.put(META, crate::time_seq::KEY, &crate::time_seq::encode(&next))?;
+            }
+        }
         w.put(META, UPDATE_SEQ, &seq.to_be_bytes())?;
         w.put(META, DOC_COUNT, &docs_live.to_be_bytes())?;
         if stale > 0 {

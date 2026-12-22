@@ -884,7 +884,9 @@ async fn search_parameters_refused_and_info() {
     let (s, v) = call(&app, "GET", "/db/_index_info?type=view,search,nouveau", None).await;
     assert_eq!(s, 200, "{v}");
     assert!(v.to_string().contains("_design/v"), "{v}");
-    assert_eq!(call(&app, "POST", "/db/_index_info", Some(json!({}))).await.0, 405);
+    // POST takes the parameters in a body (CouchDB main); PUT is refused
+    assert_eq!(call(&app, "POST", "/db/_index_info", Some(json!({}))).await.0, 200);
+    assert_eq!(call(&app, "PUT", "/db/_index_info", Some(json!({}))).await.0, 405);
     assert_eq!(call(&app, "GET", "/db/_search_cleanup", None).await.0, 405);
     // analyzers by GET; refused forms
     let (s, v) = call(
