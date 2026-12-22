@@ -651,3 +651,28 @@ async fn normal_feed_in_pages_matches_short_requests() {
         assert_eq!(v, json, "{extra}");
     }
 }
+
+#[tokio::test]
+async fn structure_of_arrays_documents_read_as_records() {
+    // {"runs": records written as a structure-of-arrays}: stored as a list of records, which
+    // JSON and BJData readers get back
+    let app = setup().await;
+    let doc = [
+        b"{U\x04runs[${U\x02idUU\x02okTU\x01sSU\x03}#U\x02".as_slice(),
+        b"\x07Tab\x00\x08Fcde",
+        b"}",
+    ]
+    .concat();
+    let (s, _, b) = call(&app, "PUT", "/db/soa", &[("content-type", BJ)], doc).await;
+    assert_eq!(s, 201, "{}", String::from_utf8_lossy(&b));
+    let (_, _, b) = call(&app, "GET", "/db/soa", &[], Vec::new()).await;
+    let v: Value = serde_json::from_slice(&b).unwrap();
+    assert_eq!(
+        v["runs"],
+        json!([{"id": 7, "ok": true, "s": "ab"}, {"id": 8, "ok": false, "s": "cde"}])
+    );
+    let (_, ct, b) = call(&app, "GET", "/db/soa", &[("accept", BJ)], Vec::new()).await;
+    assert_eq!(ct, BJ);
+    let back = fairdb_bjdata::decode(&b).unwrap();
+    assert!(back.to_json_string().contains(r#""s":"cde""#));
+}

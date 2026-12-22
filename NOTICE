@@ -12,7 +12,10 @@ CouchDB's query server scripts render.js and mimeparse.js (share/server) unchang
 mimeparse.js is CouchDB's port of Joe Gregorio's mimeparse.
 
 crates/bjdata is a port of the BJData reader and writer of jdai
-(https://github.com/NeuroJSON/jdai), by the same author.
+(https://github.com/NeuroJSON/jdai), by the same author; its structure-of-arrays reader,
+and the declared-size checks of crates/jdata, are ported from jdai-rs 0.2.0
+(https://github.com/NeuroJSON/jdai-rs), by the same author. fixtures/bjdata/soa holds
+jdai-rs's structure-of-arrays reference files.
 
 crates/collate uses ICU4X (https://github.com/unicode-org/icu4x) and its CLDR collation data,
 Copyright © 2020-2024 Unicode, Inc., under the Unicode License v3

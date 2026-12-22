@@ -206,10 +206,15 @@ fn strictness_beyond_jdai() {
     assert!(decode(b"HU\x03abc").is_err(), "H that is not a number");
     assert!(decode(b"i\x01i\x02").is_err(), "two roots");
     assert_eq!(decode(b"NNi\xffNN").unwrap(), JValue::Int(-1));
-    assert!(decode(b"[${U\x01aU}#U\x01\x05")
-        .unwrap_err()
-        .msg
-        .contains("structure-of-arrays"));
+    // a structure-of-arrays container is read (tests/soa.rs), its text checked as strings are
+    assert_eq!(
+        decode(b"[${U\x01aU}#U\x01\x05").unwrap().to_json_string(),
+        r#"[{"a":5}]"#
+    );
+    assert!(
+        decode(b"[${U\x01aSU\x02}#U\x01\xc3\x28").is_err(),
+        "invalid UTF-8 in a record"
+    );
     assert!(encode(
         &JValue::Ext {
             kind: 1 << 63,

@@ -18,6 +18,8 @@ see the README's [Upgrades](README.md#upgrades) for what a version promises abou
 
 ### Added
 
+- BJData structure-of-arrays containers (`[${...}#n` and `{${...}#n`, as jsonlab, jdai and
+  led write records) are read, as a list of records, ported from jdai-rs 0.2.0's reader.
 - `_ArrayType_: "byte"` (jdai's name for byte arrays) is read.
 
 ## [0.1.0] - 2026-12-13

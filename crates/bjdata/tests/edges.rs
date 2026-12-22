@@ -37,8 +37,9 @@ fn counted_containers() {
     assert!(err(b"[#U\x09i\x01").contains("count"));
     assert!(err(b"{#U\x09U\x01ai\x01").contains("count"));
     assert!(err(b"{$[#U\x01").contains("not allowed"));
-    assert!(err(b"{${").contains("structure-of-arrays"));
-    assert!(err(b"[${").contains("structure-of-arrays"));
+    // structure-of-arrays containers are read (tests/soa.rs); cut short, they are errors
+    assert!(!err(b"{${").is_empty());
+    assert!(!err(b"[${").is_empty());
     assert!(err(b"{$iU").contains("without a count"));
     assert!(err(b"[$iU").contains("without a count"));
     assert!(err(b"[$S#U\x01").contains("not allowed"));

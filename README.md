@@ -1718,7 +1718,9 @@ formatting before each commit. Questions and suggestions are welcome as GitHub i
 FairDB follows [Apache CouchDB](https://couchdb.apache.org) (Apache License 2.0): its
 revision trees are ported from `couch_key_tree`, its query server runs CouchDB's `render.js`
 and `mimeparse.js` unchanged, and its behaviour is checked against CouchDB's own tests. Its
-BJData reader and writer are a port of [jdai](https://github.com/NeuroJSON/jdai)'s. It builds
+BJData reader and writer are a port of [jdai](https://github.com/NeuroJSON/jdai)'s, with the
+structure-of-arrays reader and the declared-size checks from
+[jdai-rs](https://github.com/NeuroJSON/jdai-rs) 0.2.0. It builds
 on these open-source libraries, among others (see `Cargo.lock` and NOTICE):
 
 1. **redb**: https://github.com/cberner/redb — the B-tree store (MIT or Apache 2.0)
