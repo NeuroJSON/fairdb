@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! fairdb [--config FILE.ini]... [--data DIR] [--bind ADDR] [--admin NAME:PASSWORD]... [--log]
-//!          [--admin-party]
+//!          [--admin-party] [--ssl-cert FILE --ssl-key FILE [--ssl-port N] [--ssl-redirect]]
 //! ```
 //!
 //! Defaults: `--data ./data`, `--bind 127.0.0.1:5984`. Admins also come from
@@ -15,7 +15,10 @@
 //! changes. Read at startup: `[admins]`, `[chttpd] bind_address port max_http_request_size
 //! require_valid_user header_timeout`, `[couchdb] database_dir max_document_size node_name
 //! default_security`, `[chttpd_auth] iterations public_fields`, `[log] level` (`info` or
-//! `debug` logs requests); every other setting is read by the server as it runs.
+//! `debug` logs requests), `[ssl]` (HTTPS, see the `tls` module; `--ssl-cert` and `--ssl-key`
+//! turn it on); every other setting is read by the server as it runs.
+
+mod tls;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -27,8 +30,8 @@ use fairdb_http::{router, Config, Couch};
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-const USAGE: &str =
-    "usage: fairdb [--config FILE.ini]... [--data DIR] [--bind ADDR] [--admin NAME:PASSWORD]... [--log] [--admin-party]";
+const USAGE: &str = "usage: fairdb [--config FILE.ini]... [--data DIR] [--bind ADDR] [--admin NAME:PASSWORD]... \
+                     [--log] [--admin-party] [--ssl-cert FILE --ssl-key FILE [--ssl-port N] [--ssl-redirect]]";
 
 /// `[section]` and `key = value` lines; `;` and `#` start comments.
 fn parse_ini(text: &str) -> Result<Vec<(String, String, String)>, String> {
@@ -101,11 +104,12 @@ fn parse_admin(s: &str) -> Result<(String, String), String> {
 }
 
 /// The settings from the command line (and `FAIRDB_ADMINS`), then `<data dir>/local.ini`
-/// (what `/_node/_local/_config` saved); and whether `--admin-party` was given.
+/// (what `/_node/_local/_config` saved); whether `--admin-party` was given; and the `[ssl]`
+/// settings, the command line's over the ini files'.
 fn parse_args(
     mut args: impl Iterator<Item = String>,
     env_admins: Option<String>,
-) -> Result<(Config, SocketAddr, bool), String> {
+) -> Result<(Config, SocketAddr, bool, tls::Settings), String> {
     let mut config = Config {
         data_dir: Some(PathBuf::from("data")),
         ..Config::default()
@@ -113,6 +117,7 @@ fn parse_args(
     let mut bind: Option<SocketAddr> = None;
     let (mut host, mut port) = ("127.0.0.1".to_string(), 5984u16);
     let mut admin_party = false;
+    let (mut ssl_cert, mut ssl_key, mut ssl_port, mut ssl_redirect) = (None, None, None, false);
     if let Some(list) = env_admins {
         for a in list.split(',').filter(|a| !a.is_empty()) {
             config.admins.push(parse_admin(a)?);
@@ -133,6 +138,10 @@ fn parse_args(
             "--admin" => config.admins.push(parse_admin(&value()?)?),
             "--log" => config.log_requests = true,
             "--admin-party" => admin_party = true,
+            "--ssl-cert" => ssl_cert = Some(PathBuf::from(value()?)),
+            "--ssl-key" => ssl_key = Some(PathBuf::from(value()?)),
+            "--ssl-port" => ssl_port = Some(value()?.parse::<u16>().map_err(|e| format!("bad --ssl-port: {e}"))?),
+            "--ssl-redirect" => ssl_redirect = true,
             "-h" | "--help" => return Err(USAGE.into()),
             "-V" | "--version" => return Err(format!("fairdb {}", env!("CARGO_PKG_VERSION"))),
             _ => return Err(format!("unknown argument {a}\n{USAGE}")),
@@ -162,7 +171,18 @@ fn parse_args(
     };
     config.port = bind.port();
     config.bind_address = bind.ip().to_string();
-    Ok((config, bind, admin_party))
+    let mut ssl = tls::Settings::from_ini(&config.ini)?;
+    if ssl_cert.is_some() || ssl_key.is_some() {
+        ssl.enable = true;
+        ssl.cert_file = ssl_cert.or(ssl.cert_file);
+        ssl.key_file = ssl_key.or(ssl.key_file);
+    }
+    if let Some(p) = ssl_port {
+        ssl.port = p;
+    }
+    ssl.redirect_http |= ssl_redirect;
+    ssl.check()?;
+    Ok((config, bind, admin_party, ssl))
 }
 
 /// The stack of the runtime's threads (requests run on them): revision trees and nested
@@ -180,13 +200,14 @@ fn main() {
 }
 
 async fn serve() {
-    let (config, bind, admin_party) = match parse_args(std::env::args().skip(1), std::env::var("FAIRDB_ADMINS").ok()) {
-        Ok(x) => x,
-        Err(msg) => {
-            eprintln!("{msg}");
-            std::process::exit(2);
-        }
-    };
+    let (config, bind, admin_party, ssl) =
+        match parse_args(std::env::args().skip(1), std::env::var("FAIRDB_ADMINS").ok()) {
+            Ok(x) => x,
+            Err(msg) => {
+                eprintln!("{msg}");
+                std::process::exit(2);
+            }
+        };
     // without an admin every request is an admin's: only for this machine, unless asked for
     // (CouchDB 3 does not start without one at all)
     if config.admins.is_empty() && !bind.ip().is_loopback() && !admin_party {
@@ -203,6 +224,32 @@ async fn serve() {
             eprintln!("fairdb: cannot listen on {bind}: {e}");
             std::process::exit(1);
         }
+    };
+    // HTTPS on the same address, its own port
+    let secure = if ssl.enable {
+        let tls_config = match ssl.server_config() {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("fairdb: {e}");
+                std::process::exit(1);
+            }
+        };
+        if !ssl.ignored.is_empty() {
+            eprintln!(
+                "fairdb: [ssl] {} ignored: TLS 1.2 and 1.3 are offered with their safe cipher suites",
+                ssl.ignored.join(", ")
+            );
+        }
+        let addr = SocketAddr::new(bind.ip(), ssl.port);
+        match tokio::net::TcpListener::bind(addr).await {
+            Ok(l) => Some((l, tokio_rustls::TlsAcceptor::from(tls_config))),
+            Err(e) => {
+                eprintln!("fairdb: cannot listen on {addr}: {e}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        None
     };
     let party = config.admins.is_empty();
     let header_timeout = std::time::Duration::from_secs(
@@ -237,12 +284,23 @@ async fn serve() {
     fairdb_http::start_compaction(&couch);
     fairdb_http::start_hooks(&couch);
     let bind = listener.local_addr().unwrap_or(bind);
+    let https = match &secure {
+        Some((l, _)) => format!(
+            " and https://{}",
+            l.local_addr().map(|a| a.to_string()).unwrap_or_default()
+        ),
+        None => String::new(),
+    };
     eprintln!(
-        "fairdb {} listening on http://{bind} (data in {}{})",
+        "fairdb {} listening on http://{bind}{https} (data in {}{})",
         env!("CARGO_PKG_VERSION"),
         dir.display(),
         if party { ", admin party: no authentication" } else { "" }
     );
+    let redirect = match &secure {
+        Some((l, _)) if ssl.redirect_http => l.local_addr().ok().map(|a| a.port()),
+        _ => None,
+    };
     // SIGINT (Ctrl-C), and SIGTERM (systemd, launchd, docker stop) where there are signals
     let shutdown = async {
         #[cfg(unix)]
@@ -265,7 +323,21 @@ async fn serve() {
             let _ = tokio::signal::ctrl_c().await;
         }
     };
-    run(listener, router(couch), header_timeout, shutdown).await;
+    let servers = Servers {
+        plain: router(couch.clone()),
+        secure: router(couch).layer(axum::Extension(fairdb_http::Https)),
+        redirect,
+    };
+    run(listener, secure, servers, header_timeout, shutdown).await;
+}
+
+/// What the connections are served with: plain HTTP, HTTPS (whose requests carry
+/// [`fairdb_http::Https`]), and the HTTPS port plain requests from other machines are sent to
+/// when `[ssl] redirect_http` is on.
+struct Servers {
+    plain: axum::Router,
+    secure: axum::Router,
+    redirect: Option<u16>,
 }
 
 /// How long a client has to send a request's headers, and how long a connection may wait idle
@@ -277,11 +349,12 @@ const HEADER_TIMEOUT: u64 = 60;
 /// most a minute).
 async fn run(
     listener: tokio::net::TcpListener,
-    app: axum::Router,
+    secure: Option<(tokio::net::TcpListener, tokio_rustls::TlsAcceptor)>,
+    servers: Servers,
     header_timeout: std::time::Duration,
     shutdown: impl std::future::Future<Output = ()>,
 ) {
-    use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+    use hyper_util::rt::{TokioExecutor, TokioTimer};
     let mut builder = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
     builder
         .http1()
@@ -290,22 +363,31 @@ async fn run(
     builder.http2().timer(TokioTimer::new());
     let builder = std::sync::Arc::new(builder);
     let graceful = hyper_util::server::graceful::GracefulShutdown::new();
+    let servers = std::sync::Arc::new(servers);
     tokio::pin!(shutdown);
     loop {
-        let tcp = tokio::select! {
-            r = listener.accept() => match r {
-                Ok((tcp, _)) => tcp,
-                // out of file descriptors and the like: a pause, then on
-                Err(_) => {
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                    continue;
-                }
-            },
+        let tls_accept = async {
+            match &secure {
+                Some((l, acceptor)) => (l.accept().await, Some(acceptor.clone())),
+                None => std::future::pending().await,
+            }
+        };
+        let (accepted, acceptor) = tokio::select! {
+            r = listener.accept() => (r, None),
+            r = tls_accept => r,
             () = &mut shutdown => break,
+        };
+        let (tcp, peer) = match accepted {
+            Ok(x) => x,
+            // out of file descriptors and the like: a pause, then on
+            Err(_) => {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                continue;
+            }
         };
         // no Nagle delay: small request/response pairs (_revs_diff, _bulk_get) would wait ~40ms
         let _ = tcp.set_nodelay(true);
-        let (builder, watcher, app) = (builder.clone(), graceful.watcher(), app.clone());
+        let (builder, watcher, servers) = (builder.clone(), graceful.watcher(), servers.clone());
         tokio::spawn(async move {
             // a connection that sends nothing (hyper's timer starts at the first byte)
             let mut first = [0u8; 1];
@@ -315,15 +397,62 @@ async fn run(
             ) {
                 return;
             }
-            // raw `"` in request targets, as mochiweb takes them
-            let io = TokioIo::new(fairdb_http::LenientIo::new(tcp));
-            let service = hyper_util::service::TowerToHyperService::new(app);
-            let conn = builder.serve_connection_with_upgrades(io, service);
-            let _ = watcher.watch(conn).await;
+            match acceptor {
+                Some(acceptor) => {
+                    // the handshake, in the time a request's headers have
+                    let Ok(Ok(tls)) = tokio::time::timeout(header_timeout, acceptor.accept(tcp)).await else {
+                        return;
+                    };
+                    serve_connection(tls, servers.secure.clone(), &builder, watcher).await;
+                }
+                None => match servers.redirect {
+                    Some(port) if !peer.ip().to_canonical().is_loopback() => {
+                        serve_connection(tcp, redirector(port, peer.ip()), &builder, watcher).await;
+                    }
+                    _ => serve_connection(tcp, servers.plain.clone(), &builder, watcher).await,
+                },
+            }
         });
     }
     drop(listener);
+    drop(secure);
     let _ = tokio::time::timeout(std::time::Duration::from_secs(60), graceful.shutdown()).await;
+}
+
+/// Serves one connection with `app`, until it closes or the server shuts down.
+async fn serve_connection<S>(
+    io: S,
+    app: axum::Router,
+    builder: &hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor>,
+    watcher: hyper_util::server::graceful::Watcher,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    // raw `"` in request targets, as mochiweb takes them
+    let io = hyper_util::rt::TokioIo::new(fairdb_http::LenientIo::new(io));
+    let service = hyper_util::service::TowerToHyperService::new(app);
+    let conn = builder.serve_connection_with_upgrades(io, service);
+    let _ = watcher.watch(conn).await;
+}
+
+/// `[ssl] redirect_http`: every request to the https URL, 301 for GET and HEAD, 308 (the
+/// method and body kept) for the others.
+fn redirector(port: u16, peer: std::net::IpAddr) -> axum::Router {
+    use axum::http::{header, Method, StatusCode};
+    use axum::response::IntoResponse;
+    axum::Router::new().fallback(move |req: axum::extract::Request| async move {
+        let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok());
+        let target = req.uri().path_and_query().map(|p| p.as_str()).unwrap_or("/");
+        let Some(to) = tls::redirect_to(peer, host, target, port) else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        let status = if matches!(*req.method(), Method::GET | Method::HEAD) {
+            StatusCode::MOVED_PERMANENTLY
+        } else {
+            StatusCode::PERMANENT_REDIRECT
+        };
+        (status, [(header::LOCATION, to)]).into_response()
+    })
 }
 
 #[cfg(test)]
@@ -359,12 +488,12 @@ mod tests {
 
     #[test]
     fn command_line() {
-        let (c, b, _) = parse_args(args(&[]), None).unwrap();
+        let (c, b, _, _) = parse_args(args(&[]), None).unwrap();
         assert_eq!(
             (c.data_dir, b),
             (Some(PathBuf::from("data")), "127.0.0.1:5984".parse().unwrap())
         );
-        let (c, b, _) = parse_args(
+        let (c, b, _, _) = parse_args(
             args(&["--data", "/d", "--bind", "0.0.0.0:1", "--admin", "a:b", "--log"]),
             Some("x:y,,z:w".into()),
         )
@@ -379,7 +508,7 @@ mod tests {
             "[chttpd]\nbind_address = ::1\nport = 7000\nauthentication_handlers = jwt, default\n",
         )
         .unwrap();
-        let (c, b, _) = parse_args(args(&["--config", dir.to_str().unwrap()]), None).unwrap();
+        let (c, b, _, _) = parse_args(args(&["--config", dir.to_str().unwrap()]), None).unwrap();
         assert_eq!(b, "[::1]:7000".parse().unwrap());
         // every setting is kept for the runtime configuration
         assert!(c
