@@ -22,8 +22,9 @@ otherwise), once users can upgrade.
   listens only on loopback addresses unless `--admin-party` is given; anyone with an account
   on the machine can still reach it. Make the first admin in Fauxton (`/_utils/`, Setup) or
   with `--admin`.
-- **Use HTTPS through a reverse proxy** when the server is reachable from other machines:
-  FairDB speaks plain HTTP. See the README's [Running a server](README.md#running-a-server).
+- **Use HTTPS** when the server is reachable from other machines: FairDB's own (`[ssl]`,
+  `--ssl-cert`), with `redirect_http` so that no one logs in over plain HTTP, or a reverse
+  proxy. See the README's [HTTPS](README.md#https).
 - **Set `_security` on each database.** New databases are readable by admins only
   (`[couchdb] default_security = admin_only`), as in CouchDB 3.
 - **Keep the data directory private.** It holds the database files, `local.ini` (admins'

@@ -25,6 +25,7 @@ Handler references are to apache/couchdb `src/chttpd/src/`.
 | `/_node/{node}/_dbs[/{db}]` (the shard map; a `PUT` moves copies) | 8 | done | mem3, node-local `_dbs` |
 | `/{db}/_shards[/{docid}]`, `POST /{db}/_sync_shards` | 8 | done | chttpd_db |
 | `/_cluster_setup` (states; `enable_single_node`, `enable_cluster`, `finish_cluster`) | 8 | done | setup; nodes come from `[cluster] nodes`, so `add_node` is refused |
+| HTTPS (`[ssl]`: `enable`, `port`, `cert_file`, `key_file`, `cacert_file`, `verify_ssl_certificates`, `fail_if_no_peer_cert`, `tls_versions`) | – | done (rustls: TLS 1.2 and 1.3 only; OpenSSL's `ciphers`, `signature_algs`, `ecc_curves`, `secure_renegotiate`, `verify_fun` ignored; encrypted keys refused; certificates reloaded without a restart; `redirect_http`) | chttpd:start_link(https) |
 | `/_search_analyze`, `/_nouveau_analyze` | – | done | dreyfus_httpd, nouveau_httpd; tantivy in-process |
 
 ## Database

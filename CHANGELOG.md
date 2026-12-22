@@ -18,6 +18,13 @@ see the README's [Upgrades](README.md#upgrades) for what a version promises abou
 
 ### Added
 
+- HTTPS, from CouchDB's `[ssl]` settings (`enable`, `port` 6984, `cert_file`, `key_file`,
+  client certificates through `cacert_file`, `verify_ssl_certificates` and
+  `fail_if_no_peer_cert`, `tls_versions`), or `--ssl-cert`, `--ssl-key` and `--ssl-port`.
+  TLS is built in (rustls), so no OpenSSL is needed. HTTP/2 over TLS. Beyond CouchDB: a renewed
+  certificate is read without a restart (`reload_interval`), and `redirect_http`
+  (`--ssl-redirect`) sends plain HTTP from other machines to HTTPS.
+- Session cookies are `Secure` over HTTPS, FairDB's own or a proxy's (`X-Forwarded-Proto`).
 - BJData structure-of-arrays containers (`[${...}#n` and `{${...}#n`, as jsonlab, jdai and
   led write records) are read, as a list of records, ported from jdai-rs 0.2.0's reader.
 - `_ArrayType_: "byte"` (jdai's name for byte arrays) is read.

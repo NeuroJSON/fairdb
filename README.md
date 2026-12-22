@@ -377,6 +377,7 @@ It then serves `http://127.0.0.1:5984/`. The options:
 
 ```text
 fairdb [--config FILE.ini]... [--data DIR] [--bind ADDR] [--admin NAME:PASSWORD]... [--log] [--admin-party]
+       [--ssl-cert FILE --ssl-key FILE [--ssl-port N] [--ssl-redirect]]
 ```
 
 | option | default | what |
@@ -387,6 +388,9 @@ fairdb [--config FILE.ini]... [--data DIR] [--bind ADDR] [--admin NAME:PASSWORD]
 | `--admin-party` | off | run without an admin on any address (everyone who can reach the server is an admin) |
 | `--config FILE.ini` | none | CouchDB-style ini files, read in order (see [Configuration](#configuration)) |
 | `--log` | off | log every request |
+| `--ssl-cert FILE`, `--ssl-key FILE` | none | serve HTTPS too, with this PEM certificate chain and key (see [HTTPS](#https)) |
+| `--ssl-port N` | `6984` | the HTTPS port, on the `--bind` address |
+| `--ssl-redirect` | off | send plain-HTTP requests from other machines to the HTTPS port |
 
 Fauxton, CouchDB's web interface, is built from its source (the version CouchDB pins) in a
 Docker container, and is then served at `http://127.0.0.1:5984/_utils/`:
@@ -1359,6 +1363,7 @@ understands include:
 | `[smoosh]`, `[smoosh.<channel>]` | automatic compaction (below) |
 | `[aggregate]` | `max_memory`: bytes or `N%` of the process's memory limit, 50% by default ([Aggregation](#aggregation)) |
 | `[hooks]` | change hooks: `enabled`, `allowed_hosts`, `timeout`, `secret.<name>` ([Change hooks](#change-hooks)) |
+| `[ssl]` | HTTPS: `enable`, `port`, `cert_file`, `key_file`, `cacert_file`, `verify_ssl_certificates`, `fail_if_no_peer_cert`, `tls_versions`; FairDB's `redirect_http` and `reload_interval` ([HTTPS](#https)) |
 | `[log]` | `level` |
 
 **Automatic compaction** runs by default, as CouchDB's smoosh does: a database whose file is
@@ -1383,14 +1388,57 @@ settings (`priority`, `min_priority`, `max_priority`, `min_size`, `max_size`, `m
   (`[couchdb] default_security = admin_only`, as in CouchDB 3).
 - A client has `[chttpd] header_timeout` (60 seconds) to send a request's headers, and a
   connection idle for as long is closed.
+- Session cookies are `HttpOnly`, and `Secure` when the client came over HTTPS (FairDB's own,
+  or a proxy's that sends `X-Forwarded-Proto: https`).
 - `local.ini` (admins' password hashes) and `.secret` (which signs session cookies) in the
   data directory are readable by their owner only. See [SECURITY.md](SECURITY.md) for how to
   report a vulnerability.
 
+### HTTPS
+
+FairDB serves HTTPS itself, as CouchDB does, from the same `[ssl]` settings. TLS is built in
+(rustls), so no OpenSSL needs to be installed, on Linux, macOS or Windows:
+
+```ini
+[ssl]
+enable = true
+port = 6984                     ; the default
+cert_file = /etc/letsencrypt/live/db.example.org/fullchain.pem
+key_file = /etc/letsencrypt/live/db.example.org/privkey.pem
+```
+
+or `fairdb --ssl-cert fullchain.pem --ssl-key privkey.pem`. Plain HTTP stays on its port
+(5984), on the same address; HTTPS answers `https://db.example.org:6984/` (HTTP/2 included).
+
+- Keys may be PKCS#8, PKCS#1 (RSA) or SEC1 (EC), and must not be encrypted (CouchDB's
+  `password`): decrypt one with `openssl pkey -in key.pem -out plain.pem`.
+- **Renewals** are picked up without a restart: the files are looked at every
+  `reload_interval` seconds (30) when clients connect, and a changed pair is read again. A
+  pair that cannot be read (half-written, mismatched) is reported and the one before kept.
+  This is FairDB's own; CouchDB needs a restart.
+- **Client certificates**: `cacert_file` (the CAs that sign them) with
+  `verify_ssl_certificates = true` checks a certificate a client offers, and
+  `fail_if_no_peer_cert = true` requires one. Which user a certificate is does not change
+  who is logged in: requests still authenticate as usual.
+- `tls_versions = ['tlsv1.2', 'tlsv1.3']` limits the versions (both by default); TLS 1.0 and
+  1.1 are not offered. CouchDB's OpenSSL settings `ciphers`, `signature_algs`, `ecc_curves`,
+  `secure_renegotiate`, `ssl_certificate_max_depth` and `verify_fun` are ignored, with a note
+  at start: only safe cipher suites are offered, and there is no renegotiation.
+- **Redirect** (FairDB's own): `redirect_http = true` (or `--ssl-redirect`) answers plain-HTTP
+  requests from other machines with a redirect to the HTTPS port (301 for GET and HEAD, 308
+  for the others, which keeps the method and body). Requests from this machine (FairBird,
+  scripts) are still served over HTTP.
+- certbot's keys are readable by root only: let the account FairDB runs as read them (a
+  certbot `--deploy-hook` that copies the pair into a folder it owns, for instance).
+- To serve HTTPS on port 443 without running as root, give the binary the capability
+  (`setcap cap_net_bind_service=+ep fairdb`), or use a proxy.
+
 ### HTTPS behind a reverse proxy
 
-FairDB speaks plain HTTP. To serve other machines, put a reverse proxy that terminates
-TLS in front of it, and keep FairDB on `127.0.0.1`. With nginx:
+A reverse proxy in front of FairDB adds what a public server may want besides TLS: rate
+limits, several sites on port 443, access logs. Keep FairDB on `127.0.0.1` and let the proxy
+terminate TLS; send `X-Forwarded-Proto` so that FairDB's session cookies are `Secure`. With
+nginx:
 
 ```nginx
 server {
