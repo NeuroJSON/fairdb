@@ -403,13 +403,13 @@ async fn run(
                     let Ok(Ok(tls)) = tokio::time::timeout(header_timeout, acceptor.accept(tcp)).await else {
                         return;
                     };
-                    serve_connection(tls, servers.secure.clone(), &builder, watcher).await;
+                    serve_connection(tls, peer, servers.secure.clone(), &builder, watcher).await;
                 }
                 None => match servers.redirect {
                     Some(port) if !peer.ip().to_canonical().is_loopback() => {
-                        serve_connection(tcp, redirector(port, peer.ip()), &builder, watcher).await;
+                        serve_connection(tcp, peer, redirector(port, peer.ip()), &builder, watcher).await;
                     }
-                    _ => serve_connection(tcp, servers.plain.clone(), &builder, watcher).await,
+                    _ => serve_connection(tcp, peer, servers.plain.clone(), &builder, watcher).await,
                 },
             }
         });
@@ -419,9 +419,11 @@ async fn run(
     let _ = tokio::time::timeout(std::time::Duration::from_secs(60), graceful.shutdown()).await;
 }
 
-/// Serves one connection with `app`, until it closes or the server shuts down.
+/// Serves one connection with `app`, until it closes or the server shuts down; each request
+/// carries the peer's address ([`fairdb_http::Peer`]).
 async fn serve_connection<S>(
     io: S,
+    peer: SocketAddr,
     app: axum::Router,
     builder: &hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor>,
     watcher: hyper_util::server::graceful::Watcher,
@@ -430,6 +432,10 @@ async fn serve_connection<S>(
 {
     // raw `"` in request targets, as mochiweb takes them
     let io = hyper_util::rt::TokioIo::new(fairdb_http::LenientIo::new(io));
+    let app = tower::util::MapRequest::new(app, move |mut r: axum::http::Request<_>| {
+        r.extensions_mut().insert(fairdb_http::Peer(peer));
+        r
+    });
     let service = hyper_util::service::TowerToHyperService::new(app);
     let conn = builder.serve_connection_with_upgrades(io, service);
     let _ = watcher.watch(conn).await;

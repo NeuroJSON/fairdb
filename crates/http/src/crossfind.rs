@@ -118,6 +118,7 @@ fn on_db(
         user: req.user.clone(),
         max_inline: req.max_inline,
         https: req.https,
+        peer: req.peer,
     };
     let allowed = access::check_member(couch, &h, &sub)
         .and_then(|_| access::check_users_reading(couch, &h, &sub, view.is_some()));

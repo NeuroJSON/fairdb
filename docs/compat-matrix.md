@@ -166,7 +166,7 @@ encoded.
 | Response budget: `[fairdb] max_inline_bytes` (413 `response_too_large` unless `large=true`; replicators exempt) on doc GET, `_bulk_get`, `include_docs`, `_find`; `max_bundle_bytes` for zips (FairDB) | – | done | not in CouchDB |
 | `[chttpd_auth] authentication_db` (any database, changed at runtime), `_design/_auth` made as CouchDB makes it | 6 | done | |
 | Admins added at runtime under `/_node/../_config/admins` (hashed) | 6 | done | |
-| `[chttpd_auth_lockout]`, `[couch_httpd_auth] password_regexp` | 6 | done | |
+| `[chttpd_auth_lockout]`, `[couch_httpd_auth] password_regexp` | 6 | done | per address, name and salt, Basic and `_session`, as CouchDB; `ip_threshold` and `[chttpd] trusted_proxies` are FairDB's |
 | `validate_doc_update` in design docs (forbidden/unauthorized) | 6 | done | applied to replicated edits too |
 | `require_valid_user`, `public_fields`, `iterations` | 6 | done | as `Config` fields |
 | JWT (HS/RS/ES 256-512, `[jwt_keys]`, required claims, roles claim name or path), proxy auth (with or without a secret), `[chttpd] authentication_handlers` | 6 | done | couch_httpd_auth, jwtf |

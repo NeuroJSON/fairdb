@@ -23,6 +23,7 @@ mod hooks;
 mod inifile;
 pub mod lenient;
 mod levels;
+mod lockout;
 mod mango_text;
 mod multipart;
 mod ndarray;
@@ -63,6 +64,11 @@ pub use util::ApiError;
 /// it in the request's extensions, and the request is then `https`.
 #[derive(Clone, Copy, Debug)]
 pub struct Https;
+
+/// The address of the connection a request came on: the binary puts it in the request's
+/// extensions (what login lockouts count per client).
+#[derive(Clone, Copy, Debug)]
+pub struct Peer(pub std::net::SocketAddr);
 use util::{split_path, Req};
 
 /// Starts the jobs of the `_replicator` documents (at server start).
@@ -286,6 +292,7 @@ async fn handle_inner(
         user: Default::default(),
         max_inline: None,
         https: parts.extensions.get::<Https>().is_some(),
+        peer: parts.extensions.get::<Peer>().map(|p| p.0.ip()),
     };
     let mut req = req;
     let internal = as_user.is_some();

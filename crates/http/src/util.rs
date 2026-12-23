@@ -140,6 +140,8 @@ pub struct Req {
     pub max_inline: Option<u64>,
     /// Whether it came over a TLS connection of the server's own (`[ssl]`).
     pub https: bool,
+    /// The connection's peer address (none for a request made inside the server).
+    pub peer: Option<std::net::IpAddr>,
 }
 
 impl Req {

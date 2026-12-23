@@ -147,7 +147,7 @@ pub struct Couch {
     pub(crate) pw_cache: Mutex<HashMap<String, (String, [u8; 32])>>,
     pub(crate) uuid_state: crate::uuids::UuidState,
     /// Authentication failures by name, and since when (`couch_auth_lockout`).
-    pub(crate) lockouts: Mutex<HashMap<String, (u32, std::time::Instant)>>,
+    pub(crate) lockouts: Mutex<crate::lockout::Lockouts>,
     /// The validation functions of each database, with the design revisions they come from.
     pub(crate) vdus: Mutex<HashMap<String, (Vec<(String, String)>, Arc<Vec<(String, fairdb_jvalue::Object)>>)>>,
     /// The running replications.
@@ -310,7 +310,7 @@ impl Couch {
             counter: AtomicU64::new(0),
             pw_cache: Mutex::new(HashMap::new()),
             uuid_state: Default::default(),
-            lockouts: Mutex::new(HashMap::new()),
+            lockouts: Mutex::new(Default::default()),
             vdus: Mutex::new(HashMap::new()),
             replicator: fairdb_replicator::Scheduler::new(),
             me: std::sync::Weak::new(),

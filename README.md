@@ -1490,8 +1490,10 @@ or `fairdb --ssl-cert fullchain.pem --ssl-key privkey.pem`. Plain HTTP stays on 
 
 A reverse proxy in front of FairDB adds what a public server may want besides TLS: rate
 limits, several sites on port 443, access logs. Keep FairDB on `127.0.0.1` and let the proxy
-terminate TLS; send `X-Forwarded-Proto` so that FairDB's session cookies are `Secure`. With
-nginx:
+terminate TLS; send `X-Forwarded-Proto` so that FairDB's session cookies are `Secure`, and
+`X-Forwarded-For` so that login lockouts count each client, not the proxy. FairDB believes
+`X-Forwarded-For` only from `[chttpd] trusted_proxies` (addresses or `address/bits`,
+comma-separated; by default loopback and private addresses; `none` for none). With nginx:
 
 ```nginx
 server {

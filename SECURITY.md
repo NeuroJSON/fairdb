@@ -25,6 +25,14 @@ otherwise), once users can upgrade.
 - **Use HTTPS** when the server is reachable from other machines: FairDB's own (`[ssl]`,
   `--ssl-cert`), with `redirect_http` so that no one logs in over plain HTTP, or a reverse
   proxy. See the README's [HTTPS](README.md#https).
+- **Failed logins lock out**, as in CouchDB (`[chttpd_auth_lockout]`): after `threshold`
+  (5) wrong passwords for a name from one address, through Basic credentials or
+  `POST /_session`, that name is refused from that address for `max_lifetime` (5 minutes).
+  `ip_threshold` (FairDB's own, off by default) also locks out an address after that many
+  failures over all names. Behind a reverse proxy, the client address comes from
+  `X-Forwarded-For`, which FairDB believes only from `[chttpd] trusted_proxies` (by default
+  loopback and private addresses, as CouchDB's web server does): list your proxies there,
+  or set `none` when FairDB faces the internet directly from a private network.
 - **Set `_security` on each database.** New databases are readable by admins only
   (`[couchdb] default_security = admin_only`), as in CouchDB 3.
 - **Keep the data directory private.** It holds the database files, `local.ini` (admins'

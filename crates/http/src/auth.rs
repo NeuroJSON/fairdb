@@ -496,63 +496,19 @@ fn basic_user(couch: &Couch, req: &Req) -> Result<Option<UserCtx>, ApiError> {
         if (name, pass) == ("_", "_") {
             return Ok(None);
         }
-        // keyed by name and salt, as couch_auth_lockout is (a new password starts afresh)
-        let key = format!("{name}\0{}", lookup(couch, name).map(|k| k.salt).unwrap_or_default());
-        lockout_check(couch, &key)?;
+        // counted by address, name and salt, as couch_auth_lockout counts
+        let salt = lookup(couch, name).map(|k| k.salt).unwrap_or_default();
+        crate::lockout::check(couch, req, name, &salt)?;
         check_conflicts(couch, name)?;
         return match check_password(couch, name, pass) {
             Some(k) => Ok(Some(k.user)),
             None => {
-                lockout_count(couch, &key);
+                crate::lockout::failed(couch, req, name, &salt);
                 Err(incorrect())
             }
         };
     }
     Ok(None)
-}
-
-/// `couch_auth_lockout`: `[chttpd_auth_lockout] mode` (enforce, warn or off), `threshold`
-/// failures (5) within `max_lifetime` ms (300000) lock a name out.
-fn lockout_settings(couch: &Couch) -> (String, u32, u64) {
-    let get = |k: &str| crate::node::setting(couch, "chttpd_auth_lockout", k);
-    (
-        get("mode").unwrap_or_else(|| "enforce".into()),
-        get("threshold").and_then(|v| v.parse().ok()).unwrap_or(5),
-        get("max_lifetime").and_then(|v| v.parse().ok()).unwrap_or(300_000),
-    )
-}
-
-fn lockout_check(couch: &Couch, name: &str) -> Result<(), ApiError> {
-    let (mode, threshold, life) = lockout_settings(couch);
-    if mode != "enforce" {
-        return Ok(());
-    }
-    let mut g = couch.lockouts.lock().unwrap_or_else(|e| e.into_inner());
-    match g.get(name) {
-        Some((_, since)) if since.elapsed().as_millis() as u64 > life => {
-            g.remove(name);
-            Ok(())
-        }
-        Some((n, _)) if *n >= threshold => Err(ApiError::new(
-            403,
-            "forbidden",
-            "Account is temporarily locked due to multiple authentication failures",
-        )),
-        _ => Ok(()),
-    }
-}
-
-fn lockout_count(couch: &Couch, name: &str) {
-    if lockout_settings(couch).0 == "off" {
-        return;
-    }
-    let mut g = couch.lockouts.lock().unwrap_or_else(|e| e.into_inner());
-    // bounded: forget the oldest entries
-    if g.len() > 10_000 {
-        g.clear();
-    }
-    let e = g.entry(name.to_string()).or_insert((0, std::time::Instant::now()));
-    e.0 += 1;
 }
 
 /// A `_session` answer: `status`, or a 302 to the `?next=`/`?fail=` path when given; never
@@ -652,8 +608,12 @@ pub fn session(couch: &Couch, req: &Req, via: Via) -> Result<Response, ApiError>
                     get("password"),
                 )
             };
+            // locked out as a Basic login is (couch_httpd_auth:authenticate/5 does both)
+            let salt = lookup(couch, &name).map(|k| k.salt).unwrap_or_default();
+            crate::lockout::check(couch, req, &name, &salt)?;
             check_conflicts(couch, &name)?;
             let Some(k) = check_password(couch, &name, &pass) else {
+                crate::lockout::failed(couch, req, &name, &salt);
                 // couch_httpd_auth: the cookie cleared, and to ?fail= when given
                 let body = obj(vec![
                     ("error", s("unauthorized")),

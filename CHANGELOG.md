@@ -7,6 +7,11 @@ see the README's [Upgrades](README.md#upgrades) for what a version promises abou
 
 ### Fixed
 
+- Login lockouts count per client address, name and salt, as CouchDB's do: a wrong
+  password sent from anywhere no longer locks the real user out everywhere. Failed
+  `POST /_session` logins count too (only Basic credentials did), `mode = warn` logs, and a
+  flood of names no longer resets every count (the oldest entries not locked out go first,
+  up to `max_objects`).
 - A JData array declaring a size its payload cannot hold (8 TiB of doubles over 16 bytes of
   zlib, or an `_ArraySize_` past 2^64) is refused with a 400; reading it through `_region`
   used to end the server. Decompression is checked against each codec's largest expansion
@@ -22,6 +27,10 @@ see the README's [Upgrades](README.md#upgrades) for what a version promises abou
   `GET /{db}`), the data directory its own (`FAIRDB_FORMAT`), and search indexes theirs.
   A file or directory written by a newer release is refused with a clear message instead
   of being misread; older ones are upgraded in place on open.
+- `[chttpd_auth_lockout] ip_threshold` (off by default): an address is locked out after
+  that many failed logins over all names. `[chttpd] trusted_proxies`: whose
+  `X-Forwarded-For` names the client (by default loopback and private addresses, as
+  mochiweb trusts).
 - CouchDB's newer and smaller endpoints: `GET|POST /{db}/_index_info` as CouchDB `main`
   has it (paged like `_design_docs`, `total_rows`, `bookmark`, `keys`, `type` in the body,
   `[chttpd] max_ddoc_number_for_index_info_req`); `GET|PUT /{db}/_purged_infos_limit`
