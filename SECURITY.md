@@ -33,6 +33,10 @@ otherwise), once users can upgrade.
   `X-Forwarded-For`, which FairDB believes only from `[chttpd] trusted_proxies` (by default
   loopback and private addresses, as CouchDB's web server does): list your proxies there,
   or set `none` when FairDB faces the internet directly from a private network.
+- **Connections are limited**: `{max, N}` in `[chttpd] server_options` (by default what the
+  open-file limit allows), and `[chttpd] max_connections_per_ip` for one address (off by
+  default; not behind a proxy, whose address every connection has). Idle connections close
+  after `[chttpd] header_timeout`.
 - **Set `_security` on each database.** New databases are readable by admins only
   (`[couchdb] default_security = admin_only`), as in CouchDB 3.
 - **Keep the data directory private.** It holds the database files, `local.ini` (admins'

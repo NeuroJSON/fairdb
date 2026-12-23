@@ -27,6 +27,12 @@ see the README's [Upgrades](README.md#upgrades) for what a version promises abou
   `GET /{db}`), the data directory its own (`FAIRDB_FORMAT`), and search indexes theirs.
   A file or directory written by a newer release is refused with a clear message instead
   of being misread; older ones are upgraded in place on open.
+- A limit on connections at once: `[chttpd] server_options` `{max, N}` as CouchDB reads it
+  (unset: what the open-file limit leaves after a reserve, up to 65536; the soft limit is
+  raised toward the hard one at start), and `[chttpd] max_connections_per_ip` (off by
+  default; loopback never limited). At the limit new clients wait in the kernel's queue.
+  HTTP/2 connections idle for `header_timeout` are closed too (HTTP/1 ones already were),
+  and a connection with an answer still streaming is never closed as idle.
 - `[chttpd_auth_lockout] ip_threshold` (off by default): an address is locked out after
   that many failed logins over all names. `[chttpd] trusted_proxies`: whose
   `X-Forwarded-For` names the client (by default loopback and private addresses, as

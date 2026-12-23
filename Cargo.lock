@@ -535,9 +535,12 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "fairdb-http",
+ "http-body",
+ "hyper",
  "hyper-util",
  "mimalloc",
  "rcgen",
+ "rustix",
  "serde_json",
  "tokio",
  "tokio-rustls",

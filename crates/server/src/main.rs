@@ -13,11 +13,13 @@
 //! Config files are CouchDB-style ini, read in order (later ones win, options after them
 //! win over them), then `<data dir>/local.ini`, where `/_node/_local/_config` saves its
 //! changes. Read at startup: `[admins]`, `[chttpd] bind_address port max_http_request_size
-//! require_valid_user header_timeout`, `[couchdb] database_dir max_document_size node_name
+//! require_valid_user header_timeout server_options max_connections_per_ip` (see the `limits`
+//! module), `[couchdb] database_dir max_document_size node_name
 //! default_security`, `[chttpd_auth] iterations public_fields`, `[log] level` (`info` or
 //! `debug` logs requests), `[ssl]` (HTTPS, see the `tls` module; `--ssl-cert` and `--ssl-key`
 //! turn it on); every other setting is read by the server as it runs.
 
+mod limits;
 mod tls;
 
 use std::net::SocketAddr;
@@ -262,6 +264,14 @@ async fn serve() {
             .filter(|&n| n > 0)
             .unwrap_or(HEADER_TIMEOUT),
     );
+    // connections at once ([chttpd] server_options {max, N}, max_connections_per_ip)
+    let limits = match limits::Limits::from_ini(&config.ini, limits::open_files()) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("fairdb: {e}");
+            std::process::exit(2);
+        }
+    };
     let dir = config.data_dir.clone().unwrap_or_default();
     let couch = match Couch::new(config) {
         Ok(c) => c,
@@ -328,7 +338,7 @@ async fn serve() {
         secure: router(couch).layer(axum::Extension(fairdb_http::Https)),
         redirect,
     };
-    run(listener, secure, servers, header_timeout, shutdown).await;
+    run(listener, secure, servers, header_timeout, limits, shutdown).await;
 }
 
 /// What the connections are served with: plain HTTP, HTTPS (whose requests carry
@@ -352,8 +362,12 @@ async fn run(
     secure: Option<(tokio::net::TcpListener, tokio_rustls::TlsAcceptor)>,
     servers: Servers,
     header_timeout: std::time::Duration,
+    limits: limits::Limits,
     shutdown: impl std::future::Future<Output = ()>,
 ) {
+    let gate = limits::Gate::new(limits);
+    // tells every connection to finish its requests and close
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     use hyper_util::rt::{TokioExecutor, TokioTimer};
     let mut builder = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
     builder
@@ -366,6 +380,11 @@ async fn run(
     let servers = std::sync::Arc::new(servers);
     tokio::pin!(shutdown);
     loop {
+        // a free slot first: at the limit, new clients wait in the kernel's queue
+        let slot = tokio::select! {
+            s = gate.slot() => s,
+            () = &mut shutdown => break,
+        };
         let tls_accept = async {
             match &secure {
                 Some((l, acceptor)) => (l.accept().await, Some(acceptor.clone())),
@@ -385,10 +404,22 @@ async fn run(
                 continue;
             }
         };
+        // an address that already has its most connections: closed
+        let Some(admitted) = gate.admit(slot, peer.ip()) else {
+            drop(tcp);
+            continue;
+        };
         // no Nagle delay: small request/response pairs (_revs_diff, _bulk_get) would wait ~40ms
         let _ = tcp.set_nodelay(true);
         let (builder, watcher, servers) = (builder.clone(), graceful.watcher(), servers.clone());
+        let conn = Conn {
+            peer,
+            idle: header_timeout,
+            stop: stop_rx.clone(),
+            watcher,
+        };
         tokio::spawn(async move {
+            let _admitted = admitted;
             // a connection that sends nothing (hyper's timer starts at the first byte)
             let mut first = [0u8; 1];
             if !matches!(
@@ -403,42 +434,183 @@ async fn run(
                     let Ok(Ok(tls)) = tokio::time::timeout(header_timeout, acceptor.accept(tcp)).await else {
                         return;
                     };
-                    serve_connection(tls, peer, servers.secure.clone(), &builder, watcher).await;
+                    serve_connection(tls, conn, servers.secure.clone(), &builder).await;
                 }
                 None => match servers.redirect {
                     Some(port) if !peer.ip().to_canonical().is_loopback() => {
-                        serve_connection(tcp, peer, redirector(port, peer.ip()), &builder, watcher).await;
+                        serve_connection(tcp, conn, redirector(port, peer.ip()), &builder).await;
                     }
-                    _ => serve_connection(tcp, peer, servers.plain.clone(), &builder, watcher).await,
+                    _ => serve_connection(tcp, conn, servers.plain.clone(), &builder).await,
                 },
             }
         });
     }
     drop(listener);
     drop(secure);
+    let _ = stop_tx.send(true);
     let _ = tokio::time::timeout(std::time::Duration::from_secs(60), graceful.shutdown()).await;
 }
 
-/// Serves one connection with `app`, until it closes or the server shuts down; each request
-/// carries the peer's address ([`fairdb_http::Peer`]).
+/// What a connection is served with besides its stream: its peer, how long it may sit idle,
+/// the server's stop signal, and the server's count of open connections.
+struct Conn {
+    peer: SocketAddr,
+    idle: std::time::Duration,
+    stop: tokio::sync::watch::Receiver<bool>,
+    watcher: hyper_util::server::graceful::Watcher,
+}
+
+/// A connection's requests: how many have started, and how many are under way (until their
+/// answer's body is sent or dropped).
+#[derive(Clone, Default)]
+struct Activity {
+    started: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    under_way: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// A request under way, while it lives.
+struct UnderWay(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// An answer's body, holding its request's [`UnderWay`] until it is sent or dropped.
+struct Counted {
+    inner: axum::body::Body,
+    _under_way: UnderWay,
+}
+
+impl http_body::Body for Counted {
+    type Data = axum::body::Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        std::pin::Pin::new(&mut self.inner).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+/// The app of one connection: each request gets the peer's address
+/// ([`fairdb_http::Peer`]) and is counted in the connection's [`Activity`].
+#[derive(Clone)]
+struct Tracked {
+    app: axum::Router,
+    peer: SocketAddr,
+    activity: Activity,
+}
+
+impl tower::Service<axum::http::Request<hyper::body::Incoming>> for Tracked {
+    type Response = axum::response::Response;
+    type Error = std::convert::Infallible;
+    type Future = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+
+    fn poll_ready(&mut self, _: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, mut req: axum::http::Request<hyper::body::Incoming>) -> Self::Future {
+        use std::sync::atomic::Ordering;
+        use tower::ServiceExt;
+        self.activity.started.fetch_add(1, Ordering::AcqRel);
+        self.activity.under_way.fetch_add(1, Ordering::AcqRel);
+        let under_way = UnderWay(self.activity.under_way.clone());
+        req.extensions_mut().insert(fairdb_http::Peer(self.peer));
+        let app = self.app.clone();
+        Box::pin(async move {
+            let resp = app.oneshot(req).await?;
+            Ok(resp.map(|inner| {
+                axum::body::Body::new(Counted {
+                    inner,
+                    _under_way: under_way,
+                })
+            }))
+        })
+    }
+}
+
+/// How long a connection asked to close (idle, or the server stopping) has to do so once
+/// nothing is under way on it: an HTTP/2 client that does not answer the closing ping is
+/// then dropped.
+const CLOSE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Serves one connection with `app`, until it closes or the server shuts down. A connection
+/// with no request under way and none started for `idle` (HTTP/2 ones too, which hyper keeps
+/// open however long they are idle) is closed: gracefully, then dropped if it is still open
+/// [`CLOSE_GRACE`] later with nothing under way.
 async fn serve_connection<S>(
     io: S,
-    peer: SocketAddr,
+    c: Conn,
     app: axum::Router,
     builder: &hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor>,
-    watcher: hyper_util::server::graceful::Watcher,
 ) where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
+    use std::sync::atomic::Ordering;
+    let Conn {
+        peer,
+        idle,
+        mut stop,
+        watcher,
+    } = c;
+    let activity = Activity::default();
+    let app = Tracked {
+        app,
+        peer,
+        activity: activity.clone(),
+    };
     // raw `"` in request targets, as mochiweb takes them
     let io = hyper_util::rt::TokioIo::new(fairdb_http::LenientIo::new(io));
-    let app = tower::util::MapRequest::new(app, move |mut r: axum::http::Request<_>| {
-        r.extensions_mut().insert(fairdb_http::Peer(peer));
-        r
-    });
     let service = hyper_util::service::TowerToHyperService::new(app);
     let conn = builder.serve_connection_with_upgrades(io, service);
-    let _ = watcher.watch(conn).await;
+    tokio::pin!(conn);
+    let mut seen = 0;
+    let mut closing = false;
+    if *stop.borrow() {
+        conn.as_mut().graceful_shutdown();
+        closing = true;
+    }
+    loop {
+        let tick = if closing { CLOSE_GRACE } else { idle };
+        tokio::select! {
+            _ = conn.as_mut() => break,
+            r = stop.changed(), if !closing => {
+                if r.is_err() || *stop.borrow() {
+                    conn.as_mut().graceful_shutdown();
+                    closing = true;
+                }
+            }
+            () = tokio::time::sleep(tick) => {
+                let quiet = activity.under_way.load(Ordering::Acquire) == 0;
+                if closing {
+                    if quiet {
+                        break;
+                    }
+                    continue;
+                }
+                let started = activity.started.load(Ordering::Acquire);
+                if quiet && started == seen {
+                    conn.as_mut().graceful_shutdown();
+                    closing = true;
+                }
+                seen = started;
+            }
+        }
+    }
+    // the server's shutdown waits for this
+    drop(watcher);
 }
 
 /// `[ssl] redirect_http`: every request to the https URL, 301 for GET and HEAD, 308 (the

@@ -166,6 +166,7 @@ encoded.
 | Response budget: `[fairdb] max_inline_bytes` (413 `response_too_large` unless `large=true`; replicators exempt) on doc GET, `_bulk_get`, `include_docs`, `_find`; `max_bundle_bytes` for zips (FairDB) | – | done | not in CouchDB |
 | `[chttpd_auth] authentication_db` (any database, changed at runtime), `_design/_auth` made as CouchDB makes it | 6 | done | |
 | Admins added at runtime under `/_node/../_config/admins` (hashed) | 6 | done | |
+| `[chttpd] server_options` `{max, N}` | 6 | done | the other mochiweb options (`backlog`, `acceptor_pool_size`, `recbuf`...) are ignored; unset, the open-file limit decides; `max_connections_per_ip` is FairDB's |
 | `[chttpd_auth_lockout]`, `[couch_httpd_auth] password_regexp` | 6 | done | per address, name and salt, Basic and `_session`, as CouchDB; `ip_threshold` and `[chttpd] trusted_proxies` are FairDB's |
 | `validate_doc_update` in design docs (forbidden/unauthorized) | 6 | done | applied to replicated edits too |
 | `require_valid_user`, `public_fields`, `iterations` | 6 | done | as `Config` fields |

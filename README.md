@@ -1407,7 +1407,7 @@ understands include:
 | section | settings |
 |---|---|
 | `[admins]` | server admins (plain or `-pbkdf2-` hashed passwords) |
-| `[chttpd]` | `bind_address`, `port`, `max_http_request_size`, `require_valid_user`, `docroot`, `authentication_handlers`, `header_timeout` (seconds a client has to send a request's headers, and a connection may stay idle; 60) |
+| `[chttpd]` | `bind_address`, `port`, `max_http_request_size`, `require_valid_user`, `docroot`, `authentication_handlers`, `header_timeout` (seconds a client has to send a request's headers, and a connection may stay idle; 60), `server_options` (`{max, N}`: connections at once), `max_connections_per_ip` (0, off), `trusted_proxies` (whose `X-Forwarded-For` names the client) |
 | `[couchdb]` | `max_document_size`, `default_security`, `users_db_security_editable`, `node_name` |
 | `[chttpd_auth]` | `authentication_db`, `iterations`, `pbkdf2_prf`, `secret`, `timeout`, `public_fields`, `upgrade_hash_on_auth` |
 | `[jwt_keys]`, `[jwt_auth]` | JWT keys and required claims |
@@ -1440,7 +1440,15 @@ settings (`priority`, `min_priority`, `max_priority`, `min_size`, `max_size`, `m
 - New databases are readable by server admins only until their `_security` says otherwise
   (`[couchdb] default_security = admin_only`, as in CouchDB 3).
 - A client has `[chttpd] header_timeout` (60 seconds) to send a request's headers, and a
-  connection idle for as long is closed.
+  connection with no request under way for as long is closed, HTTP/2 ones too.
+- At most `{max, N}` of `[chttpd] server_options` connections are served at once (as
+  CouchDB's web server takes it). Unset, it is what the open-file limit leaves after a
+  reserve for database files, up to CouchDB's 65536; the server raises its soft open-file
+  limit toward the hard one at start (raise the hard one, `LimitNOFILE=` in a systemd unit,
+  for more). At the limit, new clients wait until a connection closes.
+  `[chttpd] max_connections_per_ip` (FairDB's own, off by default) closes connections from
+  an address beyond that many; loopback addresses are never limited. Behind a reverse proxy
+  every connection comes from the proxy, so leave it off there and limit in the proxy.
 - Session cookies are `HttpOnly`, and `Secure` when the client came over HTTPS (FairDB's own,
   or a proxy's that sends `X-Forwarded-Proto: https`).
 - `local.ini` (admins' password hashes) and `.secret` (which signs session cookies) in the
