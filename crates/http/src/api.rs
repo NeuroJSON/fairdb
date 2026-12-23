@@ -455,7 +455,9 @@ pub(crate) fn db_info(couch: &Couch, h: &DbHandle) -> Result<JValue, ApiError> {
         ),
         ("doc_del_count", JValue::Int(info.doc_del_count as i64)),
         ("doc_count", JValue::Int(info.doc_count as i64)),
+        // CouchDB's number, which its clients read; FairDB's own file layout beside it
         ("disk_format_version", JValue::Int(8)),
+        ("fairdb_format", JValue::Int(fairdb_db::FORMAT_VERSION as i64)),
         (
             "compact_running",
             JValue::Bool(h.compacting.load(std::sync::atomic::Ordering::Acquire)),

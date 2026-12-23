@@ -246,10 +246,41 @@ impl Drop for OpenDbs {
     }
 }
 
+/// The file in the data directory naming the layout of the directory (how databases, shards
+/// and index files are named and placed).
+pub const DIR_FORMAT_FILE: &str = "FAIRDB_FORMAT";
+/// The newest directory layout this build uses.
+pub const DIR_FORMAT_VERSION: u32 = 1;
+
+/// The data directory's layout: a newer one than [`DIR_FORMAT_VERSION`] is refused; none (a
+/// new directory, or one used before the file was kept, which has layout 1) is written.
+fn check_dir_format(dir: &std::path::Path) -> std::io::Result<()> {
+    let path = dir.join(DIR_FORMAT_FILE);
+    let found = match std::fs::read_to_string(&path) {
+        Ok(t) => t.trim().parse::<u32>().map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{} does not hold a format number", path.display()),
+            )
+        })?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(e) => return Err(e),
+    };
+    if found > DIR_FORMAT_VERSION {
+        let e = fairdb_db::newer_format("the data directory's", found, DIR_FORMAT_VERSION);
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()));
+    }
+    if found < DIR_FORMAT_VERSION {
+        std::fs::write(&path, format!("{DIR_FORMAT_VERSION}\n"))?;
+    }
+    Ok(())
+}
+
 impl Couch {
     pub fn new(config: Config) -> std::io::Result<Arc<Couch>> {
         if let Some(dir) = &config.data_dir {
             std::fs::create_dir_all(dir)?;
+            check_dir_format(dir)?;
         }
         let usage = crate::usage::Usage::new(config.data_dir.as_deref());
         // `[fairdb] usage_stats = false`: no usage counts

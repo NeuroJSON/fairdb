@@ -274,3 +274,53 @@ async fn shard_maps() {
     assert_eq!(call(&app, "GET", "/db/_sync_shards", None).await.0, 405);
     assert_eq!(call(&app, "PUT", "/db/_shards", None).await.0, 405);
 }
+
+/// Every `FAIRDB_FORMAT` file under `dir` but the directory's own.
+fn index_markers(dir: &std::path::Path, root: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            index_markers(&p, root, out);
+        } else if p.file_name().is_some_and(|n| n == "FAIRDB_FORMAT") && p.parent() != Some(root) {
+            out.push(p);
+        }
+    }
+}
+
+#[tokio::test]
+async fn format_versions() {
+    let d = Dir::new("format");
+    let marker = d.0.join("FAIRDB_FORMAT");
+    {
+        let app = server(&d);
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "1\n");
+        assert_eq!(call(&app, "PUT", "/db", None).await.0, 201);
+        let (_, v) = call(&app, "GET", "/db", None).await;
+        assert_eq!(v["fairdb_format"], 1, "{v}");
+        assert_eq!(v["disk_format_version"], 8, "{v}");
+        let ddoc = json!({"indexes": {"t": {"index": "function(d) { index('default', d.t); }"}}});
+        call(&app, "PUT", "/db/_design/s", Some(ddoc)).await;
+        call(&app, "PUT", "/db/a", Some(json!({"t": "hello"}))).await;
+        assert_eq!(total(&app, "/db/_design/s/_search/t?q=hello").await, 1);
+    }
+    // a search index of another layout is built again
+    let mut found = Vec::new();
+    index_markers(&d.0, &d.0, &mut found);
+    assert_eq!(found.len(), 1, "{found:?}");
+    std::fs::write(&found[0], "0\n").unwrap();
+    {
+        let app = server(&d);
+        assert_eq!(total(&app, "/db/_design/s/_search/t?q=hello").await, 1);
+        assert_eq!(std::fs::read_to_string(&found[0]).unwrap(), "1\n");
+    }
+    // a directory written by a newer FairDB is not used
+    std::fs::write(&marker, "2\n").unwrap();
+    let e = Couch::new(Config {
+        data_dir: Some(d.0.clone()),
+        ..Default::default()
+    })
+    .err()
+    .expect("a newer directory refused");
+    assert!(e.to_string().contains("newer than this FairDB supports (1)"), "{e}");
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "2\n");
+}

@@ -60,6 +60,51 @@ const SEQ_BLOCKS_KEPT: &[u8] = b"seq_blocks";
 const ID_BLOCKS_KEPT: &[u8] = b"id_blocks";
 /// 1: blocks; 2: blocks in groups.
 const BLOCKS_LAYOUT: &[u8] = &[2];
+/// The layout version of the file (4 bytes, big-endian): written when a file is made; a file
+/// made before it was kept has the layout of version 1.
+pub(crate) const FORMAT: &[u8] = b"format";
+/// The newest file layout this build reads and writes.
+pub const FORMAT_VERSION: u32 = 1;
+/// The steps from each older layout to the next (`MIGRATIONS[v - 1]` takes a file of version
+/// `v` to `v + 1`), run in one transaction when an older file is opened.
+type Migration = fn(&mut fairdb_storage::WriteTxn) -> Result<(), Error>;
+const MIGRATIONS: [Migration; FORMAT_VERSION as usize - 1] = [];
+
+/// The file's layout version, or what it is moved to: a newer one than [`FORMAT_VERSION`] is
+/// refused (no document read or written), an older one is migrated, none is written.
+fn check_format(store: &Store) -> Result<(), Error> {
+    let stored = store.read()?.get(META, FORMAT)?;
+    let found = match stored.as_deref() {
+        None => 0,
+        Some(b) => u32::from_be_bytes(
+            b.try_into()
+                .map_err(|_| Error::Corrupt("the file's format version is not 4 bytes".into()))?,
+        ),
+    };
+    if found == FORMAT_VERSION {
+        return Ok(());
+    }
+    if found > FORMAT_VERSION {
+        return Err(newer_format("database file", found, FORMAT_VERSION));
+    }
+    let mut w = store.write()?;
+    for step in MIGRATIONS.iter().skip(found.max(1) as usize - 1) {
+        step(&mut w)?;
+    }
+    w.put(META, FORMAT, &FORMAT_VERSION.to_be_bytes())?;
+    w.commit()?;
+    Ok(())
+}
+
+/// The error for a file or directory written by a newer FairDB.
+pub fn newer_format(what: &str, found: u32, supported: u32) -> Error {
+    Error::Other {
+        status: 500,
+        error: "unsupported_format",
+        reason: format!("{what} format {found} is newer than this FairDB supports ({supported}); upgrade FairDB"),
+    }
+}
+
 /// Most counted entries of a block, and most blocks of a group.
 const BLOCK_MAX: u64 = 128;
 const GROUP_MAX: u64 = 64;
@@ -348,6 +393,7 @@ impl Database {
 
     fn with_store(name: &str, store: Store, path: Option<std::path::PathBuf>) -> Result<Database, Error> {
         static INSTANCES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        check_format(&store)?;
         if store.read()?.get(META, ID_BLOCKS_KEPT)?.as_deref() != Some(BLOCKS_LAYOUT) {
             let mut w = store.write()?;
             id_blocks().rebuild(&mut w)?;

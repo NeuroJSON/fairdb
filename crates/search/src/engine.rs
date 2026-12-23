@@ -388,6 +388,11 @@ pub fn dir_of(db: &Database, flavor: Flavor) -> Option<PathBuf> {
     })
 }
 
+/// The file in an index's directory naming the layout of what FairDB stores in it.
+const INDEX_FORMAT_FILE: &str = "FAIRDB_FORMAT";
+/// The layout this build writes: an index of another is built again.
+const INDEX_FORMAT: u32 = 1;
+
 impl Engine {
     /// The index of a definition in a database (opened, or made, on first use).
     pub fn open(db: &Database, def: &SearchDef) -> Result<Arc<Engine>, Error> {
@@ -404,12 +409,19 @@ impl Engine {
                 std::fs::create_dir_all(p).map_err(io)?;
                 let dir = tantivy::directory::MmapDirectory::open(p).map_err(io)?;
                 let existing = Index::exists(&dir).map_err(io)?;
-                let opened = if existing {
+                // the layout of what is stored in the index (an index without the file has
+                // layout 1)
+                let marker = p.join(INDEX_FORMAT_FILE);
+                let layout = match std::fs::read_to_string(&marker) {
+                    Ok(t) => t.trim().parse::<u32>().unwrap_or(0),
+                    Err(_) => 1,
+                };
+                let opened = if existing && layout == INDEX_FORMAT {
                     Index::open(dir.clone()).ok().filter(|i| i.schema() == schema)
                 } else {
                     None
                 };
-                match opened {
+                let index = match opened {
                     Some(i) => i,
                     None => {
                         if existing {
@@ -421,7 +433,11 @@ impl Engine {
                         let dir = tantivy::directory::MmapDirectory::open(p).map_err(io)?;
                         Index::create(dir, schema.clone(), Default::default()).map_err(io)?
                     }
+                };
+                if layout != INDEX_FORMAT || !marker.exists() {
+                    std::fs::write(&marker, format!("{INDEX_FORMAT}\n")).map_err(io)?;
                 }
+                index
             }
             None => Index::create_in_ram(schema.clone()),
         };

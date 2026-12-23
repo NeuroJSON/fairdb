@@ -1547,7 +1547,13 @@ db.example.org {
   upgrading. Indexes may be built again after an upgrade.
 - Packages upgrade in place: install the new one over the old. The settings file and the
   data directory are kept.
-- `GET /{db}` reports the file layout as `disk_format_version`.
+- Every database file records its layout version (`GET /{db}` reports it as
+  `fairdb_format`; `disk_format_version` stays CouchDB's 8, which its clients read), and
+  the data directory records its own in a `FAIRDB_FORMAT` file. A release refuses a file
+  or a directory written by a newer one, with "format N is newer than this FairDB
+  supports", rather than misreading it: the server does not start on such a directory,
+  and such a database answers 500 `unsupported_format`. Search indexes record theirs too,
+  and are built again when it differs.
 
 ## Compatibility with CouchDB
 
