@@ -6,6 +6,7 @@ pub mod atts;
 mod batch;
 mod db;
 pub mod doc;
+mod held;
 pub mod info;
 pub mod jdata;
 mod maint;
@@ -21,6 +22,7 @@ pub use db::{
     DEFAULT_REVS_LIMIT, FORMAT_VERSION,
 };
 pub use doc::{validate_doc_id, Doc, DocTimes, Revs};
+pub use held::HeldBlob;
 pub use info::{FullDocInfo, Leaf, RevValue};
 pub use maint::PurgeInfo;
 pub use partition::PartitionInfo;

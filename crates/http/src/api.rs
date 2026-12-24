@@ -1111,7 +1111,7 @@ fn related_doc(h: &DbHandle, id: &str, d: &Object, boundary: &str) -> Result<(St
 // ---- standalone attachments -------------------------------------------------------------------
 
 /// `/{db}/{doc}/{attachment}` (`db_attachment_req/4`).
-fn att_req(couch: &Couch, h: &DbHandle, id: &str, name: &str, req: &Req) -> ApiResult {
+fn att_req(couch: &Couch, h: &std::sync::Arc<DbHandle>, id: &str, name: &str, req: &Req) -> ApiResult {
     match req.method {
         Method::GET | Method::HEAD => get_att(h, id, name, req),
         Method::PUT | Method::DELETE => {
@@ -1224,7 +1224,7 @@ fn accepts_gzip(req: &Req) -> bool {
     })
 }
 
-fn get_att(h: &DbHandle, id: &str, name: &str, req: &Req) -> ApiResult {
+fn get_att(h: &std::sync::Arc<DbHandle>, id: &str, name: &str, req: &Req) -> ApiResult {
     let rev = req.param("rev").map(parse_rev).transpose()?;
     let a = h.db.attachment(id, rev.as_ref(), name)?;
     let digest = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, a.digest);
@@ -1235,8 +1235,8 @@ fn get_att(h: &DbHandle, id: &str, name: &str, req: &Req) -> ApiResult {
             .insert(header::ETAG, HeaderValue::from_str(&etag).expect("base64 is ASCII"));
         return Ok(r);
     }
-    let range = byte_range(req.header("range"), a.length);
-    let mut r = match range {
+    let range = match byte_range(req.header("range"), a.length) {
+        Ok(r) => r,
         Err(()) => {
             let mut r = raw(416, &a.content_type, Vec::new());
             if let Ok(v) = HeaderValue::from_str(&format!("bytes */{}", a.length)) {
@@ -1244,22 +1244,29 @@ fn get_att(h: &DbHandle, id: &str, name: &str, req: &Req) -> ApiResult {
             }
             return Ok(r);
         }
-        Ok(Some((lo, hi))) => {
-            let mut r = raw(206, &a.content_type, h.db.attachment_data(id, &a, Some((lo, hi)))?);
-            if let Ok(v) = HeaderValue::from_str(&format!("bytes {lo}-{}/{}", hi - 1, a.length)) {
-                r.headers_mut().insert(header::CONTENT_RANGE, v);
-            }
-            r
-        }
-        // a client that takes gzip gets the stored bytes (chttpd_db:db_attachment_req/4)
-        Ok(None) if a.gzip && accepts_gzip(req) => {
-            let mut r = raw(200, &a.content_type, h.db.attachment_raw(id, &a)?);
-            r.headers_mut()
-                .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
-            r
-        }
-        Ok(None) => raw(200, &a.content_type, h.db.attachment_data(id, &a, None)?),
     };
+    // a client that takes gzip gets the stored bytes (chttpd_db:db_attachment_req/4)
+    let encoded = range.is_none() && a.gzip && accepts_gzip(req);
+    let (lo, hi) = range.unwrap_or((0, if encoded { a.encoded_length } else { a.length }));
+    // (no data is read for a HEAD)
+    let body = if req.method == Method::HEAD {
+        axum::body::Body::from_stream(futures_util::stream::empty::<Result<axum::body::Bytes, std::io::Error>>())
+    } else {
+        crate::attdata::body(h, id, &a, (lo, hi), encoded)?
+    };
+    let mut r = raw(if range.is_some() { 206 } else { 200 }, &a.content_type, Vec::new());
+    *r.body_mut() = body;
+    r.headers_mut()
+        .insert(header::CONTENT_LENGTH, HeaderValue::from(hi - lo));
+    if range.is_some() {
+        if let Ok(v) = HeaderValue::from_str(&format!("bytes {lo}-{}/{}", hi - 1, a.length)) {
+            r.headers_mut().insert(header::CONTENT_RANGE, v);
+        }
+    }
+    if encoded {
+        r.headers_mut()
+            .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    }
     let hd = r.headers_mut();
     hd.insert(header::ETAG, HeaderValue::from_str(&etag).expect("base64 is ASCII"));
     hd.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));

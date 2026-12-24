@@ -50,6 +50,9 @@ see the README's [Upgrades](README.md#upgrades) for what a version promises abou
 
 ### Added
 
+- Attachments are sent in pieces: a download holds a megabyte or two in memory, where it held
+  the whole attachment, and a `HEAD` reads no data. A download goes on when its revision is
+  replaced and the database compacted meanwhile.
 - Backups of the running server: `POST /_backup` copies all databases or some, each as of
   one instant, into `[backup] dir`, with checksums; `POST /_restore` makes a database of
   one in a backup, and `fairdb restore BACKUP --data NEWDIR` a whole server (`--check` only

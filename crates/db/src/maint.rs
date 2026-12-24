@@ -635,6 +635,9 @@ impl Database {
                 }
             }
         }
+        // (until the commit, no one begins to read what goes)
+        let (held, _sweeping) = self.held().sweep();
+        live.extend(held);
         // only data there at the snapshot: what came since may be for documents to come
         let dead: std::collections::HashSet<fairdb_blobstore::BlobId> = existing.difference(&live).copied().collect();
         if !dead.is_empty() {

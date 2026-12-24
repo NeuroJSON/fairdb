@@ -334,6 +334,8 @@ pub struct Database {
     /// Blobs stored ahead of the document that will refer to them (a region write stores its
     /// tiles, then the new revision), and when: compaction leaves them alone for a while.
     pub(crate) fresh_blobs: std::sync::Mutex<HashMap<fairdb_blobstore::BlobId, std::time::Instant>>,
+    /// Data being read in pieces: compaction leaves it alone too.
+    held: std::sync::Arc<crate::held::HeldSet>,
     /// Concurrent updates, grouped into one commit.
     batch: crate::batch::Batcher,
     /// The times of changes, never going back.
@@ -442,6 +444,7 @@ impl Database {
             att_compression: RwLock::new(Default::default()),
             design_gen: std::sync::atomic::AtomicU64::new(0),
             fresh_blobs: Default::default(),
+            held: Default::default(),
             batch: Default::default(),
             clock: Default::default(),
         })
@@ -478,7 +481,17 @@ impl Database {
         let Ok(store) = self.store.try_read() else { return true };
         let mut fresh = self.fresh_blobs.lock().unwrap_or_else(|e| e.into_inner());
         fresh.retain(|_, at| at.elapsed() < FRESH_FOR);
-        store.in_use() || !fresh.is_empty()
+        store.in_use() || !fresh.is_empty() || !self.held.is_empty()
+    }
+
+    /// Keeps an attachment's data from compaction until the guard is dropped, whatever
+    /// becomes of the revision that has it.
+    pub fn hold_attachment(&self, a: &crate::StoredAtt) -> crate::HeldBlob {
+        self.held.hold(a.blob)
+    }
+
+    pub(crate) fn held(&self) -> &crate::held::HeldSet {
+        &self.held
     }
 
     /// Which attachments later writes store gzip-encoded (`[attachments]` settings).

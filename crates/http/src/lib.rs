@@ -8,6 +8,7 @@ mod access;
 mod aggregate;
 mod aggregate_search;
 mod api;
+mod attdata;
 mod auth;
 pub mod backup;
 mod bjfile;

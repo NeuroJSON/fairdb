@@ -485,6 +485,13 @@ impl Db {
         self.shard(id).attachment_raw(a)
     }
 
+    /// Keeps an attachment's data from compaction in the copies on this node until the guards
+    /// are dropped.
+    pub fn hold_attachment(&self, id: &str, a: &StoredAtt) -> Vec<fairdb_db::HeldBlob> {
+        let copies = self.shard(id).copies().iter().filter_map(Shard::local);
+        copies.map(|d| d.hold_attachment(a)).collect()
+    }
+
     /// An N-D array payload stored for a document.
     pub fn put_payload(&self, id: &str, data: &[u8]) -> Result<JValue, Error> {
         self.shard(id).put_payload(data)
