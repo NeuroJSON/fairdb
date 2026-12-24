@@ -409,3 +409,62 @@ fn spilled_reads_through_every_reader() {
 }
 
 const S_PLAIN_OTHER: Table = Table::new("other");
+
+/// A copy is of the instant its snapshot was taken, whatever is written and compacted while
+/// it is made, and holds no more than what is in use.
+#[test]
+fn a_snapshot_is_copied_while_the_store_changes() {
+    const T: Table = Table::new("t");
+    let d = dir("copy");
+    let (p, q) = (d.join("a.redb"), d.join("b.redb"));
+    let s = Store::open(&p).unwrap();
+    let mut w = s.write().unwrap();
+    for i in 0..3000u32 {
+        w.put(T, &i.to_be_bytes(), &i.to_le_bytes()).unwrap();
+    }
+    for i in 0..300u32 {
+        w.put(S, &i.to_be_bytes(), &big(3000 + 10 * i as usize, i as u8))
+            .unwrap();
+    }
+    // spilled, and starting with the marker's byte
+    w.put(S, b"mark", &[0xB1; 21]).unwrap();
+    w.commit().unwrap();
+    let want = values(&s);
+    let snap = s.read().unwrap();
+    let mut w = s.write().unwrap();
+    for i in 0..300u32 {
+        w.put(S, &i.to_be_bytes(), &big(5000, 7)).unwrap();
+    }
+    w.clear(T).unwrap();
+    w.commit().unwrap();
+    s.compact_log(&[S], &mut |_, _| {}).unwrap();
+    let mut told = Vec::new();
+    let done = snap.copy_to(&q, &[], &mut |n| {
+        told.push(n);
+        true
+    });
+    let done = done.unwrap().unwrap();
+    assert_eq!(done.entries, 3301);
+    assert_eq!(*told.last().unwrap(), done.bytes);
+    drop(snap);
+    {
+        let c = Store::open(&q).unwrap();
+        assert_eq!(values(&c), want);
+        assert_eq!(c.read().unwrap().len(T).unwrap(), 3000);
+        // it goes on as any store: its own values are found by a compaction
+        let mut w = c.write().unwrap();
+        for i in 0..200u32 {
+            w.delete(S, &i.to_be_bytes()).unwrap();
+        }
+        w.commit().unwrap();
+        assert!(c.compact_log(&[], &mut |_, _| {}).unwrap());
+        assert_eq!(values(&c), want[200..]);
+    }
+    assert_ne!(values(&s), want);
+    // no copy over a store there is, and one told to stop does
+    let snap = s.read().unwrap();
+    assert!(snap.copy_to(&q, &[], &mut |_| true).is_err());
+    assert_eq!(snap.copy_to(&d.join("c.redb"), &[], &mut |_| false).unwrap(), None);
+    drop(snap);
+    let _ = std::fs::remove_dir_all(&d);
+}

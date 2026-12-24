@@ -17,7 +17,7 @@ pub mod time_seq;
 
 pub use atts::{Att, AttCompression, AttData, RawFields, StoredAtt};
 pub use db::{
-    newer_format, Database, DbInfo, DocMembers, DocText, NoValidation, OpenOptions, UpdateOptions, Validator,
+    newer_format, Database, DbInfo, DocMembers, DocText, NoValidation, OpenOptions, Snapshot, UpdateOptions, Validator,
     DEFAULT_REVS_LIMIT, FORMAT_VERSION,
 };
 pub use doc::{validate_doc_id, Doc, DocTimes, Revs};

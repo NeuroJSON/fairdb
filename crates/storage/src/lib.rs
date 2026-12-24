@@ -19,9 +19,11 @@
 
 mod blocks;
 pub mod cache;
+mod copy;
 pub mod faults;
 mod log;
 pub use blocks::CountBlocks;
+pub use copy::Copied;
 pub use log::{log_files, SPILL_MIN};
 
 use log::{Files, Logs, Marker, TxnLog};

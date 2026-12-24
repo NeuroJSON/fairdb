@@ -47,7 +47,7 @@ const LIVE: &[u8] = b"live";
 /// Present once the store's large values are all in the log (a store made with the log, or
 /// compacted since): a file of an earlier layout "needs an upgrade" until then.
 const LAYOUT: &[u8] = b"layout";
-const TABLE_PREFIX: &[u8] = b"t:";
+pub(crate) const TABLE_PREFIX: &[u8] = b"t:";
 
 /// Where a spilled value is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

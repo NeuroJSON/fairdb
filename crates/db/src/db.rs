@@ -291,6 +291,31 @@ pub struct OpenOptions {
     pub att_encoding_info: bool,
 }
 
+fn info_of(r: &fairdb_storage::ReadTxn) -> Result<DbInfo, Error> {
+    Ok(DbInfo {
+        update_seq: u64_be(r.get(META, UPDATE_SEQ)?),
+        doc_count: u64_be(r.get(META, DOC_COUNT)?),
+        doc_del_count: u64_be(r.get(META, DOC_DEL_COUNT)?),
+    })
+}
+
+/// A database at one instant ([`Database::snapshot`]), whatever is written after.
+pub struct Snapshot(fairdb_storage::ReadTxn);
+
+impl Snapshot {
+    pub fn info(&self) -> Result<DbInfo, Error> {
+        info_of(&self.0)
+    }
+
+    /// Copies it into a new database file at `path`; `progress` is told the bytes copied so
+    /// far, and stops the copy by answering false (then false; the files are the caller's to
+    /// remove, as after an error).
+    pub fn copy_to(&self, path: &Path, progress: &mut dyn FnMut(u64) -> bool) -> Result<bool, Error> {
+        let spilled = [BODIES, fairdb_blobstore::CHUNKS];
+        Ok(self.0.copy_to(path, &spilled, progress)?.is_some())
+    }
+}
+
 /// How long compaction leaves blobs alone that no document refers to yet.
 pub(crate) const FRESH_FOR: std::time::Duration = std::time::Duration::from_secs(3600);
 
@@ -504,12 +529,15 @@ impl Database {
     }
 
     pub fn info(&self) -> Result<DbInfo, Error> {
-        let r = self.store().read()?;
-        Ok(DbInfo {
-            update_seq: u64_be(r.get(META, UPDATE_SEQ)?),
-            doc_count: u64_be(r.get(META, DOC_COUNT)?),
-            doc_del_count: u64_be(r.get(META, DOC_DEL_COUNT)?),
-        })
+        info_of(&self.store().read()?)
+    }
+
+    /// The database as it is now, to be copied while it changes. (Synced first: the copy has
+    /// nothing a crash could still take back.)
+    pub fn snapshot(&self) -> Result<Snapshot, Error> {
+        let store = self.store();
+        store.sync()?;
+        Ok(Snapshot(store.read()?))
     }
 
     /// The update and purge sequences, read together: what an index compares with its own.
