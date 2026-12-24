@@ -3,10 +3,12 @@
 //!
 //! - `[chttpd] max_http_request_size`: the most one body may be (413).
 //! - `[chttpd] max_request_memory` (FairDB): the most the bodies being read and answered may
-//!   hold together, bytes or `N%` of the memory the process may use (half of it); past it a
-//!   request is a 503. Clients without credentials share a quarter of it, so they cannot
-//!   keep out the others. The first [`FREE`] bytes of a body are not counted, so that logins
-//!   and small documents still pass then.
+//!   hold together, bytes or `N%` of the memory the process may use (a quarter of it, at most
+//!   2 GiB); past it a request is a 503. Clients without credentials share a quarter of it,
+//!   the others the rest, so the first cannot keep out the second. The first [`FREE`] bytes
+//!   of a body are not counted, so that logins and small documents still pass then; and one
+//!   large body of a client with credentials, alone, may be as long as
+//!   `max_http_request_size` lets it.
 //! - `[chttpd] body_timeout` (FairDB; seconds, 60): a body of which less than [`PROGRESS`]
 //!   bytes came in that time, and that has not ended, is a 408.
 
@@ -29,10 +31,10 @@ const PROGRESS: u64 = 4 << 10;
 const DRAIN: u64 = 1 << 20;
 const DRAIN_TIME: Duration = Duration::from_secs(2);
 
-/// Bytes of bodies in memory: every request's, and those of clients without credentials.
+/// Bytes of bodies in memory: of clients with credentials, and without.
 #[derive(Default)]
 pub(crate) struct InMemory {
-    all: AtomicU64,
+    known: AtomicU64,
     anonymous: AtomicU64,
 }
 
@@ -58,30 +60,37 @@ impl Held {
         if more == 0 {
             return true;
         }
-        let take = |c: &AtomicU64, most: u64| {
-            c.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                n.checked_add(more).filter(|n| *n <= most)
-            })
-            .is_ok()
+        let mine = self.bytes;
+        let most = if self.anonymous {
+            budget / 4
+        } else {
+            budget - budget / 4
         };
-        if !take(&self.counts.all, budget) {
-            return false;
+        let taken = self
+            .count()
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                let alone = !self.anonymous && n == mine;
+                n.checked_add(more).filter(|t| *t <= most || alone)
+            })
+            .is_ok();
+        if taken {
+            self.bytes += more;
         }
-        if self.anonymous && !take(&self.counts.anonymous, budget / 4) {
-            self.counts.all.fetch_sub(more, Ordering::AcqRel);
-            return false;
+        taken
+    }
+
+    fn count(&self) -> &AtomicU64 {
+        if self.anonymous {
+            &self.counts.anonymous
+        } else {
+            &self.counts.known
         }
-        self.bytes += more;
-        true
     }
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
-        self.counts.all.fetch_sub(self.bytes, Ordering::AcqRel);
-        if self.anonymous {
-            self.counts.anonymous.fetch_sub(self.bytes, Ordering::AcqRel);
-        }
+        self.count().fetch_sub(self.bytes, Ordering::AcqRel);
     }
 }
 
@@ -202,15 +211,19 @@ mod tests {
         assert!(!other.grow(FREE + 1, budget));
         // those with credentials have the rest
         let mut known = Held::new(c.clone(), false);
-        assert!(known.grow(7 * FREE, budget));
-        assert!(!known.grow(7 * FREE + 1, budget));
+        let mut second = Held::new(c.clone(), false);
+        assert!(known.grow(6 * FREE, budget));
+        assert!(second.grow(2 * FREE, budget));
+        assert!(!second.grow(2 * FREE + 1, budget));
+        assert!(!known.grow(6 * FREE + 1, budget));
+        drop(second);
+        // one alone may be larger than all of it
+        assert!(known.grow(99 * FREE, budget));
+        assert!(!Held::new(c.clone(), false).grow(FREE + 1, budget));
         drop(anon);
-        assert!(known.grow(9 * FREE, budget));
-        assert!(!other.grow(FREE + 1, budget));
-        drop(known);
-        assert!(other.grow(2 * FREE, budget));
-        drop(other);
-        assert_eq!(c.all.load(Ordering::Acquire), 0);
+        assert!(other.grow(3 * FREE, budget));
+        drop((known, other));
+        assert_eq!(c.known.load(Ordering::Acquire), 0);
         assert_eq!(c.anonymous.load(Ordering::Acquire), 0);
     }
 }

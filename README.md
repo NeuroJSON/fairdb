@@ -1410,7 +1410,7 @@ understands include:
 | section | settings |
 |---|---|
 | `[admins]` | server admins (plain or `-pbkdf2-` hashed passwords) |
-| `[chttpd]` | `bind_address`, `port`, `max_http_request_size`, `require_valid_user`, `docroot`, `authentication_handlers`, `header_timeout` (seconds a client has to send a request's headers, and a connection may stay idle; 60), `server_options` (`{max, N}`: connections at once), `max_connections_per_ip` (0, off), `max_request_memory` (what request bodies may hold in memory together, bytes or `N%`; half of the process's memory), `body_timeout` (seconds a request's body may make no progress; 60), `trusted_proxies` (whose `X-Forwarded-For` names the client) |
+| `[chttpd]` | `bind_address`, `port`, `max_http_request_size`, `require_valid_user`, `docroot`, `authentication_handlers`, `header_timeout` (seconds a client has to send a request's headers, and a connection may stay idle; 60), `server_options` (`{max, N}`: connections at once), `max_connections_per_ip` (0, off), `max_request_memory` (what request bodies may hold in memory together, bytes or `N%`; a quarter of the process's memory, at most 2 GiB), `body_timeout` (seconds a request's body may make no progress; 60), `trusted_proxies` (whose `X-Forwarded-For` names the client) |
 | `[couchdb]` | `max_document_size`, `default_security`, `users_db_security_editable`, `node_name` |
 | `[chttpd_auth]` | `authentication_db`, `iterations`, `pbkdf2_prf`, `secret`, `timeout`, `public_fields`, `upgrade_hash_on_auth` |
 | `[jwt_keys]`, `[jwt_auth]` | JWT keys and required claims |
@@ -1447,8 +1447,9 @@ settings (`priority`, `min_priority`, `max_priority`, `min_size`, `max_size`, `m
 - A request's body is read once its credentials are checked, and only while it keeps
   coming: one that brings less than 4 KiB in `[chttpd] body_timeout` (60 seconds) is a 408.
   The bodies being read and answered hold at most `[chttpd] max_request_memory` together
-  (half of the memory the process may use), clients without credentials a quarter of that;
-  past it, a request with a body over 64 KiB is a 503, to be sent again later.
+  (a quarter of the memory the process may use, at most 2 GiB), a quarter of that for
+  clients without credentials; past it, a request with a body over 64 KiB is a 503, to be
+  sent again later. (One large body of a client with credentials always passes alone.)
 - At most `{max, N}` of `[chttpd] server_options` connections are served at once (as
   CouchDB's web server takes it). Unset, it is what the open-file limit leaves after a
   reserve for database files, up to CouchDB's 65536; the server raises its soft open-file

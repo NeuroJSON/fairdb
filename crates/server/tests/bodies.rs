@@ -132,7 +132,7 @@ fn bodies_share_a_budget() {
     let _ = s.write_all(&part);
     let r = answer(&mut s);
     assert!(r.is_empty() || r.starts_with("HTTP/1.1 503"), "{r}");
-    // two known clients hold 6 MiB; a third of 3 does not fit...
+    // two known clients hold almost all of theirs (6 MiB); 3 more do not fit...
     let a = begin(&srv, "POST", "/_session", ADM, 4 * mib, &part);
     let b = begin(&srv, "POST", "/_session", ADM, 4 * mib, &part);
     std::thread::sleep(Duration::from_millis(500));

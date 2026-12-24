@@ -116,7 +116,7 @@ pub fn hot(couch: &Couch) -> Arc<Hot> {
             max_request: get("chttpd", "max_http_request_size").and_then(|v| v.parse().ok()),
             request_memory: memory_setting(
                 get("chttpd", "max_request_memory").as_deref(),
-                process_memory_limit().map_or(1 << 30, |l| l / 2),
+                process_memory_limit().map_or(1 << 30, |l| (l / 4).min(2 << 30)),
             ),
             body_timeout: std::time::Duration::from_secs(
                 get("chttpd", "body_timeout")
@@ -499,11 +499,8 @@ pub fn process_memory_limit() -> Option<u64> {
         let read = |p: &str| std::fs::read_to_string(p).ok();
         let mut found: Vec<u64> = Vec::new();
         // cgroup v2, then v1 ("max", or v1's near-u64::MAX, is no limit)
-        for p in [
-            "/sys/fs/cgroup/memory.max",
-            "/sys/fs/cgroup/memory/memory.limit_in_bytes",
-        ] {
-            if let Some(n) = read(p).and_then(|s| s.trim().parse::<u64>().ok()) {
+        for p in cgroup_files(&read("/proc/self/cgroup").unwrap_or_default()) {
+            if let Some(n) = read(&p).and_then(|s| s.trim().parse::<u64>().ok()) {
                 if n < 1 << 60 {
                     found.push(n);
                 }
@@ -535,6 +532,38 @@ fn mem_total(info: &str) -> Option<u64> {
     Some(kb.saturating_mul(1024))
 }
 
+/// The files with the memory limits of a process's cgroup and of those it is in, by its
+/// `/proc/self/cgroup` (a service's `MemoryMax=` is its own cgroup's; in a container the
+/// group is the root one).
+fn cgroup_files(groups: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut up = |base: &str, path: &str, file: &str| {
+        let mut p = path.trim_end_matches('/');
+        loop {
+            out.push(format!("{base}{p}/{file}"));
+            match p.rfind('/') {
+                Some(i) => p = &p[..i],
+                None => break,
+            }
+        }
+    };
+    let (mut v2, mut v1) = ("/", "/");
+    for l in groups.lines() {
+        let mut f = l.splitn(3, ':');
+        let (Some(id), Some(kinds), Some(path)) = (f.next(), f.next(), f.next()) else {
+            continue;
+        };
+        if id == "0" && kinds.is_empty() {
+            v2 = path;
+        } else if kinds.split(',').any(|k| k == "memory") {
+            v1 = path;
+        }
+    }
+    up("/sys/fs/cgroup", v2, "memory.max");
+    up("/sys/fs/cgroup/memory", v1, "memory.limit_in_bytes");
+    out
+}
+
 /// A memory setting: bytes, or `N%` of the process's memory limit (as is when that cannot
 /// be read: then `default`).
 pub fn memory_setting(value: Option<&str>, default: u64) -> u64 {
@@ -552,6 +581,27 @@ pub fn memory_setting(value: Option<&str>, default: u64) -> u64 {
 #[cfg(test)]
 mod memory_tests {
     use super::*;
+
+    #[test]
+    fn cgroups() {
+        assert_eq!(
+            cgroup_files("0::/system.slice/fairdb.service\n"),
+            [
+                "/sys/fs/cgroup/system.slice/fairdb.service/memory.max",
+                "/sys/fs/cgroup/system.slice/memory.max",
+                "/sys/fs/cgroup/memory.max",
+                "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+            ]
+        );
+        assert_eq!(
+            cgroup_files("5:cpu,memory:/a\n0::/\n"),
+            [
+                "/sys/fs/cgroup/memory.max",
+                "/sys/fs/cgroup/memory/a/memory.limit_in_bytes",
+                "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+            ]
+        );
+    }
 
     #[test]
     fn limits_parsed() {
