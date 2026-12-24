@@ -328,12 +328,24 @@ impl Meta {
 /// The lock of one index of one open database (shards of a database share its name, so the
 /// instance keeps them apart).
 fn lock_for(db: u64, sig: &[u8; 16]) -> Arc<Mutex<()>> {
-    static LOCKS: OnceLock<Mutex<HashMap<(u64, [u8; 16]), Arc<Mutex<()>>>>> = OnceLock::new();
-    let mut m = LOCKS
+    locks().entry((db, *sig)).or_default().clone()
+}
+
+type Locks = HashMap<(u64, [u8; 16]), Arc<Mutex<()>>>;
+
+fn locks() -> std::sync::MutexGuard<'static, Locks> {
+    static LOCKS: OnceLock<Mutex<Locks>> = OnceLock::new();
+    LOCKS
         .get_or_init(Default::default)
         .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    m.entry((db, *sig)).or_default().clone()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+/// Forgets what is kept for the indexes of a database that was closed.
+pub(crate) fn forget(db: u64) {
+    fresh().retain(|(i, _), _| *i != db);
+    // (one held by an update still going on is only let go by the last who has it)
+    locks().retain(|(i, _), l| *i != db || Arc::strong_count(l) > 1);
 }
 
 /// What each index was last found current with: its file, the database's update and purge

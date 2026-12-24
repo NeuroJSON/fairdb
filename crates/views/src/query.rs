@@ -719,6 +719,12 @@ fn reduce_cache() -> &'static ReduceCache {
     C.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Forgets the reduce results of a database that was closed.
+pub(crate) fn forget(db: u64) {
+    let mut c = reduce_cache().lock().unwrap_or_else(|e| e.into_inner());
+    c.retain(|(i, _), _| *i != db);
+}
+
 fn reduce_cache_get(key: &(u64, [u8; 16]), meta: &Meta, q: &str) -> Option<Vec<(JValue, JValue)>> {
     let c = reduce_cache().lock().unwrap_or_else(|e| e.into_inner());
     let e = c.get(key)?;

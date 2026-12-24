@@ -41,7 +41,8 @@ otherwise), once users can upgrade.
   hold in memory together (`max_request_memory`) and in how long they may stall
   (`body_timeout`), and are read only after the credentials are checked.
 - **The page cache is limited** for all open files together (`[fairdb] cache_size`), plus at
-  most 1 MiB for each file past that.
+  most 1 MiB for each file past that. The files open are limited too (`[couchdb]
+  max_dbs_open`), and idle databases closed (`[fairdb] close_idle_after`).
 - **Set `_security` on each database.** New databases are readable by admins only
   (`[couchdb] default_security = admin_only`), as in CouchDB 3.
 - **Keep the data directory private.** It holds the database files, `local.ini` (admins'

@@ -291,6 +291,9 @@ pub struct OpenOptions {
     pub att_encoding_info: bool,
 }
 
+/// How long compaction leaves blobs alone that no document refers to yet.
+pub(crate) const FRESH_FOR: std::time::Duration = std::time::Duration::from_secs(3600);
+
 /// A database.
 pub struct Database {
     name: String,
@@ -441,6 +444,16 @@ impl Database {
     /// A number no other database opened by this process has.
     pub fn instance(&self) -> u64 {
         self.instance
+    }
+
+    /// Whether something needs the database to stay open: a transaction, or data stored ahead
+    /// of a document that is still to refer to it (known only here: a compaction after the
+    /// file was opened again would remove it).
+    pub fn in_use(&self) -> bool {
+        let Ok(store) = self.store.try_read() else { return true };
+        let mut fresh = self.fresh_blobs.lock().unwrap_or_else(|e| e.into_inner());
+        fresh.retain(|_, at| at.elapsed() < FRESH_FOR);
+        store.in_use() || !fresh.is_empty()
     }
 
     /// Which attachments later writes store gzip-encoded (`[attachments]` settings).

@@ -1411,14 +1411,14 @@ understands include:
 |---|---|
 | `[admins]` | server admins (plain or `-pbkdf2-` hashed passwords) |
 | `[chttpd]` | `bind_address`, `port`, `max_http_request_size`, `require_valid_user`, `docroot`, `authentication_handlers`, `header_timeout` (seconds a client has to send a request's headers, and a connection may stay idle; 60), `server_options` (`{max, N}`: connections at once), `max_connections_per_ip` (0, off), `max_request_memory` (what request bodies may hold in memory together, bytes or `N%`; a quarter of the process's memory, at most 2 GiB), `body_timeout` (seconds a request's body may make no progress; 60), `trusted_proxies` (whose `X-Forwarded-For` names the client) |
-| `[couchdb]` | `max_document_size`, `default_security`, `users_db_security_editable`, `node_name` |
+| `[couchdb]` | `max_dbs_open` (database files open at once; 500) ([Open databases](#open-databases)), `max_document_size`, `default_security`, `users_db_security_editable`, `node_name` |
 | `[chttpd_auth]` | `authentication_db`, `iterations`, `pbkdf2_prf`, `secret`, `timeout`, `public_fields`, `upgrade_hash_on_auth` |
 | `[jwt_keys]`, `[jwt_auth]` | JWT keys and required claims |
 | `[attachments]` | `compression_level`, `compressible_types` |
 | `[cluster]` | `q`, `n`, `nodes`, `secret`, `sync_interval_ms` |
 | `[smoosh]`, `[smoosh.<channel>]` | automatic compaction (below) |
 | `[aggregate]` | `max_memory`: bytes or `N%` of the process's memory limit, 50% by default ([Aggregation](#aggregation)) |
-| `[fairdb]` | `cache_size` (page cache for all open database and view index files together, bytes or `N%`; an eighth of the process's memory, at most 1 GiB), `cache_size_per_file` (the most one file gets; 64 MiB) ([Page cache](#page-cache)), `usage_stats`, `usage_days` ([Usage counts](#usage-counts)), `cas` |
+| `[fairdb]` | `close_idle_after` (seconds; 300, 0: never) ([Open databases](#open-databases)), `cache_size` (page cache for all open database and view index files together, bytes or `N%`; an eighth of the process's memory, at most 1 GiB), `cache_size_per_file` (the most one file gets; 64 MiB) ([Page cache](#page-cache)), `usage_stats`, `usage_days` ([Usage counts](#usage-counts)), `cas` |
 | `[hooks]` | change hooks: `enabled`, `allowed_hosts`, `allow_private` (false), `timeout`, `secret.<name>` ([Change hooks](#change-hooks)) |
 | `[ssl]` | HTTPS: `enable`, `port`, `cert_file`, `key_file`, `cacert_file`, `verify_ssl_certificates`, `fail_if_no_peer_cert`, `tls_versions`; FairDB's `redirect_http` and `reload_interval` ([HTTPS](#https)) |
 | `[log]` | `level` |
@@ -1432,6 +1432,15 @@ operating system caches the files too: raise `cache_size_per_file` for one large
 at random. Documents and attachments stored in the value log (4,000 bytes or more) do not use
 this cache. `_stats` (`fairdb.page_cache`) and `_prometheus` (`fairdb_page_cache_*`) show the
 budget and what is given out.
+
+<a id="open-databases"></a>
+**Open databases.** A database is opened when first asked for, and closed, with its view and
+search indexes, once nothing has asked for it for `[fairdb] close_idle_after` seconds (300; 0
+never closes one). Past `[couchdb] max_dbs_open` files (500; each shard is one), the databases
+not used for longest are closed first. One in use (a request, a `_changes` feed, a compaction,
+a pending hook) is never closed, even past the limit, where CouchDB answers an error. A closed
+database opens again by itself at the next request. In a cluster, databases with copies on
+other nodes stay open, as the nodes keep comparing them.
 
 **Automatic compaction** runs by default, as CouchDB's smoosh does: a database whose file is
 more than twice its data in use (`ratio_dbs`), or has more than 512 MiB to give back

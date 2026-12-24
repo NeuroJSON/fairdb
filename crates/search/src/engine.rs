@@ -1152,6 +1152,13 @@ pub fn forget(instance: u64) {
         .retain(|(i, _), _| *i != instance);
 }
 
+/// Whether a search index of a database is being used.
+pub fn in_use(instance: u64) -> bool {
+    let reg = registry().lock().unwrap_or_else(|e| e.into_inner());
+    let mut engines = reg.iter().filter(|((i, _), _)| *i == instance);
+    engines.any(|(_, e)| Arc::strong_count(e) > 1)
+}
+
 /// The signatures of a database's indexes of a flavor on disk or open.
 pub fn signatures(db: &Database, flavor: Flavor) -> Vec<String> {
     let mut out: Vec<String> = registry()

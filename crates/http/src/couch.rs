@@ -83,6 +83,8 @@ pub struct DbHandle {
     /// The shard map it was opened with (none for a database of one file): a change of the
     /// map makes it open again.
     pub(crate) map: Option<crate::shardmap::ShardMap>,
+    /// When it was last asked for, in ms since the server started.
+    used: AtomicU64,
 }
 
 type DesignCache = std::collections::HashMap<String, (Vec<(u64, u64)>, Arc<dyn std::any::Any + Send + Sync>)>;
@@ -479,7 +481,111 @@ impl Couch {
             name: name.into(),
             couch: self.me.clone(),
             map,
+            used: AtomicU64::new(self.now()),
         }))
+    }
+
+    /// Milliseconds since the server started.
+    fn now(&self) -> u64 {
+        self.started.elapsed().as_millis() as u64
+    }
+
+    /// Whether an open database can be closed, to be opened again when next asked for. Asked
+    /// with the open databases locked, so that no one new gets it meanwhile: nothing has its
+    /// handle (a request, a feed), a shard file, an index or a transaction of theirs, and no
+    /// compaction is going on or waiting. One in memory would be lost, and one with copies on
+    /// other nodes is looked at by every round of internal replication: they stay open.
+    fn closable(&self, name: &str, h: &Arc<DbHandle>) -> bool {
+        Arc::strong_count(h) == 1
+            && !h.compacting.load(std::sync::atomic::Ordering::Acquire)
+            && !h.db.has_remote()
+            && h.db.shards().iter().flat_map(|r| r.copies()).all(|s| {
+                s.local_arc().is_some_and(|d| {
+                    d.path().is_some()
+                        && Arc::strong_count(d) == 1
+                        && !d.in_use()
+                        && !fairdb_views::files::in_use(d.instance())
+                        && !fairdb_search::engine::in_use(d.instance())
+                })
+            })
+            && !self.smoosh.wants(name)
+    }
+
+    /// Closes a database [`Couch::closable`] allowed to.
+    fn close(&self, dbs: &mut HashMap<String, Arc<DbHandle>>, name: &str) {
+        let Some(h) = dbs.remove(name) else { return };
+        h.notifier.close();
+        for d in h.db.local_shards() {
+            fairdb_views::files::forget(d.instance(), None, false);
+            fairdb_search::engine::forget(d.instance());
+            self.smoosh.forget(d.instance());
+        }
+    }
+
+    /// Before a database of `adding` shard files is opened: closes those not used for longest
+    /// until it fits in `[couchdb] max_dbs_open` (500) open files. Those in use stay, even past the limit
+    /// (CouchDB refuses the request then).
+    fn make_room(&self, dbs: &mut HashMap<String, Arc<DbHandle>>, adding: usize) {
+        let max = crate::node::setting(self, "couchdb", "max_dbs_open")
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(500);
+        let files = |h: &Arc<DbHandle>| h.db.local_shards().count();
+        let mut open: usize = dbs.values().map(files).sum();
+        if open + adding <= max {
+            return;
+        }
+        let mut oldest: Vec<(u64, String)> = dbs
+            .iter()
+            .map(|(n, h)| (h.used.load(std::sync::atomic::Ordering::Relaxed), n.clone()))
+            .collect();
+        oldest.sort_unstable();
+        for (_, n) in oldest {
+            if open + adding <= max {
+                return;
+            }
+            let Some(h) = dbs.get(&n) else { continue };
+            if self.closable(&n, h) {
+                open -= files(h);
+                self.close(dbs, &n);
+            }
+        }
+    }
+
+    /// Closes the databases not used for `[fairdb] close_idle_after` seconds (300; 0: never).
+    pub(crate) fn close_idle(&self) {
+        let after = crate::node::setting(self, "fairdb", "close_idle_after")
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(300);
+        if after > 0 {
+            self.close_unused_for(std::time::Duration::from_secs(after));
+        }
+    }
+
+    /// Closes the databases last asked for `idle` ago or longer that nothing uses; how many
+    /// were closed.
+    pub fn close_unused_for(&self, idle: std::time::Duration) -> usize {
+        let Some(before) = self.now().checked_sub(idle.as_millis() as u64) else {
+            return 0;
+        };
+        let due = |h: &DbHandle| h.used.load(std::sync::atomic::Ordering::Relaxed) <= before;
+        let names: Vec<String> = self
+            .lock()
+            .iter()
+            .filter(|(_, h)| due(h))
+            .map(|(n, _)| n.clone())
+            .collect();
+        let mut closed = 0;
+        for n in names {
+            // one at a time: requests get the lock in between
+            let mut dbs = self.lock();
+            if dbs.get(&n).is_some_and(|h| due(h) && self.closable(&n, h)) {
+                self.close(&mut dbs, &n);
+                closed += 1;
+                drop(dbs);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        closed
     }
 
     /// Records a database event (`created`, `updated`, `deleted`) for `/_db_updates`.
@@ -491,7 +597,14 @@ impl Couch {
     pub fn get_db(&self, name: &str) -> Result<Arc<DbHandle>, ApiError> {
         let mut dbs = self.lock();
         if let Some(h) = dbs.get(name) {
+            h.used.store(self.now(), std::sync::atomic::Ordering::Relaxed);
             return Ok(h.clone());
+        }
+        // (a name that is no database's closes none)
+        if let Some(map) = self.shard_map(name)? {
+            self.make_room(&mut dbs, map.q());
+        } else if self.path_of(name).is_some_and(|p| p.is_file()) {
+            self.make_room(&mut dbs, 1);
         }
         // a shard map first: a database of one file that was split keeps that file until it
         // has been drained into its shards
@@ -566,6 +679,7 @@ impl Couch {
                 "The database could not be created, the file already exists.",
             ));
         }
+        self.make_room(&mut dbs, q);
         // several shards, or copies of one on several nodes
         let mut opened_map = None;
         let db = if q > 1 || n > 1 {

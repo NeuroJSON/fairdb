@@ -592,7 +592,7 @@ impl Database {
         // data stored ahead of its document, lately
         {
             let mut fresh = self.fresh_blobs.lock().unwrap_or_else(|e| e.into_inner());
-            fresh.retain(|_, at| at.elapsed() < std::time::Duration::from_secs(3600));
+            fresh.retain(|_, at| at.elapsed() < crate::db::FRESH_FOR);
             live.extend(fresh.keys().copied());
         }
         let mut w = self.store().write()?;

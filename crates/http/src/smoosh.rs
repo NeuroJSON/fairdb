@@ -319,6 +319,22 @@ impl Smoosh {
         json!({ "channels": out })
     }
 
+    /// Whether a file of the database waits for a compaction, or is in one.
+    pub(crate) fn wants(&self, db: &str) -> bool {
+        let queues = self.queues.lock().unwrap_or_else(|e| e.into_inner());
+        let tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        queues.values().any(|q| q.keys().any(|o| o.db() == db))
+            || tasks.iter().any(|t| t.object.as_ref().is_some_and(|o| o.db() == db))
+    }
+
+    /// Forgets what is kept for a database file that was closed.
+    pub(crate) fn forget(&self, instance: u64) {
+        self.compacted_seq
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|o, _| o.instance() != instance);
+    }
+
     fn running(&self, o: &Object) -> bool {
         self.tasks
             .lock()
@@ -598,12 +614,16 @@ pub(crate) fn compact_view_now(c: &Arc<Couch>, h: &DbHandle, name: &str, sig: [u
     }
 }
 
-/// Starts the scheduler: a round every second while the server runs.
+/// Starts the scheduler: a round every second while the server runs (idle databases are
+/// closed in it too).
 pub fn start(couch: &Arc<Couch>) {
     let me = Arc::downgrade(couch);
     let _ = std::thread::Builder::new().name("smoosh".into()).spawn(move || loop {
         match me.upgrade() {
-            Some(c) => c.smoosh.tick(&c),
+            Some(c) => {
+                c.close_idle();
+                c.smoosh.tick(&c);
+            }
             None => return,
         }
         std::thread::sleep(Duration::from_secs(1));

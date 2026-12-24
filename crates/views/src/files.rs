@@ -180,6 +180,13 @@ pub fn remove(db: &Database, sig: &[u8; 16]) -> Result<(), Error> {
     Ok(())
 }
 
+/// Whether an index of a database is being used (built, read or compacted).
+pub fn in_use(instance: u64) -> bool {
+    let reg = registry().lock().unwrap_or_else(|e| e.into_inner());
+    let mut files = reg.iter().filter(|((i, _), _)| *i == instance);
+    files.any(|(_, f)| Arc::strong_count(f) > 1 || f.compacting() || f.store.try_read().map_or(true, |s| s.in_use()))
+}
+
 /// Forgets every index of a database going away (deleted or closed), and with `delete`
 /// removes their files: a database made again with the same name starts with none.
 pub fn forget(instance: u64, db_file: Option<&Path>, delete: bool) {
@@ -187,6 +194,8 @@ pub fn forget(instance: u64, db_file: Option<&Path>, delete: bool) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .retain(|(i, _), _| *i != instance);
+    crate::index::forget(instance);
+    crate::query::forget(instance);
     if let (true, Some(p)) = (delete, db_file) {
         let _ = std::fs::remove_dir_all(index_dir(p));
     }

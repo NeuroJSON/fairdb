@@ -291,6 +291,13 @@ impl Store {
         self.group.sync(&self.db, &self.logs, upto)
     }
 
+    /// Whether a transaction is open: closing the store now would leave the file open (and
+    /// locked) until it ends.
+    pub fn in_use(&self) -> bool {
+        // every open transaction holds the idle list (and a writer the database)
+        std::sync::Arc::strong_count(&self.db) > 1 || std::sync::Arc::strong_count(&self.idle) > 1
+    }
+
     /// Whether an I/O error left the store unable to go on until [`Store::reopen`] (redb
     /// begins no new transactions after one; those begun before still read).
     pub fn is_broken(&self) -> bool {
@@ -305,8 +312,7 @@ impl Store {
     /// could meet pages the new one reuses), it fails, to be tried again.
     pub fn reopen(&mut self, path: &Path) -> Result<()> {
         lock(&self.idle).txns.clear();
-        // every open transaction holds the idle list (and a writer the database)
-        if std::sync::Arc::strong_count(&self.db) > 1 || std::sync::Arc::strong_count(&self.idle) > 1 {
+        if self.in_use() {
             return Err(redb::StorageError::PreviousIo.into());
         }
         // the old database closed first: it holds the file's lock

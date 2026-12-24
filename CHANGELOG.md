@@ -43,6 +43,9 @@ see the README's [Upgrades](README.md#upgrades) for what a version promises abou
 
 ### Added
 
+- Databases that nothing uses are closed, with their indexes: after `[fairdb]
+  close_idle_after` seconds (300), and sooner past `[couchdb] max_dbs_open` files (500).
+  A database once opened used to stay open, with its memory, until the server stopped.
 - `[fairdb] cache_size`: one budget for the page caches of all open database and view index
   files (by default an eighth of the process's memory, at most 1 GiB); each could take 1 GiB
   before. `cache_size_per_file` (64 MiB) is the most one file gets. `_stats` and
