@@ -21,6 +21,9 @@ see the README's [Upgrades](README.md#upgrades) for what a version promises abou
   metadata services), by address, name or redirect, unless the host is named in `[hooks]
   allowed_hosts` or `[hooks] allow_private = true` is set. **A hook to a local service needs
   one of the two.**
+- A setting saved through `/_node/_local/_config` with a line break in its name or value is a
+  400. An admin could write other sections into `local.ini` with one, those that may not be
+  changed over HTTP included.
 
 ### Fixed
 
@@ -45,6 +48,10 @@ see the README's [Upgrades](README.md#upgrades) for what a version promises abou
 
 ### Added
 
+- Backups of the running server: `POST /_backup` copies all databases or some, each as of
+  one instant, into `[backup] dir`, with checksums; `POST /_restore` makes a database of
+  one in a backup, and `fairdb restore BACKUP --data NEWDIR` a whole server (`--check` only
+  checks). See the README's [Backups](README.md#backups).
 - Databases that nothing uses are closed, with their indexes: after `[fairdb]
   close_idle_after` seconds (300), and sooner past `[couchdb] max_dbs_open` files (500).
   A database once opened used to stay open, with its memory, until the server stopped.

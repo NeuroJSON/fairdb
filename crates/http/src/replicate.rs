@@ -400,6 +400,7 @@ pub fn scheduler(couch: &Couch, path: &[&str], req: &Req) -> Result<Response, Ap
                 .filter(live)
                 .map(|j| j.task_json(&format!("<0.{}.0>", j.started_on % 100000)))
                 .chain(couch.smoosh.tasks_json(&couch.config.node_name))
+                .chain(couch.backups.tasks_json(&couch.config.node_name))
                 .collect(),
         ),
         ["_scheduler", "jobs"] => {

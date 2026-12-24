@@ -3,6 +3,7 @@
 //! ```text
 //! fairdb [--config FILE.ini]... [--data DIR] [--bind ADDR] [--admin NAME:PASSWORD]... [--log]
 //!          [--admin-party] [--ssl-cert FILE --ssl-key FILE [--ssl-port N] [--ssl-redirect]]
+//! fairdb restore BACKUP (--data NEWDIR | --check)
 //! ```
 //!
 //! Defaults: `--data ./data`, `--bind 127.0.0.1:5984`. Admins also come from
@@ -33,7 +34,8 @@ use fairdb_http::{router, Config, Couch};
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 const USAGE: &str = "usage: fairdb [--config FILE.ini]... [--data DIR] [--bind ADDR] [--admin NAME:PASSWORD]... \
-                     [--log] [--admin-party] [--ssl-cert FILE --ssl-key FILE [--ssl-port N] [--ssl-redirect]]";
+                     [--log] [--admin-party] [--ssl-cert FILE --ssl-key FILE [--ssl-port N] [--ssl-redirect]]\n       \
+                     fairdb restore BACKUP (--data NEWDIR | --check)";
 
 /// `[section]` and `key = value` lines; `;` and `#` start comments.
 fn parse_ini(text: &str) -> Result<Vec<(String, String, String)>, String> {
@@ -192,7 +194,30 @@ fn parse_args(
 /// CouchDB's 1000. Only the pages used are committed.
 const THREAD_STACK: usize = 64 << 20;
 
+/// `fairdb restore BACKUP --data DIR`, or `--check` to only check the backup.
+fn restore(args: &[String]) -> Result<String, String> {
+    let usage = "usage: fairdb restore BACKUP (--data NEWDIR | --check)";
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (from, to) = match args[..] {
+        [from, "--data", to] | ["--data", to, from] => (from, Some(std::path::Path::new(to))),
+        [from, "--check"] | ["--check", from] => (from, None),
+        _ => return Err(usage.into()),
+    };
+    fairdb_http::backup::restore_dir(std::path::Path::new(from), to)
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "restore") {
+        match restore(&args[1..]) {
+            Ok(done) => println!("{done}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_stack_size(THREAD_STACK)

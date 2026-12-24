@@ -74,6 +74,7 @@ Handler references are to apache/couchdb `src/chttpd/src/`.
 | `PATCH /{db}/{doc}` (JSON Patch RFC 6902 with `incr`, JSON Merge Patch RFC 7386), `PUT`/`DELETE /{db}/{doc}/_jpath/{path}` (FairDB) | – | done | not in CouchDB |
 | Change hooks: `hooks` in design documents (URL, selector, transform, HMAC), `/{db}/_hooks`, `[hooks]` (FairDB) | – | done | not in CouchDB |
 | `POST`/`GET /{db}/_aggregate`, `/_aggregate/_explain`, `_design/{ddoc}/_aggregate/{name}`: MongoDB's pipeline (every stage but `$out`, `$merge`, `$densify`, `$geoNear`; `$search`/`$searchMeta` in Atlas Search's syntax) (FairDB) | – | done | not in CouchDB |
+| `GET`/`POST /_backup`, `GET /_backup/{name}`, `POST /_restore`: backups of the running server (not in a cluster), restored by database, or whole with `fairdb restore` (FairDB) | – | done | not in CouchDB |
 | `_design/{ddoc}/_view/{view}/_search` (full-text search of a view's rows), `$text` in a view's `_find` (FairDB) | – | done | not in CouchDB |
 | Per-document readers: `doc_readers` in `_security`, enforced on document reads, `_all_docs`, `_changes`, `_bulk_get`, `_find`, views, search, folders, show/update (FairDB) | – | done | not in CouchDB (like CouchDB's per-document `_access` proposal, on a field of the database's choosing) |
 | Mango `text` and `nouveau` indexes (`_index` types, `$text`, selectors as Lucene queries, sort, bookmarks, `_explain`, `use_index`) | – | done | mango_idx_text, mango_cursor_text, mango_selector_text, mango_native_proc, mango_*_nouveau; Elixir mango tests of search.elixir 46/46 |

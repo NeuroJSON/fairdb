@@ -48,6 +48,10 @@ otherwise), once users can upgrade.
 - **Keep the data directory private.** It holds the database files, `local.ini` (admins'
   password hashes) and `.secret` (which signs session cookies); the server writes the last
   two readable by their owner only.
+- **Make backups, and keep them private too** (`[backup] dir`, README's
+  [Backups](README.md#backups)): a full one holds the same secrets. Its files are readable by
+  the server's account only; keep them so where you copy them. Where backups go can be set in
+  the ini file only, so an admin's password does not let anyone choose where files are written.
 - **Change hooks** send documents to the URLs design documents name: limit them with
   `[hooks] allowed_hosts`, or turn them off (`[hooks] enabled = false`). Hosts at private
   addresses are refused unless named there (or `[hooks] allow_private = true`). Through an

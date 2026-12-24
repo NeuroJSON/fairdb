@@ -76,6 +76,8 @@ pub fn dispatch(couch: &Couch, req: Req) -> ApiResult {
         ["_membership"] => crate::node::membership(couch, &req),
         ["_cluster_setup"] => crate::node::cluster_setup(couch, &req),
         ["_reshard", rest @ ..] => reshard_req(couch, rest, &req),
+        ["_backup", rest @ ..] => crate::backup::backup_req(couch, rest, &req),
+        ["_restore"] => crate::backup::restore_req(couch, &req),
         ["_dbs_info"] => crate::node::dbs_info(couch, &req),
         ["_access"] => crate::levels::server_access(couch, &req),
         ["_find"] => crate::crossfind::cross_find(couch, &req),
@@ -98,7 +100,7 @@ pub fn dispatch(couch: &Couch, req: Req) -> ApiResult {
             Ok(json(200, &JValue::Array(names.into_iter().map(s).collect())))
         }),
         // the global endpoints have nothing under them
-        ["_all_dbs" | "_dbs_info" | "_uuids" | "_up" | "_membership" | "_session" | "_replicate" | "_access" | "_find" | "_reload_query_servers", _, ..] | ["_cas", _, _, ..] => {
+        ["_all_dbs" | "_dbs_info" | "_uuids" | "_up" | "_membership" | "_session" | "_replicate" | "_access" | "_find" | "_reload_query_servers" | "_restore", _, ..] | ["_cas", _, _, ..] => {
             Err(ApiError::not_found("missing"))
         }
         [first, ..] if first.starts_with('_') && validate_db_name(first).is_err() => {

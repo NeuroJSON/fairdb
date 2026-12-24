@@ -107,6 +107,12 @@ impl Usage {
         u
     }
 
+    /// The counts now, for a backup.
+    pub(crate) fn snapshot(&self) -> Option<fairdb_storage::ReadTxn> {
+        let _ = self.flush();
+        self.store()?.read().ok()
+    }
+
     /// The file, opened on first use, and again after an I/O error (a full disk) left it
     /// refusing transactions.
     fn store(&self) -> Option<RwLockReadGuard<'_, Store>> {

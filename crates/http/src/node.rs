@@ -191,7 +191,7 @@ pub fn has_admins(couch: &Couch) -> bool {
 }
 
 /// Sections the HTTP API may not change (`couch_util:check_config_blacklist/1`).
-const READ_ONLY: [&str; 9] = [
+const READ_ONLY: [&str; 10] = [
     "daemons",
     "external",
     "httpd_design_handlers",
@@ -201,6 +201,8 @@ const READ_ONLY: [&str; 9] = [
     "os_daemons",
     "query_servers",
     "feature_flags",
+    // where on the machine files are written
+    "backup",
 ];
 
 fn section_json(sec: &BTreeMap<String, String>) -> JValue {
@@ -278,6 +280,14 @@ pub fn node(couch: &Couch, rest: &[&str], req: &Req) -> ApiResult {
 /// Saves a change to the configuration file, unless the request says not to
 /// (`X-Couch-Persist: false`, as CouchDB's).
 fn persist(couch: &Couch, req: Option<&Req>, sec: &str, key: &str, value: Option<&str>) -> Result<(), ApiError> {
+    // a line break would write lines of its own into the file: settings of any section, those
+    // that cannot be changed over HTTP too
+    if [sec, key, value.unwrap_or_default()]
+        .iter()
+        .any(|t| t.contains(['\n', '\r']))
+    {
+        return Err(ApiError::bad_request("a setting cannot have line breaks"));
+    }
     let Some(path) = &couch.config.config_file else {
         return Ok(());
     };

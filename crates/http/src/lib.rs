@@ -9,6 +9,7 @@ mod aggregate;
 mod aggregate_search;
 mod api;
 mod auth;
+pub mod backup;
 mod bjfile;
 mod body;
 mod bundle;

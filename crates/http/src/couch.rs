@@ -180,6 +180,8 @@ pub struct Couch {
     pub(crate) smoosh: crate::smoosh::Smoosh,
     /// Change hooks (`hooks` of design documents).
     pub(crate) hooks: crate::hooks::Hooks,
+    /// Backups and restores (`/_backup`, `/_restore`).
+    pub(crate) backups: crate::backup::Backups,
     started: std::time::Instant,
 }
 
@@ -259,6 +261,15 @@ pub const DIR_FORMAT_VERSION: u32 = 1;
 /// The data directory's layout: a newer one than [`DIR_FORMAT_VERSION`] is refused; none (a
 /// new directory, or one used before the file was kept, which has layout 1) is written.
 fn check_dir_format(dir: &std::path::Path) -> std::io::Result<()> {
+    if dir.join(crate::backup::RESTORING).exists() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "a backup was being restored into {} and was not finished: remove the directory, and restore again",
+                dir.display()
+            ),
+        ));
+    }
     let path = dir.join(DIR_FORMAT_FILE);
     let found = match std::fs::read_to_string(&path) {
         Ok(t) => t.trim().parse::<u32>().map_err(|_| {
@@ -333,6 +344,7 @@ impl Couch {
             reshard: Default::default(),
             smoosh: Default::default(),
             hooks: Default::default(),
+            backups: Default::default(),
             started: std::time::Instant::now(),
         };
         // kept in the data directory, so they survive restarts

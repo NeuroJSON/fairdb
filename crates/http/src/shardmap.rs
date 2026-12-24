@@ -37,6 +37,35 @@ fn internal(e: impl std::fmt::Display) -> ApiError {
 }
 
 impl ShardMap {
+    /// The map's document: the nodes of each range's copies (`me`, where the map names none).
+    /// Without `me`, no node at all: a map for whichever server holds the files.
+    pub(crate) fn body(&self, me: Option<&str>) -> Object {
+        let mut by_range = Object::new();
+        let mut by_node: std::collections::BTreeMap<String, Vec<JValue>> = Default::default();
+        for (i, r) in self.ranges.iter().enumerate() {
+            let n = fairdb_fabric::range_name(*r);
+            let nodes = me.map(|me| self.nodes_of(i, me)).unwrap_or_default();
+            by_range.insert(
+                n.as_str().into(),
+                JValue::Array(nodes.iter().map(|x| JValue::Str(x.as_str().into())).collect()),
+            );
+            for node in nodes {
+                by_node.entry(node).or_default().push(JValue::Str(n.as_str().into()));
+            }
+        }
+        let by_node: Object = by_node.into_iter().map(|(k, v)| (k.into(), JValue::Array(v))).collect();
+        let mut body = Object::new();
+        body.insert("shard_suffix".into(), JValue::Str(self.suffix.as_str().into()));
+        body.insert("by_range".into(), JValue::Object(by_range));
+        body.insert("by_node".into(), JValue::Object(by_node));
+        let mut props = Object::new();
+        if self.partitioned {
+            props.insert("partitioned".into(), JValue::Bool(true));
+        }
+        body.insert("props".into(), JValue::Object(props));
+        body
+    }
+
     /// How many ranges.
     pub fn q(&self) -> usize {
         self.ranges.len()
@@ -89,30 +118,7 @@ impl Couch {
     /// added or moved, a range split).
     pub(crate) fn put_shard_map(&self, name: &str, map: &ShardMap) -> Result<(), ApiError> {
         let Some(d) = self.dbs_db()? else { return Ok(()) };
-        let mut by_range = Object::new();
-        let mut by_node: std::collections::BTreeMap<String, Vec<JValue>> = Default::default();
-        for (i, r) in map.ranges.iter().enumerate() {
-            let n = fairdb_fabric::range_name(*r);
-            let nodes = map.nodes_of(i, &self.config.node_name);
-            by_range.insert(
-                n.as_str().into(),
-                JValue::Array(nodes.iter().map(|x| JValue::Str(x.as_str().into())).collect()),
-            );
-            for node in nodes {
-                by_node.entry(node).or_default().push(JValue::Str(n.as_str().into()));
-            }
-        }
-        let by_node: Object = by_node.into_iter().map(|(k, v)| (k.into(), JValue::Array(v))).collect();
-        let mut body = Object::new();
-        body.insert("shard_suffix".into(), JValue::Str(map.suffix.as_str().into()));
-        body.insert("by_range".into(), JValue::Object(by_range));
-        body.insert("by_node".into(), JValue::Object(by_node));
-        let mut props = Object::new();
-        if map.partitioned {
-            props.insert("partitioned".into(), JValue::Bool(true));
-        }
-        body.insert("props".into(), JValue::Object(props));
-        put_map_doc(d, name, body)
+        put_map_doc(d, name, map.body(Some(&self.config.node_name)))
     }
 }
 

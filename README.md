@@ -307,6 +307,7 @@ inside FairDB with no separate search service.
 | `POST /{db}/{doc}/_snapshot` | an immutable, checkable version of a dataset and its file list | [Snapshots](#snapshots) |
 | `GET /{db}/{doc}/_snapshots/{v}[/files.tsv\|/SHA256SUMS\|/_raw/...\|/_bundle\|/_verify]` | a snapshot, its files and its check | [Snapshots](#snapshots) |
 | `GET /_snapshots/_pinned` | the store objects that snapshots keep (server admins) | [Snapshots](#snapshots) |
+| `POST /_backup`, `GET /_backup[/{name}]`, `POST /_restore`; `fairdb restore` | backups of the running server, their files and checksums; a database, or a whole server, from one (server admins) | [Backups](#backups) |
 | `large=true` | a response past `[fairdb] max_inline_bytes` anyway | [Large responses](#large-responses) |
 
 **Integration**
@@ -1419,6 +1420,7 @@ understands include:
 | `[smoosh]`, `[smoosh.<channel>]` | automatic compaction (below) |
 | `[aggregate]` | `max_memory`: bytes or `N%` of the process's memory limit, 50% by default ([Aggregation](#aggregation)) |
 | `[fairdb]` | `close_idle_after` (seconds; 300, 0: never) ([Open databases](#open-databases)), `cache_size` (page cache for all open database and view index files together, bytes or `N%`; an eighth of the process's memory, at most 1 GiB), `cache_size_per_file` (the most one file gets; 64 MiB) ([Page cache](#page-cache)), `usage_stats`, `usage_days` ([Usage counts](#usage-counts)), `cas` |
+| `[backup]` | `dir`: where `POST /_backup` puts backups; none are made without it. Only in the ini file, not over HTTP ([Backups](#backups)) |
 | `[hooks]` | change hooks: `enabled`, `allowed_hosts`, `allow_private` (false), `timeout`, `secret.<name>` ([Change hooks](#change-hooks)) |
 | `[ssl]` | HTTPS: `enable`, `port`, `cert_file`, `key_file`, `cacert_file`, `verify_ssl_certificates`, `fail_if_no_peer_cert`, `tls_versions`; FairDB's `redirect_http` and `reload_interval` ([HTTPS](#https)) |
 | `[log]` | `level` |
@@ -1564,10 +1566,89 @@ db.example.org {
 
 ### Backups
 
-- **Replication**, while the server runs: replicate each database to another FairDB or
-  CouchDB server (`POST /_replicate` with `"create_target": true`, or a continuous
+**Of the running server.** Name a directory for backups in the ini file, on another disk than
+the data if there is one, and restart:
+
+```ini
+[backup]
+dir = /backup/fairdb
+```
+
+```bash
+# everything: databases, users, saved settings, usage counts
+curl -u admin -X POST http://localhost:5984/_backup -H 'Content-Type: application/json' -d '{}'
+# {"id":1,"type":"backup","backup":"2026-12-23T02-00-00Z","state":"running","progress":0,...,"ok":true}
+
+# some databases; answered when it is done, with an error status if it failed
+curl -u admin -X POST http://localhost:5984/_backup -H 'Content-Type: application/json' \
+     -d '{"databases": ["study1", "study2"], "wait": true}'
+
+curl -u admin http://localhost:5984/_backup                        # the backups there are, and recent jobs
+curl -u admin http://localhost:5984/_backup/2026-12-23T02-00-00Z   # one: its databases, files and checksums
+```
+
+Reads and writes go on meanwhile, and `/_active_tasks` shows the progress. Each database is
+copied as it was at one instant (its shards' snapshots are taken together); databases are
+copied one after another, so two of them may be some time apart. A backup is made under a name ending in
+`.partial` and gets its own once every file is on the disk: a backup that failed, or whose
+server was killed, is never listed. It holds what is in use, not the space a compaction would
+free, and no indexes: they are built again when first asked for, which takes a while for large
+databases. One backup or restore runs at a time (another is a 409), and one the disk has no room
+for is refused (507).
+
+**Restoring one database**, into the running server. It never writes over a database: give it
+another name with `as`, or delete the old one first.
+
+```bash
+curl -u admin -X POST http://localhost:5984/_restore -H 'Content-Type: application/json' \
+     -d '{"backup": "2026-12-23T02-00-00Z", "database": "study1", "as": "study1-before", "wait": true}'
+```
+
+**Restoring the whole server**, into a new directory, with no server running on it:
+
+```bash
+fairdb restore /backup/fairdb/2026-12-23T02-00-00Z --check           # only checks every file
+fairdb restore /backup/fairdb/2026-12-23T02-00-00Z --data /var/lib/fairdb-new
+fairdb --config /etc/fairdb/local.ini --data /var/lib/fairdb-new
+```
+
+Every file is checked against its SHA-256 before it is used; a damaged backup is refused. The
+restored server has the old one's identity, and goes on with the replications in its
+`_replicator` and with its change hooks: do not run both at once.
+
+**Every night**, from cron, keeping 14 days. `~/.netrc` (mode 600) holds the admin's password;
+with `wait` and `-f`, a backup that fails makes cron send a mail:
+
+```cron
+0 2 * * * curl -sS -f -n -o /dev/null -X POST http://localhost:5984/_backup -H 'Content-Type: application/json' -d '{"wait":true}' && find /backup/fairdb -mindepth 1 -maxdepth 1 -type d -name '20*Z*' ! -name '*.partial' -mtime +14 -exec rm -r {} +
+```
+
+FairDB deletes no backups itself. **Copy them to another machine**: a backup on the server is
+lost with it. They are as secret as the data directory: a full one has the admins' password
+hashes and the key that signs session cookies.
+
+**Try a restore** before you need one, and now and then after: on another machine, or on
+another port beside the running server.
+
+```bash
+fairdb restore /backup/fairdb/NAME --data /tmp/drill
+fairdb --data /tmp/drill --bind 127.0.0.1:5999    # look at a few documents, then stop it
+rm -r /tmp/drill
+```
+
+(With replications or change hooks in the backup, cut the drill's server off from the network: it
+would run them too.)
+
+Not in a backup: the ini files given with `--config`, TLS certificates, and the content store
+(`[fairdb] cas`). A cluster's nodes, and servers with their databases in memory, make none.
+
+**Other ways:**
+
+- **Replication**, while the server runs, and for clusters: replicate each database to another
+  FairDB or CouchDB server (`POST /_replicate` with `"create_target": true`, or a continuous
   `_replicator` document). Documents, revisions, attachments and design documents are
-  copied; `_security` and `_local` documents are not, and indexes are built again there.
+  copied; `_security` and `_local` documents are not, and indexes are built again there. A
+  document deleted by mistake is deleted there too.
 - **The data directory**, whole: with the server stopped, copy it; while it runs, take an
   atomic file-system snapshot of it (LVM, ZFS, btrfs, APFS): the files are written so that a
   copy taken at any instant opens as after a crash, with every acknowledged write in it (the
