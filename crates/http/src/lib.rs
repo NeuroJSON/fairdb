@@ -10,6 +10,7 @@ mod aggregate_search;
 mod api;
 mod auth;
 mod bjfile;
+mod body;
 mod bundle;
 mod changes;
 mod chunked;
@@ -237,9 +238,15 @@ async fn handle_inner(
             return Err(ApiError::method_not_allowed("POST"));
         }
         let op = op.to_string();
-        let body = axum::body::to_bytes(Body::new(body), usize::MAX)
-            .await
-            .map_err(|_| ApiError::bad_request("an unreadable body"))?;
+        // only from a node of the cluster, and as long as that node says it is
+        let max = match cluster::admit(&couch, &op, &parts.headers) {
+            Ok(n) => n,
+            Err(r) => {
+                body::drain(body).await;
+                return Ok(r);
+            }
+        };
+        let (body, _held) = body::read(&couch, body, body::Limits { max, anonymous: false }).await?;
         return Ok(cluster::rpc(couch, op, &parts.headers, body).await);
     }
     // Fauxton's files: public, as the page itself asks for a login
@@ -248,9 +255,6 @@ async fn handle_inner(
     }
     let hot = node::hot(&couch);
     let limit = hot.max_request.unwrap_or(couch.config.max_http_request_size);
-    let body = axum::body::to_bytes(Body::new(body), limit)
-        .await
-        .map_err(|_| ApiError::new(413, "too_large", "the request entity is too large"))?;
     let query = parts
         .uri
         .query()
@@ -288,7 +292,7 @@ async fn handle_inner(
         },
         query,
         headers: parts.headers,
-        body,
+        body: Default::default(),
         user: Default::default(),
         max_inline: None,
         https: parts.extensions.get::<Https>().is_some(),
@@ -302,11 +306,25 @@ async fn handle_inner(
             auth::Via::Default
         }
         None => {
-            let (user, via) = auth::authenticate(&couch, &req)?;
+            // before the body is read: a client that may not come in sends none of it
+            let (user, via) = match auth::authenticate(&couch, &req) {
+                Ok(x) => x,
+                Err(e) => {
+                    body::drain(body).await;
+                    return Err(e);
+                }
+            };
             req.user = user;
             via
         }
     };
+    let limits = body::Limits {
+        max: limit as u64,
+        anonymous: !internal && req.user.name.is_none() && !req.user.is_admin(),
+    };
+    // kept until the request is answered
+    let (bytes, _held) = body::read(&couch, body, limits).await?;
+    req.body = bytes;
     if internal {
         // the replicator's own reads count as replication
         req.headers

@@ -82,6 +82,10 @@ pub struct Hot {
     pub decode_plus: bool,
     /// `[chttpd] max_http_request_size`, when set at runtime.
     pub max_request: Option<usize>,
+    /// `[chttpd] max_request_memory`: what request bodies may hold together.
+    pub request_memory: u64,
+    /// `[chttpd] body_timeout`: how long a body may make no progress.
+    pub body_timeout: std::time::Duration,
     /// `[chttpd] allow_jsonp` (false).
     pub allow_jsonp: bool,
     /// The authentication database.
@@ -110,6 +114,16 @@ pub fn hot(couch: &Couch) -> Arc<Hot> {
         Arc::new(Hot {
             decode_plus: flag("chttpd", "decode_plus_to_space", true),
             max_request: get("chttpd", "max_http_request_size").and_then(|v| v.parse().ok()),
+            request_memory: memory_setting(
+                get("chttpd", "max_request_memory").as_deref(),
+                process_memory_limit().map_or(1 << 30, |l| l / 2),
+            ),
+            body_timeout: std::time::Duration::from_secs(
+                get("chttpd", "body_timeout")
+                    .and_then(|v| v.trim().parse().ok())
+                    .filter(|n| *n > 0)
+                    .unwrap_or(60),
+            ),
             allow_jsonp: flag("chttpd", "allow_jsonp", false),
             users_db: get("chttpd_auth", "authentication_db")
                 .or_else(|| get("couch_httpd_auth", "authentication_db"))

@@ -37,10 +37,15 @@ otherwise), once users can upgrade.
   open-file limit allows), and `[chttpd] max_connections_per_ip` for one address (off by
   default; not behind a proxy, whose address every connection has). Idle connections close
   after `[chttpd] header_timeout`.
+- **Request bodies are limited** in size (`[chttpd] max_http_request_size`), in what they
+  hold in memory together (`max_request_memory`) and in how long they may stall
+  (`body_timeout`), and are read only after the credentials are checked.
 - **Set `_security` on each database.** New databases are readable by admins only
   (`[couchdb] default_security = admin_only`), as in CouchDB 3.
 - **Keep the data directory private.** It holds the database files, `local.ini` (admins'
   password hashes) and `.secret` (which signs session cookies); the server writes the last
   two readable by their owner only.
 - **Change hooks** send documents to the URLs design documents name: limit them with
-  `[hooks] allowed_hosts`, or turn them off (`[hooks] enabled = false`).
+  `[hooks] allowed_hosts`, or turn them off (`[hooks] enabled = false`). Hosts at private
+  addresses are refused unless named there (or `[hooks] allow_private = true`). Through an
+  `HTTP_PROXY`, the proxy looks the names up, and has to keep them off its own network.

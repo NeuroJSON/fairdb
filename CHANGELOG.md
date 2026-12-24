@@ -5,6 +5,22 @@ see the README's [Upgrades](README.md#upgrades) for what a version promises abou
 
 ## [Unreleased]
 
+### Security
+
+- Request bodies are read after the client's credentials are checked. Before, anyone could
+  have the server hold a body in memory: of any size through `/_cluster/rpc/` (whose
+  signature was checked only once the body was read, in no cluster too), and up to
+  `max_http_request_size` elsewhere. Cluster calls now carry a signed length, checked first:
+  **the nodes of a cluster have to be upgraded together**.
+- `[chttpd] max_request_memory`: a budget for all request bodies in memory (half of the
+  process's memory by default; a quarter of that for clients without credentials), past
+  which a request is a 503. `[chttpd] body_timeout` (60 seconds): a body that stops coming
+  is a 408; it used to hold its connection for ever.
+- Change hooks no longer send to private addresses (this machine, the local network, cloud
+  metadata services), by address, name or redirect, unless the host is named in `[hooks]
+  allowed_hosts` or `[hooks] allow_private = true` is set. **A hook to a local service needs
+  one of the two.**
+
 ### Fixed
 
 - Login lockouts count per client address, name and salt, as CouchDB's do: a wrong

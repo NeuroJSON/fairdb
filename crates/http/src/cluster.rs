@@ -28,6 +28,11 @@ use crate::util::ApiError;
 
 /// The header with a call's signature.
 const SIGNATURE: &str = "x-fairdb-cluster";
+/// The header with the length of a call's body and a signature of it, `<bytes>:<hex>`: what
+/// is checked before the body is read, so that only a node of the cluster can have this one
+/// hold a body in memory. (No time in it: the nodes' clocks need not agree. Sent again by
+/// someone who saw it, it lets in a body of that length, whose own signature must match.)
+const LENGTH: &str = "x-fairdb-cluster-length";
 
 /// How long a node may take to answer one call.
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
@@ -37,7 +42,25 @@ fn sign(secret: &str, op: &str, body: &[u8]) -> String {
     m.update(op.as_bytes());
     m.update(b"\0");
     m.update(body);
-    m.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect()
+    hex(&m.finalize().into_bytes())
+}
+
+/// What [`LENGTH`]'s signature is of (no operation has a name like it).
+fn length_mac(secret: &str, op: &str, len: u64) -> Hmac<Sha256> {
+    let mut m = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("HMAC takes any key");
+    m.update(format!("length:{op}\0{len}").as_bytes());
+    m
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(t: &str) -> Option<Vec<u8>> {
+    (0..t.len())
+        .step_by(2)
+        .map(|i| t.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()))
+        .collect()
 }
 
 /// Calls to one node over HTTP.
@@ -51,10 +74,13 @@ impl fairdb_fabric::Rpc for HttpRpc {
     fn call(&self, op: &str, args: JValue) -> Result<JValue, Error> {
         let body = wire::encode(&args)?;
         let sig = sign(&self.secret, op, &body);
+        let mac = length_mac(&self.secret, op, body.len() as u64).finalize().into_bytes();
+        let length = format!("{}:{}", body.len(), hex(&mac));
         let resp = self
             .client
             .post(format!("{}/_cluster/rpc/{op}", self.url.trim_end_matches('/')))
             .header(SIGNATURE, sig)
+            .header(LENGTH, length)
             .header("content-type", "application/bjdata")
             .body(body)
             .send()
@@ -208,6 +234,28 @@ fn reply(v: Result<JValue, Error>) -> Response {
     r
 }
 
+fn unsigned() -> Response {
+    reply(Err(Error::Unauthorized(
+        "a cluster call without the cluster's signature".into(),
+    )))
+}
+
+/// Whether a call comes from a node of the cluster, by its headers alone: how long its body
+/// may be, or the answer that refuses it.
+#[allow(clippy::result_large_err)]
+pub fn admit(couch: &Couch, op: &str, headers: &HeaderMap) -> Result<u64, Response> {
+    let Some(secret) = couch.cluster_secret() else {
+        return Err(reply(Err(Error::Forbidden("this node is in no cluster".into()))));
+    };
+    let signed = || {
+        let (len, sig) = headers.get(LENGTH)?.to_str().ok()?.split_once(':')?;
+        let len: u64 = len.parse().ok()?;
+        length_mac(&secret, op, len).verify_slice(&unhex(sig)?).ok()?;
+        Some(len)
+    };
+    signed().ok_or_else(unsigned)
+}
+
 /// `POST /_cluster/rpc/<op>`: a call from another node.
 pub async fn rpc(couch: Arc<Couch>, op: String, headers: &HeaderMap, body: axum::body::Bytes) -> Response {
     let Some(secret) = couch.cluster_secret() else {
@@ -219,14 +267,8 @@ pub async fn rpc(couch: Arc<Couch>, op: String, headers: &HeaderMap, body: axum:
     m.update(op.as_bytes());
     m.update(b"\0");
     m.update(&body);
-    let given_bytes: Option<Vec<u8>> = (0..given.len())
-        .step_by(2)
-        .map(|i| given.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()))
-        .collect();
-    if given_bytes.is_none_or(|g| m.verify_slice(&g).is_err()) {
-        return reply(Err(Error::Unauthorized(
-            "a cluster call without the cluster's signature".into(),
-        )));
+    if unhex(given).is_none_or(|g| m.verify_slice(&g).is_err()) {
+        return unsigned();
     }
     let r = tokio::task::spawn_blocking(move || serve(&couch, &op, &body))
         .await

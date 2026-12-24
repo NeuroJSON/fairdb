@@ -87,9 +87,7 @@ async fn wait_for(rx: &Receiver, n: usize, secs: u64) -> Vec<Value> {
 #[tokio::test(flavor = "multi_thread")]
 async fn hooks_deliver_matching_changes() {
     let rx = receiver();
-    let couch = Couch::in_memory();
-    fairdb_http::start_hooks(&couch);
-    let app = router(couch);
+    let app = server(&[("allowed_hosts", "127.0.0.1")]);
     call(&app, "PUT", "/db", None).await;
     call(&app, "PUT", "/db/a", Some(json!({"status": "draft", "name": "A"}))).await;
     call(&app, "PUT", "/db/b", Some(json!({"status": "released", "name": "B"}))).await;
@@ -213,9 +211,7 @@ fn recording_receiver() -> (u16, Arc<Mutex<Vec<(Vec<(String, String)>, Value)>>>
 #[tokio::test(flavor = "multi_thread")]
 async fn hook_options_secrets_and_resets() {
     let (port, got) = recording_receiver();
-    let couch = Couch::in_memory();
-    fairdb_http::start_hooks(&couch);
-    let app = router(couch);
+    let app = server(&[("allowed_hosts", "127.0.0.1")]);
     call(&app, "PUT", "/db", None).await;
     let (s, _) = call(
         &app,
@@ -361,4 +357,89 @@ async fn hook_options_secrets_and_resets() {
         assert!(t0.elapsed() < Duration::from_secs(10), "{v}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// A server in memory, its hooks running, with these `[hooks]` settings.
+fn server(settings: &[(&str, &str)]) -> axum::Router {
+    let couch = Couch::new(fairdb_http::Config {
+        ini: settings
+            .iter()
+            .map(|(k, v)| ("hooks".to_string(), k.to_string(), v.to_string()))
+            .collect(),
+        ..Default::default()
+    })
+    .unwrap();
+    fairdb_http::start_hooks(&couch);
+    router(couch)
+}
+
+/// Where a hook to `url` gets: its `last_error`, or none once it has delivered.
+async fn outcome(app: &axum::Router, db: &str, url: &str) -> Option<String> {
+    call(app, "PUT", &format!("/{db}"), None).await;
+    call(app, "PUT", &format!("/{db}/a"), Some(json!({"n": 1}))).await;
+    let hooks = json!({"hooks": {"h": {"url": url, "since": 0}}});
+    let (s, v) = call(app, "PUT", &format!("/{db}/_design/h"), Some(hooks)).await;
+    assert_eq!(s, 201, "{v}");
+    let t0 = Instant::now();
+    loop {
+        let (_, v) = call(app, "GET", &format!("/{db}/_hooks"), None).await;
+        let h = &v["hooks"][0];
+        if let Some(e) = h["last_error"].as_str() {
+            return Some(e.to_string());
+        }
+        if h["delivered"].as_u64() > Some(0) {
+            return None;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(10), "{v}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// A listener that answers every request with `head`, and how many came.
+fn answering(head: String) -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = n.clone();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut buf = [0u8; 8192];
+            let _ = s.read(&mut buf);
+            let _ = s.write_all(head.as_bytes());
+        }
+    });
+    (port, n)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn private_addresses_have_to_be_named() {
+    let ok = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let (port, came) = answering(ok.into());
+    let seen = || came.load(std::sync::atomic::Ordering::SeqCst);
+    // by default: neither by address, nor by a name that leads to one
+    let app = server(&[]);
+    for (db, host) in [("a", "127.0.0.1"), ("b", "localhost")] {
+        let e = outcome(&app, db, &format!("http://{host}:{port}/")).await.unwrap();
+        assert!(e.contains("private address"), "{e}");
+    }
+    assert_eq!(seen(), 0);
+    // named, or all of them allowed
+    let app = server(&[("allowed_hosts", "*, localhost")]);
+    assert_eq!(outcome(&app, "a", &format!("http://localhost:{port}/")).await, None);
+    let app = server(&[("allow_private", "true")]);
+    assert_eq!(outcome(&app, "a", &format!("http://127.0.0.1:{port}/")).await, None);
+    // a redirect is held to the same: from a named host to one that is not
+    let before = seen();
+    let (via, _) = answering(format!(
+        "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://localhost:{port}/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    ));
+    for hosts in ["127.0.0.1", "*, 127.0.0.1"] {
+        let app = server(&[("allowed_hosts", hosts)]);
+        let e = outcome(&app, "a", &format!("http://127.0.0.1:{via}/")).await.unwrap();
+        assert!(e.contains("allowed_hosts"), "{e}");
+    }
+    assert_eq!(seen(), before);
 }

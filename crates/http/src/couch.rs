@@ -160,6 +160,8 @@ pub struct Couch {
     pub(crate) db_events: Arc<crate::db_updates::Events>,
     /// `_stats` and `_prometheus`.
     pub(crate) stats: crate::stats::Stats,
+    /// Request bodies in memory.
+    pub(crate) bodies: Arc<crate::body::InMemory>,
     /// Usage counts of databases, documents and attachments (FairDB).
     pub(crate) usage: Arc<crate::usage::Usage>,
     /// The shard map (`_dbs`), opened on first use.
@@ -311,6 +313,7 @@ impl Couch {
             pw_cache: Mutex::new(HashMap::new()),
             uuid_state: Default::default(),
             lockouts: Mutex::new(Default::default()),
+            bodies: Default::default(),
             vdus: Mutex::new(HashMap::new()),
             replicator: fairdb_replicator::Scheduler::new(),
             me: std::sync::Weak::new(),

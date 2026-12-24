@@ -27,9 +27,15 @@
 //!   its last error. `POST /{db}/_hooks/{ddoc}/{name}?since=now|0` moves it.
 //!
 //! `[hooks] enabled = false` turns them off; `[hooks] allowed_hosts` (host names, `*.domain`,
-//! or `*`, the default) limits where they may send; `[hooks] timeout` (seconds, 30).
+//! or `*`, the default) limits where they may send; `[hooks] timeout` (seconds, 30). `*` is
+//! every host at a public address: one at a private address (this machine, the local
+//! network, a cloud's metadata service) has to be named, or `[hooks] allow_private = true`
+//! set, as those who write design documents need not be trusted with the server's network.
+//! Redirects are held to the same. (Through an `HTTPS_PROXY` the proxy looks names up: it
+//! has to keep them off its own network.)
 
 use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -219,23 +225,139 @@ fn enabled(c: &Couch) -> bool {
     setting(c, "enabled").is_none_or(|v| v.trim() != "false")
 }
 
-/// Whether `[hooks] allowed_hosts` lets a hook send to this URL.
-fn allowed(c: &Couch, url: &str) -> bool {
-    let list = setting(c, "allowed_hosts").unwrap_or_else(|| "*".into());
-    let host = url
-        .split_once("://")
-        .map(|(_, r)| r.split(['/', '?', '#']).next().unwrap_or(""))
-        .unwrap_or("");
-    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
-    let host = if host.starts_with('[') {
-        host.split(']').next().unwrap_or("").trim_start_matches('[')
-    } else {
-        host.split(':').next().unwrap_or("")
+/// Where hooks may send: `[hooks] allowed_hosts` and `allow_private`.
+#[derive(Clone, Debug)]
+struct Allowed {
+    /// Lower-case patterns: a host, `*.domain` or `*`.
+    hosts: Vec<String>,
+    /// Private addresses too, whatever name leads to them.
+    private: bool,
+}
+
+/// How a host is allowed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Match {
+    No,
+    /// By `*`: at a public address only.
+    Any,
+    /// By its name (or address, or domain): wherever it is.
+    Named,
+}
+
+impl Allowed {
+    fn new(hosts: &str, private: bool) -> Allowed {
+        Allowed {
+            hosts: hosts.split(',').map(|p| p.trim().to_ascii_lowercase()).collect(),
+            private,
+        }
     }
-    .to_ascii_lowercase();
-    list.split(',')
-        .map(|p| p.trim().to_ascii_lowercase())
-        .any(|p| p == "*" || p == host || p.strip_prefix("*.").is_some_and(|d| host.ends_with(&format!(".{d}"))))
+
+    fn of(c: &Couch) -> Allowed {
+        Allowed::new(
+            &setting(c, "allowed_hosts").unwrap_or_else(|| "*".into()),
+            setting(c, "allow_private").is_some_and(|v| v.trim() == "true"),
+        )
+    }
+
+    fn host(&self, host: &str) -> Match {
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        let named = |p: &String| *p == host || p.strip_prefix("*.").is_some_and(|d| host.ends_with(&format!(".{d}")));
+        if self.hosts.iter().any(named) {
+            Match::Named
+        } else if self.hosts.iter().any(|p| p == "*") {
+            Match::Any
+        } else {
+            Match::No
+        }
+    }
+
+    /// Whether `host` may be reached at `ip`.
+    fn address(&self, host: &str, ip: IpAddr) -> bool {
+        self.private || self.host(host) == Match::Named || is_public(ip)
+    }
+
+    /// Why a hook may not send to a URL, by the URL alone: the host, and its address when it
+    /// is one (what a name leads to is checked as it is looked up, see [`Resolver`]).
+    fn check(&self, url: &reqwest::Url) -> Result<(), String> {
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(format!("{url} is not an http or https URL"));
+        }
+        let host = url.host_str().unwrap_or_default();
+        let host = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
+        if self.host(host) == Match::No {
+            return Err(format!("{url} is not in [hooks] allowed_hosts"));
+        }
+        match host.parse::<IpAddr>() {
+            Ok(ip) if !self.address(host, ip) => Err(private(host)),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn private(host: &str) -> String {
+    format!("{host} is at a private address: name it in [hooks] allowed_hosts, or set [hooks] allow_private = true")
+}
+
+/// Whether an address is one of the public internet's: not this machine's, a private
+/// network's, a link's (cloud metadata services are at one), nor a reserved one.
+fn is_public(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(a) => {
+            let [x, y, z, _] = a.octets();
+            !(a.is_private()
+                || a.is_loopback()
+                || a.is_link_local()
+                || a.is_multicast()
+                || x == 0
+                || x >= 240
+                || (x == 100 && (64..128).contains(&y))
+                || (x == 192 && y == 0 && z == 0)
+                || (x == 198 && (y == 18 || y == 19)))
+        }
+        IpAddr::V6(a) => {
+            let g = a.segments();
+            let v4 = |hi: u16, lo: u16| IpAddr::from(((hi as u32) << 16 | lo as u32).to_be_bytes());
+            match g {
+                // the IPv4 address inside: NAT64, 6to4, IPv4-compatible (and ::, ::1)
+                [0x64, 0xff9b, 0, 0, 0, 0, hi, lo] => is_public(v4(hi, lo)),
+                [0x2002, hi, lo, ..] => is_public(v4(hi, lo)),
+                [0, 0, 0, 0, 0, 0, hi, lo] => is_public(v4(hi, lo)),
+                // global unicast only: not fc00::/7, fe80::/10, fec0::/10, ff00::/8
+                _ => g[0] & 0xe000 == 0x2000,
+            }
+        }
+    }
+}
+
+/// Looks up hosts for the hooks' client, and gives only the addresses they may be reached
+/// at: the ones it then connects to, so a name cannot lead elsewhere after the check.
+struct Resolver(Allowed);
+
+impl reqwest::dns::Resolve for Resolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let allowed = self.0.clone();
+        Box::pin(async move {
+            let host = name.as_str().to_string();
+            let found: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
+            let some = !found.is_empty();
+            let ok: Vec<SocketAddr> = found.into_iter().filter(|a| allowed.address(&host, a.ip())).collect();
+            if some && ok.is_empty() {
+                return Err(private(&host).into());
+            }
+            Ok(Box::new(ok.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+/// An error with what caused it (reqwest's own text leaves the cause out).
+fn with_causes(e: &dyn std::error::Error) -> String {
+    let mut out = e.to_string();
+    let mut next = e.source();
+    while let Some(c) = next {
+        out.push_str(&format!(": {c}"));
+        next = c.source();
+    }
+    out
 }
 
 /// Where a hook is: its checkpoint document's `since`, or (first seen) where it starts.
@@ -289,14 +411,24 @@ fn delivered_so_far(h: &DbHandle, hook: &Hook) -> u64 {
         .unwrap_or(0)
 }
 
-fn client(c: &Couch) -> reqwest::blocking::Client {
+fn client(c: &Couch) -> Result<reqwest::blocking::Client, reqwest::Error> {
     let secs = setting(c, "timeout")
         .and_then(|v| v.trim().parse().ok())
         .unwrap_or(30u64);
+    let allowed = Allowed::of(c);
     reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(secs))
+        .dns_resolver(Arc::new(Resolver(allowed.clone())))
+        .redirect(reqwest::redirect::Policy::custom(move |a| {
+            if a.previous().len() >= 10 {
+                return a.error("too many redirects");
+            }
+            match allowed.check(a.url()) {
+                Ok(()) => a.follow(),
+                Err(e) => a.error(e),
+            }
+        }))
         .build()
-        .unwrap_or_else(|_| reqwest::blocking::Client::new())
 }
 
 /// One batch: the matching changes after `since` (up to the hook's batch size), and where
@@ -403,7 +535,7 @@ fn post(c: &Couch, client: &reqwest::blocking::Client, hook: &Hook, body: &str) 
     match r.body(body.to_string()).send() {
         Ok(resp) if resp.status().is_success() => Ok(()),
         Ok(resp) => Err(format!("{} answered {}", hook.url, resp.status())),
-        Err(e) => Err(format!("{}: {e}", hook.url)),
+        Err(e) => Err(with_causes(&e)),
     }
 }
 
@@ -422,8 +554,11 @@ fn run_hook(c: &Couch, db: &str, h: &DbHandle, hook: &Hook, client: &reqwest::bl
         });
         false
     };
-    if !allowed(c, &hook.url) {
-        return fail(format!("{} is not in [hooks] allowed_hosts", hook.url));
+    let may = reqwest::Url::parse(&hook.url)
+        .map_err(|e| format!("{}: {e}", hook.url))
+        .and_then(|u| Allowed::of(c).check(&u));
+    if let Err(e) = may {
+        return fail(e);
     }
     let moves = c.hooks.state(db, &key).moves;
     let mut since = match checkpoint(h, hook) {
@@ -512,7 +647,15 @@ fn tick(c: &Arc<Couch>) {
     if dbs.is_empty() {
         return;
     }
-    let client = client(c);
+    let client = match client(c) {
+        Ok(x) => x,
+        Err(e) => {
+            // tried again in the next round
+            eprintln!("[error] hooks: no HTTP client: {}", with_causes(&e));
+            c.hooks.touched.lock().unwrap_or_else(|e| e.into_inner()).extend(dbs);
+            return;
+        }
+    };
     for db in dbs {
         let Ok(h) = c.get_db(&db) else {
             c.hooks.with_hooks.lock().unwrap_or_else(|e| e.into_inner()).remove(&db);
@@ -645,5 +788,81 @@ pub fn hooks_req(couch: &Couch, h: &DbHandle, db: &str, rest: &[&str], req: &Req
         }
         (_, []) => Err(ApiError::method_not_allowed("GET")),
         _ => Err(ApiError::not_found("missing")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn public_addresses() {
+        for a in [
+            "8.8.8.8",
+            "100.63.0.1",
+            "172.32.0.1",
+            "2606:4700::1111",
+            "64:ff9b::808:808",
+            "::ffff:8.8.8.8",
+        ] {
+            assert!(is_public(a.parse().unwrap()), "{a}");
+        }
+        for a in [
+            "127.0.0.1",
+            "0.0.0.0",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "198.18.0.1",
+            "224.0.0.1",
+            "255.255.255.255",
+            "::",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+            "ff02::1",
+            "::ffff:127.0.0.1",
+            "::7f00:1",
+            "64:ff9b::a9fe:a9fe",
+            "2002:7f00:1::",
+        ] {
+            assert!(!is_public(a.parse().unwrap()), "{a}");
+        }
+    }
+
+    #[test]
+    fn destinations() {
+        let may = |hosts: &str, private: bool, url: &str| {
+            Allowed::new(hosts, private)
+                .check(&reqwest::Url::parse(url).unwrap())
+                .is_ok()
+        };
+        assert!(may("*", false, "https://example.org/x"));
+        assert!(may("*", false, "http://8.8.8.8/"));
+        // an address in any of its spellings
+        for u in [
+            "http://127.0.0.1:5984/",
+            "http://2130706433/",
+            "http://0x7f.1/",
+            "http://[::1]/",
+            "http://[::ffff:10.0.0.1]/",
+        ] {
+            assert!(!may("*", false, u), "{u}");
+            assert!(may("*", true, u), "{u}");
+        }
+        assert!(may("*, 127.0.0.1", false, "http://127.0.0.1:5984/"));
+        assert!(may("::1", false, "http://[::1]/"));
+        // allow_private lifts the address check, not the list
+        assert!(!may("example.org", true, "http://10.0.0.1/"));
+        assert!(may("*.example.org", false, "https://a.Example.org./"));
+        assert!(!may("*.example.org", false, "https://example.org.evil.net/"));
+        assert!(!may("example.org", false, "http://example.org@evil.net/"));
+        assert!(!may("*", false, "ftp://example.org/"));
+        // what names lead to
+        let ip = |t: &str| t.parse::<IpAddr>().unwrap();
+        assert!(!Allowed::new("*", false).address("evil.net", ip("10.0.0.1")));
+        assert!(Allowed::new("*,intra.net", false).address("intra.net", ip("10.0.0.1")));
     }
 }

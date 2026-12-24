@@ -808,7 +808,10 @@ Each matching change is sent, in batches, as `POST` with
 - **Trust**: `headers` are sent as given. With `secret`, `X-FairDB-Signature:
   sha256=<hex>` carries the body's HMAC with `[hooks] secret.<name>`, from the server's
   configuration rather than the design document (which readers see).
-  `[hooks] allowed_hosts` (`host`, `*.domain`, `*`) limits where hooks may send.
+  `[hooks] allowed_hosts` (`host`, `*.domain`, or `*`, the default) limits where hooks may
+  send. `*` is every host at a public address: one at a private address (this machine, the
+  local network, a cloud's metadata service) has to be named there, or `[hooks]
+  allow_private = true` set. Redirects are held to the same.
   `[hooks] enabled = false` turns them off.
 - **Watching**: `GET /{db}/_hooks` (database admins) lists each hook, where it is, how many
   changes it delivered and how many wait, and its last error; `POST
@@ -1407,7 +1410,7 @@ understands include:
 | section | settings |
 |---|---|
 | `[admins]` | server admins (plain or `-pbkdf2-` hashed passwords) |
-| `[chttpd]` | `bind_address`, `port`, `max_http_request_size`, `require_valid_user`, `docroot`, `authentication_handlers`, `header_timeout` (seconds a client has to send a request's headers, and a connection may stay idle; 60), `server_options` (`{max, N}`: connections at once), `max_connections_per_ip` (0, off), `trusted_proxies` (whose `X-Forwarded-For` names the client) |
+| `[chttpd]` | `bind_address`, `port`, `max_http_request_size`, `require_valid_user`, `docroot`, `authentication_handlers`, `header_timeout` (seconds a client has to send a request's headers, and a connection may stay idle; 60), `server_options` (`{max, N}`: connections at once), `max_connections_per_ip` (0, off), `max_request_memory` (what request bodies may hold in memory together, bytes or `N%`; half of the process's memory), `body_timeout` (seconds a request's body may make no progress; 60), `trusted_proxies` (whose `X-Forwarded-For` names the client) |
 | `[couchdb]` | `max_document_size`, `default_security`, `users_db_security_editable`, `node_name` |
 | `[chttpd_auth]` | `authentication_db`, `iterations`, `pbkdf2_prf`, `secret`, `timeout`, `public_fields`, `upgrade_hash_on_auth` |
 | `[jwt_keys]`, `[jwt_auth]` | JWT keys and required claims |
@@ -1415,7 +1418,7 @@ understands include:
 | `[cluster]` | `q`, `n`, `nodes`, `secret`, `sync_interval_ms` |
 | `[smoosh]`, `[smoosh.<channel>]` | automatic compaction (below) |
 | `[aggregate]` | `max_memory`: bytes or `N%` of the process's memory limit, 50% by default ([Aggregation](#aggregation)) |
-| `[hooks]` | change hooks: `enabled`, `allowed_hosts`, `timeout`, `secret.<name>` ([Change hooks](#change-hooks)) |
+| `[hooks]` | change hooks: `enabled`, `allowed_hosts`, `allow_private` (false), `timeout`, `secret.<name>` ([Change hooks](#change-hooks)) |
 | `[ssl]` | HTTPS: `enable`, `port`, `cert_file`, `key_file`, `cacert_file`, `verify_ssl_certificates`, `fail_if_no_peer_cert`, `tls_versions`; FairDB's `redirect_http` and `reload_interval` ([HTTPS](#https)) |
 | `[log]` | `level` |
 
@@ -1441,6 +1444,11 @@ settings (`priority`, `min_priority`, `max_priority`, `min_size`, `max_size`, `m
   (`[couchdb] default_security = admin_only`, as in CouchDB 3).
 - A client has `[chttpd] header_timeout` (60 seconds) to send a request's headers, and a
   connection with no request under way for as long is closed, HTTP/2 ones too.
+- A request's body is read once its credentials are checked, and only while it keeps
+  coming: one that brings less than 4 KiB in `[chttpd] body_timeout` (60 seconds) is a 408.
+  The bodies being read and answered hold at most `[chttpd] max_request_memory` together
+  (half of the memory the process may use), clients without credentials a quarter of that;
+  past it, a request with a body over 64 KiB is a 503, to be sent again later.
 - At most `{max, N}` of `[chttpd] server_options` connections are served at once (as
   CouchDB's web server takes it). Unset, it is what the open-file limit leaves after a
   reserve for database files, up to CouchDB's 65536; the server raises its soft open-file
