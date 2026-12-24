@@ -27,6 +27,7 @@ fairdb-views = { path = "crates/views" }
 fairdb-search = { path = "crates/search" }
 fairdb-mango = { path = "crates/mango" }
 fairdb-changes = { path = "crates/changes" }
+fairdb-log = { path = "crates/log" }
 fairdb-fabric = { path = "crates/fabric" }
 fairdb-http = { path = "crates/http" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal", "fs", "io-util"] }

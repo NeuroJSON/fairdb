@@ -138,7 +138,7 @@ impl Usage {
             let mut w = lock.write().unwrap_or_else(|e| e.into_inner());
             if w.is_broken() {
                 if let Err(e) = w.reopen(&d.join("usage.redb")) {
-                    eprintln!("usage counts: cannot open the file again after an I/O error: {e}");
+                    fairdb_log::error!("usage counts: cannot open the file again after an I/O error: {e}");
                 }
             }
         }

@@ -537,8 +537,10 @@ impl Database {
             let mut w = self.store_mut();
             if w.is_broken() {
                 match w.reopen(path) {
-                    Ok(()) => eprintln!("database {}: opened again after an I/O error", self.name),
-                    Err(e) => eprintln!("database {}: cannot open it again after an I/O error: {e}", self.name),
+                    Ok(()) => fairdb_log::warning!("database {}: opened again after an I/O error", self.name),
+                    Err(e) => {
+                        fairdb_log::error!("database {}: cannot open it again after an I/O error: {e}", self.name)
+                    }
                 }
             }
         }

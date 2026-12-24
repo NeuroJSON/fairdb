@@ -535,11 +535,13 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "fairdb-http",
+ "fairdb-log",
  "http-body",
  "hyper",
  "hyper-util",
  "mimalloc",
  "rcgen",
+ "reqwest",
  "rustix",
  "serde_json",
  "tokio",
@@ -614,6 +616,7 @@ dependencies = [
  "fairdb-bjdata",
  "fairdb-blobstore",
  "fairdb-jvalue",
+ "fairdb-log",
  "fairdb-revtree",
  "fairdb-storage",
  "flate2",
@@ -658,6 +661,7 @@ dependencies = [
  "fairdb-jdata",
  "fairdb-js",
  "fairdb-jvalue",
+ "fairdb-log",
  "fairdb-mango",
  "fairdb-replicator",
  "fairdb-revtree",
@@ -715,6 +719,13 @@ dependencies = [
  "indexmap",
  "proptest",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "fairdb-log"
+version = "0.1.0"
+dependencies = [
  "serde_json",
 ]
 
@@ -788,6 +799,7 @@ dependencies = [
  "fairdb-fabric",
  "fairdb-js",
  "fairdb-jvalue",
+ "fairdb-log",
  "fairdb-mango",
  "fairdb-revtree",
  "fairdb-storage",

@@ -27,6 +27,8 @@ see the README's [Upgrades](README.md#upgrades) for what a version promises abou
 
 ### Fixed
 
+- A compaction whose last step met a read under way (a status poll was enough) left the
+  file as large as it was until the next one. It now tries again for two seconds.
 - `sizes.active` of a database could read 0 for a moment while it was compacted, and too low
   for long when the server was killed at that moment.
 - A search index whose update was cut short by a kill or a crash could refuse every later
@@ -50,6 +52,13 @@ see the README's [Upgrades](README.md#upgrades) for what a version promises abou
 
 ### Added
 
+- An audit trail: logins and those refused, and who changed users, settings, `_security`,
+  design documents and replications, or made, deleted, purged, backed up and restored
+  databases, in the log and in `[log] audit_file` (JSON lines).
+- The log is CouchDB's: levels, `writer` (`stderr`, `file`, `journald`, `syslog`), request
+  ids, and `format = json`. `[log] level` changes at once through `_config`; it used to need a
+  restart. The other `[log]` settings cannot be changed over HTTP. **Lines on stderr now begin
+  with level, time, node and request id.**
 - Attachments are stored as they come, sent alone or in a `multipart/related` document: an
   upload holds a few megabytes in memory (a 1 GiB one took 4 GB), other writers do not wait for
   it, and it is not limited by the 256 MB of requests kept in memory. In a cluster every copy

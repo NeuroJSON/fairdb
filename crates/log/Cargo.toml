@@ -1,0 +1,16 @@
+[package]
+name = "fairdb-log"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "FairDB's log: levels, writers (stderr, file, journald, syslog) and the audit trail"
+
+[dependencies]
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

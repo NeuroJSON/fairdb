@@ -1425,7 +1425,7 @@ understands include:
 | `[backup]` | `dir`: where `POST /_backup` puts backups; none are made without it. Only in the ini file, not over HTTP ([Backups](#backups)) |
 | `[hooks]` | change hooks: `enabled`, `allowed_hosts`, `allow_private` (false), `timeout`, `secret.<name>` ([Change hooks](#change-hooks)) |
 | `[ssl]` | HTTPS: `enable`, `port`, `cert_file`, `key_file`, `cacert_file`, `verify_ssl_certificates`, `fail_if_no_peer_cert`, `tls_versions`; FairDB's `redirect_http` and `reload_interval` ([HTTPS](#https)) |
-| `[log]` | `level` |
+| `[log]` | `level`, `writer`, `file`, `format`, `audit_file`, `max_message_size`, `syslog_*` ([Logs and the audit trail](#logs-and-the-audit-trail)) |
 
 <a id="page-cache"></a>
 **Page cache.** All open files share `[fairdb] cache_size`. A file (a database, a shard, a view
@@ -1572,6 +1572,43 @@ db.example.org {
     }
 }
 ```
+
+### Logs and the audit trail
+
+FairDB logs as CouchDB does, one line per entry: level, time, node, process, request id
+(the answer's `X-Couch-Request-ID`) and message.
+
+```ini
+[log]
+level = notice             ; from info on, every request is logged (as --log does)
+writer = stderr            ; or file, journald, syslog
+file = /var/log/fairdb/fairdb.log      ; with writer = file
+format = text              ; or json: an object per line, with named fields
+audit_file = /var/log/fairdb/audit.log ; the audit trail in a file of its own (JSON lines)
+```
+
+- `level` takes CouchDB's names (`debug`, `info`, `notice`, `warning`, `error`, `critical`,
+  `alert`, `emergency`, `none`), and is the only one of these that can be changed while the
+  server runs. The others are read from the settings files at start, so an admin's password
+  does not let anyone turn the audit trail off or choose files the server writes.
+- `writer = syslog` sends to `syslog_host` (`syslog_port` 514, over UDP), as `syslog_appid`
+  (`fairdb`) and `syslog_facility` (`local2`).
+- Relative paths are taken from the data directory. The files are readable by the server's
+  user only, and a file moved away (by `logrotate`) is begun again within a second, with no
+  signal needed.
+- **The audit trail** tells who did what to the server, from which address, and who was
+  refused: logins, logouts, users, settings, `_security`, design documents, replications,
+  databases made and deleted, purges, backups, restores and resharding. It is part of the
+  log (`notice`, or `warning` when refused), and of `audit_file` whatever the level:
+
+  ```json
+  {"time":"2026-12-24T12:05:06.123456Z","level":"notice","node":"fairdb@localhost","pid":812,"request_id":"5f0c9a21be","message":"audit: user_set bob by adm from 10.0.0.7 done 201","kind":"audit","event":"user_set","target":"bob","user":"adm","from":"10.0.0.7","ok":true,"status":201,"roles":"lab","password_set":true}
+  ```
+
+  It names what was changed and never shows passwords or settings' values. Clients that send
+  their password with each request (Basic) are told when they are refused only. Reads and
+  changes of ordinary documents are not in it: log the requests for those (`level = info`).
+  In a cluster, each node has the trail of the requests it answered.
 
 ### Backups
 
@@ -1870,6 +1907,7 @@ FairDB is a Cargo workspace of small crates, each with its own tests:
 | `fairdb-blobstore` | content-addressed, chunked, compressed blobs (attachments, array tiles) |
 | `fairdb-db` | a database: updates, revisions, attachments, JData payloads, purge, compaction |
 | `fairdb-changes` | sequences and update notification |
+| `fairdb-log` | the log and its writers, the audit trail |
 | `fairdb-js` | the QuickJS sandbox: map, reduce, filters, validation, show/list/update |
 | `fairdb-views` | map/reduce indexes, one file per design document |
 | `fairdb-mango` | Mango selectors and index selection |

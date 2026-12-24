@@ -436,7 +436,10 @@ fn jwt_user(couch: &Couch, req: &Req) -> Option<Result<UserCtx, ApiError>> {
                 name: Some(name),
                 roles,
             })
-            .map_err(to_api),
+            .map_err(|e| {
+                crate::audit::login(couch, req, "(token)", 401);
+                to_api(e)
+            }),
     )
 }
 
@@ -626,6 +629,7 @@ pub fn session(couch: &Couch, req: &Req, via: Via) -> Result<Response, ApiError>
                 ("name", s(&name)),
                 ("roles", JValue::Array(k.user.roles.iter().map(s).collect())),
             ]);
+            crate::audit::login(couch, req, &name, 200);
             let cookie = cookie_header(couch, req, &make_cookie(couch, &name, &k.salt, now()), SESSION_SECONDS);
             redirected(couch, req, "next", 200, &body, cookie)
         }

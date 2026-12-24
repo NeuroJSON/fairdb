@@ -54,7 +54,7 @@ impl IndexFile {
             let mut w = self.store.write().unwrap_or_else(|e| e.into_inner());
             if w.is_broken() {
                 if let Err(e) = w.reopen(p) {
-                    eprintln!("index {}: cannot open it again after an I/O error: {e}", p.display());
+                    fairdb_log::error!("index {}: cannot open it again after an I/O error: {e}", p.display());
                 }
             }
         }

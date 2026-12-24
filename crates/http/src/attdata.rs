@@ -133,7 +133,7 @@ pub(crate) fn body(
             Ok((Ok(Some(b)), src)) => Some((Ok(b), Some(src))),
             Ok((Ok(None), _)) => None,
             Ok((Err(e), _)) => {
-                eprintln!("[error] sending an attachment: {e}");
+                fairdb_log::error!("sending an attachment: {e}");
                 Some((Err(std::io::Error::other(e.to_string())), None))
             }
             Err(e) => Some((Err(std::io::Error::other(e)), None)),

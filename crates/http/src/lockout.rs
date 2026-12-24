@@ -84,9 +84,11 @@ pub(crate) fn check(couch: &Couch, req: &Req, name: &str, salt: &str) -> Result<
         }
         if e.count >= threshold {
             if s.mode == "enforce" {
+                drop(g);
+                crate::audit::login(couch, req, name, 403);
                 return Err(ApiError::new(403, "forbidden", MESSAGE));
             }
-            eprintln!("[warning] couch_auth_lockout: authentication failure threshold reached for {name} from {ip}");
+            fairdb_log::warning!("couch_auth_lockout: authentication failure threshold reached for {name} from {ip}");
         }
     }
     Ok(())
@@ -94,6 +96,7 @@ pub(crate) fn check(couch: &Couch, req: &Req, name: &str, salt: &str) -> Result<
 
 /// Counts a failed password of `name` (with `salt`) from the request's address.
 pub(crate) fn failed(couch: &Couch, req: &Req, name: &str, salt: &str) {
+    crate::audit::login(couch, req, name, 401);
     let s = settings(couch);
     if s.mode != "enforce" && s.mode != "warn" {
         return;

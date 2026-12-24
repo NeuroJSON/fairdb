@@ -48,7 +48,9 @@ pub fn initial(couch: &Couch) -> Ini {
     set("chttpd", "require_valid_user", c.require_valid_user.to_string());
     set("chttpd_auth", "iterations", c.iterations.to_string());
     set("chttpd_auth", "public_fields", c.public_fields.join(", "));
-    set("log", "level", if c.log_requests { "info" } else { "notice" }.into());
+    if !c.ini.iter().any(|(s, k, _)| s == "log" && k == "level") {
+        set("log", "level", "notice".into());
+    }
     for (name, pw) in &c.admins {
         // as CouchDB shows them once hashed: never the clear text
         let shown = if pw.starts_with("-pbkdf2") || pw.starts_with("-hashed-") {
@@ -109,6 +111,14 @@ fn changed(couch: &Couch, section: &str) {
     invalidate(couch);
     if section == "fairdb" {
         configure_cache(|k| setting(couch, "fairdb", k));
+    }
+    if section == "log" {
+        let level = setting(couch, "log", "level");
+        fairdb_log::set_level(
+            level
+                .and_then(|l| fairdb_log::Level::parse(&l))
+                .unwrap_or(fairdb_log::Level::Notice),
+        );
     }
 }
 
@@ -343,6 +353,21 @@ fn config(couch: &Couch, path: &[&str], req: &Req) -> ApiResult {
             "forbidden",
             "Config section blacklisted for modification over HTTP API.",
         )),
+        // where the log goes is not an admin's to say from afar: it would name files the server
+        // writes, and end the audit trail
+        (Method::PUT | Method::DELETE, ["log", key]) if *key != "level" => Err(ApiError::new(
+            403,
+            "forbidden",
+            "Of [log], only the level can be changed over HTTP: the rest is read from the settings files at start.",
+        )),
+        (Method::PUT, ["log", _])
+            if req
+                .json_body()?
+                .as_str()
+                .is_none_or(|l| fairdb_log::Level::parse(l).is_none()) =>
+        {
+            Err(ApiError::bad_request("no such log level"))
+        }
         (Method::PUT, [sec, key]) => {
             let JValue::Str(v) = req.json_body()? else {
                 return Err(ApiError::bad_request("a JSON string expected"));
@@ -422,7 +447,7 @@ pub fn cluster_setup(couch: &Couch, req: &Req) -> ApiResult {
                     let hashed = fairdb_auth::password::hash_admin(p, couch.iterations());
                     // (a failure to save leaves the admin for this run only)
                     if let Err(e) = persist(couch, None, "admins", u, Some(&hashed)) {
-                        eprintln!("fairdb: {}", e.reason);
+                        fairdb_log::error!("cannot save the admin {u}: {}", e.reason);
                     }
                     with_ini(couch, |ini| {
                         ini.entry("admins".into()).or_default().insert(u.into(), hashed);

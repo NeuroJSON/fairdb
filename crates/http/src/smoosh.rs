@@ -561,7 +561,7 @@ pub(crate) fn run(c: &Arc<Couch>, channel: Option<&str>, o: Object) -> Option<Ar
             }
         };
         if let Err(e) = r {
-            eprintln!("[warning] compaction of {}: {e}", t2.database);
+            fairdb_log::warning!("compaction of {}: {e}", t2.database);
         }
         if let Some(c) = c2.upgrade() {
             let mut tasks = c.smoosh.tasks.lock().unwrap_or_else(|e| e.into_inner());

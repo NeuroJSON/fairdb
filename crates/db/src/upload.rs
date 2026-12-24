@@ -265,7 +265,7 @@ impl Drop for Sinks {
         let end = move || {
             for d in &mut list {
                 if let Err(e) = d.end(used) {
-                    eprintln!("[error] the end of an upload: {e}");
+                    fairdb_log::error!("the end of an upload: {e}");
                 }
             }
             for d in &mut lost {
@@ -274,7 +274,7 @@ impl Drop for Sinks {
             }
         };
         if let Err(e) = std::thread::Builder::new().name("upload".into()).spawn(end) {
-            eprintln!("[error] the end of an upload: {e}");
+            fairdb_log::error!("the end of an upload: {e}");
         }
     }
 }

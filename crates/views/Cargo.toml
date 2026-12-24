@@ -7,6 +7,7 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+fairdb-log.workspace = true
 regex = "1"
 fairdb-jvalue.workspace = true
 fairdb-bjdata.workspace = true

@@ -9,6 +9,7 @@ mod aggregate;
 mod aggregate_search;
 mod api;
 mod attdata;
+mod audit;
 mod auth;
 pub mod backup;
 mod bjfile;
@@ -101,11 +102,13 @@ pub fn router(couch: Arc<Couch>) -> Router {
     Router::new().fallback(handle).with_state(couch)
 }
 
-async fn handle(State(couch): State<Arc<Couch>>, request: Request) -> Response {
+async fn handle(State(couch): State<Arc<Couch>>, mut request: Request) -> Response {
     let t0 = std::time::Instant::now();
     let method = request.method().clone();
-    let log = couch.config.log_requests.then(|| request.uri().clone());
     let rid = request_id(request.headers());
+    // (what is logged of the request says which)
+    request.headers_mut().insert("x-couch-request-id", rid.clone());
+    let log = fairdb_log::enabled(fairdb_log::Level::Info).then(|| Asked::of(&request));
     let jsonp = jsonp_callback(&couch, &request);
     let mut resp = match jsonp {
         Some(Err(e)) => e.into_response(),
@@ -138,14 +141,62 @@ async fn handle(State(couch): State<Arc<Couch>>, request: Request) -> Response {
     couch
         .stats
         .request(method.as_str(), resp.status().as_u16(), t0.elapsed());
-    if let Some(uri) = log {
-        eprintln!(
-            "{method} {uri} {} {}ms",
-            resp.status().as_u16(),
-            t0.elapsed().as_millis()
-        );
+    if let Some(asked) = log {
+        asked.answered(method.as_str(), &resp, t0.elapsed());
     }
     resp
+}
+
+/// The user a request was answered as, for the log.
+#[derive(Clone)]
+struct As(String);
+
+/// A request, for the log.
+struct Asked {
+    host: String,
+    peer: String,
+    uri: String,
+}
+
+impl Asked {
+    fn of(r: &Request) -> Asked {
+        let peer = r.extensions().get::<Peer>().map(|p| p.0.ip().to_string());
+        let host = r.headers().get(axum::http::header::HOST);
+        let host = host.and_then(|h| h.to_str().ok()).map(String::from);
+        Asked {
+            host: host
+                .or_else(|| r.uri().authority().map(|a| a.to_string()))
+                .unwrap_or_default(),
+            peer: peer.unwrap_or_else(|| "undefined".into()),
+            uri: r.uri().path_and_query().map(|p| p.to_string()).unwrap_or_default(),
+        }
+    }
+
+    /// `host peer user method path status ok ms`, as chttpd writes it.
+    fn answered(&self, method: &str, resp: &Response, took: std::time::Duration) {
+        let status = resp.status().as_u16();
+        let user = resp.extensions().get::<As>().map_or("undefined", |u| u.0.as_str());
+        let ms = took.as_millis() as u64;
+        let id = resp.headers().get("x-couch-request-id").and_then(|v| v.to_str().ok());
+        fairdb_log::write(&fairdb_log::Entry {
+            level: fairdb_log::Level::Info,
+            request: id,
+            message: &format!(
+                "{} {} {user} {method} {} {status} ok {ms}",
+                self.host, self.peer, self.uri
+            ),
+            fields: &[
+                ("kind", "request".into()),
+                ("host", (&self.host).into()),
+                ("peer", (&self.peer).into()),
+                ("user", user.into()),
+                ("method", method.into()),
+                ("path", (&self.uri).into()),
+                ("status", u64::from(status).into()),
+                ("ms", ms.into()),
+            ],
+        });
+    }
 }
 
 /// A GET's `?callback=` when `[chttpd] allow_jsonp` is on: the name, or 400 for one that is not
@@ -336,7 +387,22 @@ async fn handle_inner(
     req.max_inline = util::max_inline(&couch, &req);
     let seen = if couch.usage.enabled() { usage::seen(&req) } else { None };
     let usage = couch.usage.clone();
-    let r = route(couch, req, via).await;
+    let action = if internal {
+        None
+    } else {
+        audit::Action::of(&couch, &req)
+    };
+    let user = fairdb_log::enabled(fairdb_log::Level::Info).then(|| As(req.user.name.clone().unwrap_or_default()));
+    let mut r = route(couch, req, via).await;
+    if let Some(a) = action {
+        a.done(match &r {
+            Ok(resp) => resp.status().as_u16(),
+            Err(e) => e.status,
+        });
+    }
+    if let (Some(user), Ok(resp)) = (user.filter(|u| !u.0.is_empty()), &mut r) {
+        resp.extensions_mut().insert(user);
+    }
     if let (Some(seen), Ok(resp)) = (seen, &r) {
         let len = resp
             .headers()

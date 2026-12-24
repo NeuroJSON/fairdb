@@ -22,8 +22,6 @@ pub struct Config {
     pub max_document_size: usize,
     /// `[chttpd] max_http_request_size`.
     pub max_http_request_size: usize,
-    /// Log each request (method, path, status, time) to stderr.
-    pub log_requests: bool,
     /// `[chttpd_auth] iterations`: pbkdf2 rounds for new `_users` passwords.
     pub iterations: u64,
     /// `[chttpd_auth] public_fields`: user document fields everyone may read.
@@ -57,7 +55,6 @@ impl Default for Config {
             admins: Vec::new(),
             max_document_size: 8_000_000,
             max_http_request_size: MAX_REQUEST,
-            log_requests: false,
             iterations: fairdb_auth::password::DEFAULT_ITERATIONS,
             public_fields: Vec::new(),
             require_valid_user: false,

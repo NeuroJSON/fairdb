@@ -330,11 +330,11 @@ impl Reloading {
                 s.current = k;
                 s.stamps = now;
                 s.failed = None;
-                eprintln!("fairdb: TLS certificate read again from {}", self.cert.display());
+                fairdb_log::notice!("TLS certificate read again from {}", self.cert.display());
             }
             Err(e) => {
                 s.failed = Some(now);
-                eprintln!("fairdb: TLS certificate not changed: {e}");
+                fairdb_log::error!("TLS certificate not changed: {e}");
             }
         }
     }

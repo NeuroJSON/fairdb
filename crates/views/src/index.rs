@@ -788,7 +788,7 @@ impl ViewIndex {
                 Ok(out)
             }
             Err(e) => {
-                eprintln!("view {}: the map functions failed on document {id}: {e}", self.ddoc_id);
+                fairdb_log::error!("view {}: the map functions failed on document {id}: {e}", self.ddoc_id);
                 Err(e.into())
             }
         }
@@ -860,7 +860,7 @@ impl ViewIndex {
                 // out of time or memory: the query fails, as CouchDB's does (an exception
                 // only leaves the document out, above); the context is not used again
                 Err(e) => {
-                    eprintln!("view {}: the map functions failed on document {id}: {e}", self.ddoc_id);
+                    fairdb_log::error!("view {}: the map functions failed on document {id}: {e}", self.ddoc_id);
                     return Err(e.into());
                 }
             }

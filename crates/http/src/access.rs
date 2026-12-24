@@ -252,6 +252,24 @@ pub fn update(
             "Snapshots do not change: make a new one with POST /{db}/{doc}/_snapshot.",
         ));
     }
+    let audited = crate::audit::Docs::of(couch, h.db.name(), &docs);
+    let r = update_counted(couch, h, req, docs, opts);
+    if let Some(a) = audited {
+        a.done(couch, req, |i| match &r {
+            Ok(list) => list.get(i).and_then(|r| r.as_ref().err()).map_or(201, |e| e.status()),
+            Err(e) => e.status,
+        });
+    }
+    r
+}
+
+fn update_counted(
+    couch: &Couch,
+    h: &DbHandle,
+    req: &Req,
+    docs: Vec<Doc>,
+    opts: UpdateOptions,
+) -> Result<Vec<Result<Rev, fairdb_db::Error>>, ApiError> {
     if !couch.usage.enabled() {
         return update_inner(couch, h, req, docs, opts);
     }

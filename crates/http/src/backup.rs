@@ -209,8 +209,9 @@ fn run(
     work: impl FnOnce(&Couch, &Job) -> R<()> + Send + 'static,
 ) -> ApiResult {
     let end = |job: &Job, r: Result<(), ApiError>| {
-        if let Err(e) = &r {
-            eprintln!("[error] {} {}: {}", job.kind, job.backup, e.reason);
+        match &r {
+            Ok(()) => fairdb_log::notice!("{} {}: done", job.kind, job.backup),
+            Err(e) => fairdb_log::error!("{} {}: {}", job.kind, job.backup, e.reason),
         }
         job.state().ended = Some((unix_now(), r.err()));
     };

@@ -54,6 +54,11 @@ otherwise), once users can upgrade.
   [Backups](README.md#backups)): a full one holds the same secrets. Its files are readable by
   the server's account only; keep them so where you copy them. Where backups go can be set in
   the ini file only, so an admin's password does not let anyone choose where files are written.
+- **Keep an audit trail**: `[log] audit_file` records logins (refused ones too), and who
+  changed users, settings, `_security` and design documents, or made and deleted databases
+  (README's [Logs and the audit trail](README.md#logs-and-the-audit-trail)). An admin cannot
+  turn it off over HTTP; send the log to another machine (`writer = syslog`) to keep it from
+  someone who took over this one.
 - **Change hooks** send documents to the URLs design documents name: limit them with
   `[hooks] allowed_hosts`, or turn them off (`[hooks] enabled = false`). Hosts at private
   addresses are refused unless named there (or `[hooks] allow_private = true`). Through an

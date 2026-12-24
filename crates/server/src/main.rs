@@ -16,11 +16,12 @@
 //! changes. Read at startup: `[admins]`, `[chttpd] bind_address port max_http_request_size
 //! require_valid_user header_timeout server_options max_connections_per_ip` (see the `limits`
 //! module), `[couchdb] database_dir max_document_size node_name
-//! default_security`, `[chttpd_auth] iterations public_fields`, `[log] level` (`info` or
-//! `debug` logs requests), `[ssl]` (HTTPS, see the `tls` module; `--ssl-cert` and `--ssl-key`
+//! default_security`, `[chttpd_auth] iterations public_fields`, `[log]` (see the `logs`
+//! module; `--log`, or the level `info`, logs requests), `[ssl]` (HTTPS, see the `tls` module; `--ssl-cert` and `--ssl-key`
 //! turn it on); every other setting is read by the server as it runs.
 
 mod limits;
+mod logs;
 mod tls;
 
 use std::net::SocketAddr;
@@ -93,7 +94,6 @@ fn apply_ini(
                     .filter(|f| !f.is_empty())
                     .collect()
             }
-            ("log", "level") => config.log_requests = matches!(v.as_str(), "info" | "debug"),
             _ => {}
         }
     }
@@ -120,7 +120,7 @@ fn parse_args(
     };
     let mut bind: Option<SocketAddr> = None;
     let (mut host, mut port) = ("127.0.0.1".to_string(), 5984u16);
-    let mut admin_party = false;
+    let (mut admin_party, mut log) = (false, false);
     let (mut ssl_cert, mut ssl_key, mut ssl_port, mut ssl_redirect) = (None, None, None, false);
     if let Some(list) = env_admins {
         for a in list.split(',').filter(|a| !a.is_empty()) {
@@ -140,7 +140,7 @@ fn parse_args(
             "--data" => config.data_dir = Some(PathBuf::from(value()?)),
             "--bind" => bind = Some(value()?.parse().map_err(|e| format!("bad --bind: {e}"))?),
             "--admin" => config.admins.push(parse_admin(&value()?)?),
-            "--log" => config.log_requests = true,
+            "--log" => log = true,
             "--admin-party" => admin_party = true,
             "--ssl-cert" => ssl_cert = Some(PathBuf::from(value()?)),
             "--ssl-key" => ssl_key = Some(PathBuf::from(value()?)),
@@ -160,10 +160,11 @@ fn parse_args(
             .into_iter()
             .filter(|(s, k, _)| !(s == "couchdb" && k == "database_dir"))
             .collect();
-        let log = config.log_requests;
         apply_ini(&mut config, &mut host, &mut port, &entries).map_err(|e| format!("{}: {e}", local.display()))?;
-        config.log_requests |= log;
         config.ini.extend(entries);
+    }
+    if log {
+        config.ini.push(("log".into(), "level".into(), "info".into()));
     }
     config.config_file = Some(local);
     let bind = match bind {
@@ -235,6 +236,19 @@ async fn serve() {
                 std::process::exit(2);
             }
         };
+    let logs = logs::config(
+        &config.ini,
+        &config.node_name,
+        &config.data_dir.clone().unwrap_or_default(),
+    );
+    let log_seen = logs.as_ref().is_ok_and(|l| {
+        matches!(l.writer, fairdb_log::Writer::Stderr | fairdb_log::Writer::Journald)
+            && l.level <= fairdb_log::Level::Notice
+    });
+    if let Err(e) = logs.and_then(fairdb_log::configure) {
+        eprintln!("fairdb: {e}");
+        std::process::exit(2);
+    }
     // without an admin every request is an admin's: only for this machine, unless asked for
     // (CouchDB 3 does not start without one at all)
     if config.admins.is_empty() && !bind.ip().is_loopback() && !admin_party {
@@ -262,8 +276,8 @@ async fn serve() {
             }
         };
         if !ssl.ignored.is_empty() {
-            eprintln!(
-                "fairdb: [ssl] {} ignored: TLS 1.2 and 1.3 are offered with their safe cipher suites",
+            fairdb_log::warning!(
+                "[ssl] {} ignored: TLS 1.2 and 1.3 are offered with their safe cipher suites",
                 ssl.ignored.join(", ")
             );
         }
@@ -326,12 +340,17 @@ async fn serve() {
         ),
         None => String::new(),
     };
-    eprintln!(
+    let started = format!(
         "fairdb {} listening on http://{bind}{https} (data in {}{})",
         env!("CARGO_PKG_VERSION"),
         dir.display(),
         if party { ", admin party: no authentication" } else { "" }
     );
+    // on stderr wherever the log goes: who started the server (FairBird) reads the address there
+    if !log_seen {
+        eprintln!("{started}");
+    }
+    fairdb_log::notice!("{started}");
     let redirect = match &secure {
         Some((l, _)) if ssl.redirect_http => l.local_addr().ok().map(|a| a.port()),
         _ => None,
@@ -364,6 +383,7 @@ async fn serve() {
         redirect,
     };
     run(listener, secure, servers, header_timeout, limits, shutdown).await;
+    fairdb_log::notice!("fairdb stopped");
 }
 
 /// What the connections are served with: plain HTTP, HTTPS (whose requests carry
@@ -674,7 +694,7 @@ mod tests {
         apply_ini(&mut c, &mut h, &mut p, &e).unwrap();
         assert_eq!((h.as_str(), p), ("0.0.0.0", 6000));
         assert_eq!(c.admins, vec![("adm".to_string(), "-pbkdf2:sha256-k,s,10".to_string())]);
-        assert!(c.require_valid_user && c.log_requests);
+        assert!(c.require_valid_user);
         assert_eq!((c.max_document_size, c.iterations), (10, 5));
         assert_eq!(c.public_fields, ["name", "nick"]);
         assert_eq!(c.data_dir, Some(PathBuf::from("/x")));
@@ -704,7 +724,7 @@ mod tests {
         assert_eq!(c.data_dir, Some(PathBuf::from("/d")));
         assert_eq!(b, "0.0.0.0:1".parse().unwrap());
         assert_eq!(c.admins.len(), 3);
-        assert!(c.log_requests);
+        assert_eq!(c.ini, [("log".to_string(), "level".to_string(), "info".to_string())]);
         let dir = std::env::temp_dir().join(format!("fairdb-ini-{}", std::process::id()));
         std::fs::write(
             &dir,

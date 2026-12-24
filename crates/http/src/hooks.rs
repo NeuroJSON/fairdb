@@ -651,7 +651,7 @@ fn tick(c: &Arc<Couch>) {
         Ok(x) => x,
         Err(e) => {
             // tried again in the next round
-            eprintln!("[error] hooks: no HTTP client: {}", with_causes(&e));
+            fairdb_log::error!("hooks: no HTTP client: {}", with_causes(&e));
             c.hooks.touched.lock().unwrap_or_else(|e| e.into_inner()).extend(dbs);
             return;
         }
