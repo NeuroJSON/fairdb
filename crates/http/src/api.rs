@@ -158,7 +158,7 @@ pub fn dispatch(couch: &Couch, req: Req) -> ApiResult {
             let admin_only = matches!(
                 rest,
                 ["_compact", ..] | ["_view_cleanup"] | ["_search_cleanup"] | ["_nouveau_cleanup"] | ["_purge"]
-            ) || (matches!(rest, ["_revs_limit" | "_purged_infos_limit"]) && req.method == Method::PUT)
+            ) || (matches!(rest, ["_revs_limit" | "_purged_infos_limit" | "_auto_purge"]) && req.method == Method::PUT)
                 || (matches!(rest, ["_time_seq"]) && req.method == Method::DELETE);
             if admin_only {
                 access::check_db_admin(&h, &req)?;
@@ -202,6 +202,7 @@ pub fn dispatch(couch: &Couch, req: Req) -> ApiResult {
                 ["_tree", steps @ ..] => crate::tree::tree_req(couch, &h, steps, &req),
                 ["_revs_limit"] => revs_limit(&h, &req),
                 ["_purged_infos_limit"] => purged_infos_limit(&h, &req),
+                ["_auto_purge"] => crate::autopurge::auto_purge_req(&h, &req),
                 ["_time_seq"] => time_seq(couch, &h, &req),
                 ["_ensure_full_commit"] => only(&req, &[Method::POST], || {
                     Ok(json(201, &ok_with(vec![("instance_start_time", s("0"))])))
@@ -1212,33 +1213,43 @@ fn att_req(couch: &Couch, h: &std::sync::Arc<DbHandle>, id: &str, name: &str, re
     }
 }
 
-/// A `Range: bytes=...` header as one range within `len` bytes: `Ok(None)` for the whole,
-/// `Err` when unsatisfiable. Several ranges are answered whole.
-fn byte_range(header: Option<&str>, len: u64) -> Result<Option<(u64, u64)>, ()> {
+/// Ranges asked for in one request, at most; a request for more gets the whole (as CouchDB).
+const MAX_RANGES: usize = 9;
+
+/// A `Range: bytes=...` header as ranges within `len` bytes: none for the whole (what cannot
+/// be read is no range either), `Err` when one is unsatisfiable.
+fn byte_ranges(header: Option<&str>, len: u64) -> Result<Vec<(u64, u64)>, ()> {
     let Some(spec) = header.and_then(|h| h.trim().strip_prefix("bytes=")) else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
-    if spec.contains(',') {
-        return Ok(None);
-    }
-    let (a, b) = spec.split_once('-').ok_or(())?;
-    let (lo, hi) = match (a.trim(), b.trim()) {
-        ("", n) => {
-            let n: u64 = n.parse().map_err(|_| ())?;
-            (len.saturating_sub(n), len)
+    let mut out = Vec::new();
+    for one in spec.split(',') {
+        let Some((a, b)) = one.split_once('-') else {
+            return Ok(Vec::new());
+        };
+        let number = |t: &str| t.parse::<u64>().ok();
+        let (lo, hi) = match (a.trim(), b.trim()) {
+            // "0-" asks for all of it: a plain 200, as CouchDB answers
+            ("0", "") => return Ok(Vec::new()),
+            ("", n) => match number(n) {
+                Some(n) => (len.saturating_sub(n), len),
+                None => return Ok(Vec::new()),
+            },
+            (a, b) => match (number(a), number(b)) {
+                (Some(a), Some(b)) => (a, b.saturating_add(1).min(len)),
+                (Some(a), None) if b.is_empty() => (a, len),
+                _ => return Ok(Vec::new()),
+            },
+        };
+        if lo >= hi {
+            return Err(());
         }
-        // "bytes=0-" asks for all of it: a plain 200, as CouchDB answers
-        ("0", "") => return Ok(None),
-        (a, "") => (a.parse().map_err(|_| ())?, len),
-        (a, b) => (
-            a.parse().map_err(|_| ())?,
-            b.parse::<u64>().map_err(|_| ())?.saturating_add(1).min(len),
-        ),
-    };
-    if lo >= hi || lo >= len {
-        return Err(());
+        out.push((lo, hi));
     }
-    Ok(Some((lo, hi)))
+    if out.len() > MAX_RANGES {
+        return Ok(Vec::new());
+    }
+    Ok(out)
 }
 
 /// Whether `Accept-Encoding` takes gzip (and does not refuse it with `q=0`).
@@ -1265,7 +1276,7 @@ fn get_att(h: &std::sync::Arc<DbHandle>, id: &str, name: &str, req: &Req) -> Api
             .insert(header::ETAG, HeaderValue::from_str(&etag).expect("base64 is ASCII"));
         return Ok(r);
     }
-    let range = match byte_range(req.header("range"), a.length) {
+    let mut ranges = match byte_ranges(req.header("range"), a.length) {
         Ok(r) => r,
         Err(()) => {
             let mut r = raw(416, &a.content_type, Vec::new());
@@ -1275,6 +1286,16 @@ fn get_att(h: &std::sync::Arc<DbHandle>, id: &str, name: &str, req: &Req) -> Api
             return Ok(r);
         }
     };
+    if ranges.len() > 1 {
+        if !a.gzip {
+            let mut r = several_ranges(h, id, &a, &ranges, req.method == Method::HEAD)?;
+            att_headers(r.headers_mut(), &etag, &digest);
+            return Ok(r);
+        }
+        // each would be decoded from the start: the whole, as CouchDB
+        ranges.clear();
+    }
+    let range = ranges.pop();
     // a client that takes gzip gets the stored bytes (chttpd_db:db_attachment_req/4)
     let encoded = range.is_none() && a.gzip && accepts_gzip(req);
     let (lo, hi) = range.unwrap_or((0, if encoded { a.encoded_length } else { a.length }));
@@ -1297,12 +1318,53 @@ fn get_att(h: &std::sync::Arc<DbHandle>, id: &str, name: &str, req: &Req) -> Api
         r.headers_mut()
             .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
     }
-    let hd = r.headers_mut();
-    hd.insert(header::ETAG, HeaderValue::from_str(&etag).expect("base64 is ASCII"));
+    att_headers(r.headers_mut(), &etag, &digest);
+    Ok(r)
+}
+
+fn att_headers(hd: &mut axum::http::HeaderMap, etag: &str, digest: &str) {
+    hd.insert(header::ETAG, HeaderValue::from_str(etag).expect("base64 is ASCII"));
     hd.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    if let Ok(v) = HeaderValue::from_str(&digest) {
+    if let Ok(v) = HeaderValue::from_str(digest) {
         hd.insert("content-md5", v);
     }
+}
+
+/// Several ranges of an attachment, as `multipart/byteranges`.
+fn several_ranges(
+    h: &std::sync::Arc<DbHandle>,
+    id: &str,
+    a: &fairdb_db::StoredAtt,
+    ranges: &[(u64, u64)],
+    head: bool,
+) -> ApiResult {
+    let boundary = fairdb_auth::password::random_salt();
+    let mut len = 0;
+    let mut parts = Vec::with_capacity(ranges.len());
+    for (i, (lo, hi)) in ranges.iter().enumerate() {
+        let before = format!(
+            "{}--{boundary}\r\nContent-Type: {}\r\nContent-Range: bytes {lo}-{}/{}\r\n\r\n",
+            if i == 0 { "" } else { "\r\n" },
+            a.content_type,
+            hi - 1,
+            a.length
+        );
+        len += before.len() as u64 + hi - lo;
+        parts.push((axum::body::Bytes::from(before), (*lo, *hi)));
+    }
+    let end = format!("\r\n--{boundary}--\r\n");
+    len += end.len() as u64;
+    let mut r = raw(
+        206,
+        &format!("multipart/byteranges; boundary=\"{boundary}\""),
+        Vec::new(),
+    );
+    *r.body_mut() = if head {
+        axum::body::Body::from_stream(futures_util::stream::empty::<Result<axum::body::Bytes, std::io::Error>>())
+    } else {
+        crate::attdata::parts(h, id, a, parts, end.into())?
+    };
+    r.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from(len));
     Ok(r)
 }
 

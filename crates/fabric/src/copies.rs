@@ -473,6 +473,14 @@ impl Range {
         Range::first(self.write(|c| c.set_purged_infos_limit(limit))?)
     }
 
+    pub fn auto_purge(&self) -> R<Option<JValue>> {
+        self.read(Shard::auto_purge)
+    }
+
+    pub fn set_auto_purge(&self, props: &JValue) -> R<()> {
+        Range::first(self.write(|c| c.set_auto_purge(props))?)
+    }
+
     pub fn set_revs_limit(&self, limit: u64) -> R<()> {
         Range::first(self.write(|c| c.set_revs_limit(limit))?)
     }

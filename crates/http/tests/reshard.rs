@@ -66,6 +66,14 @@ async fn split_a_database_while_writing() {
     )
     .await;
     ok(&app, "PUT", "/s/_local/ck", Some(json!({"at": 1}))).await;
+    let ttl = json!({"deleted_document_ttl": "3_days"});
+    for (setting, v) in [
+        ("_revs_limit", json!(77)),
+        ("_purged_infos_limit", json!(88)),
+        ("_auto_purge", ttl),
+    ] {
+        ok(&app, "PUT", &format!("/s/{setting}"), Some(v)).await;
+    }
     // one file: one range
     assert_eq!(
         ok(&app, "GET", "/s/_shards", None).await,
@@ -170,6 +178,12 @@ async fn split_a_database_while_writing() {
     let info = ok(&app, "GET", "/s", None).await;
     assert_eq!(info["doc_count"], json!(301 + writes.len()));
     assert_eq!(info["cluster"]["q"], 2);
+    assert_eq!(ok(&app, "GET", "/s/_revs_limit", None).await, 77);
+    assert_eq!(ok(&app, "GET", "/s/_purged_infos_limit", None).await, 88);
+    assert_eq!(
+        ok(&app, "GET", "/s/_auto_purge", None).await["deleted_document_ttl"],
+        "3_days"
+    );
     // the old file is gone
     assert!(!dir.join("s.redb").exists());
     // documents, views, local documents and the feed see everything

@@ -23,6 +23,8 @@ const SECURITY: &[u8] = b"security";
 pub(crate) const PURGE_SEQ: &[u8] = b"purge_seq";
 /// `meta` key: how many purge requests compaction keeps (`_purged_infos_limit`).
 const PURGED_INFOS_LIMIT: &[u8] = b"purged_infos_limit";
+/// `meta` key: when deleted documents are purged by themselves (`_auto_purge`), BJData.
+const AUTO_PURGE: &[u8] = b"auto_purge";
 /// CouchDB's default `purged_infos_limit`.
 pub const DEFAULT_PURGED_INFOS_LIMIT: u64 = 1000;
 
@@ -345,6 +347,22 @@ impl Database {
         }
         let mut w = self.store().write()?;
         w.put(META, PURGED_INFOS_LIMIT, &limit.to_be_bytes())?;
+        w.commit()?;
+        Ok(())
+    }
+
+    /// The database's `_auto_purge` settings, once set.
+    pub fn auto_purge(&self) -> Result<Option<JValue>, Error> {
+        let b = self.store().read()?.get(META, AUTO_PURGE)?;
+        b.map(|b| fairdb_bjdata::decode(&b).map_err(|e| Error::Corrupt(e.to_string())))
+            .transpose()
+    }
+
+    pub fn set_auto_purge(&self, props: &JValue) -> Result<(), Error> {
+        let bytes = fairdb_bjdata::encode(props, &fairdb_bjdata::WriteOptions::storage())
+            .map_err(|e| Error::BadRequest(e.to_string()))?;
+        let mut w = self.store().write()?;
+        w.put(META, AUTO_PURGE, &bytes)?;
         w.commit()?;
         Ok(())
     }

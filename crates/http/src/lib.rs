@@ -11,6 +11,7 @@ mod api;
 mod attdata;
 mod audit;
 mod auth;
+mod autopurge;
 pub mod backup;
 mod bjfile;
 mod body;
@@ -90,6 +91,12 @@ pub fn start_cluster_sync(couch: &Arc<Couch>) {
 /// Starts automatic compaction (`[smoosh]`, after CouchDB's smoosh).
 pub fn start_compaction(couch: &Arc<Couch>) {
     smoosh::start(couch);
+}
+
+/// Starts the purging of deleted documents past their time to live (`_auto_purge`), done
+/// while `[couch_scanner_plugins] couch_auto_purge_plugin` is `true`.
+pub fn start_auto_purge(couch: &Arc<Couch>) {
+    autopurge::start(couch);
 }
 
 /// Starts the change hooks' runner (`hooks` of design documents).

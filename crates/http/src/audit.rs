@@ -116,7 +116,9 @@ impl Action {
             }
             [db, "_security"] if put => ("security_set", db.to_string()),
             [db, "_purge"] => ("purge", db.to_string()),
-            [db, "_revs_limit" | "_purged_infos_limit"] if put => ("db_setting", format!("{db}/{}", path[1])),
+            [db, "_revs_limit" | "_purged_infos_limit" | "_auto_purge"] if put => {
+                ("db_setting", format!("{db}/{}", path[1]))
+            }
             _ => return None,
         };
         Some(Action {

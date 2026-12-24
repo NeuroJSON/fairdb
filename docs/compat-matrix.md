@@ -48,7 +48,7 @@ Handler references are to apache/couchdb `src/chttpd/src/`.
 | `_compact`, `_compact/{ddoc}` (each index in a file of its own), `_view_cleanup` (unused index files) | 3/5 | done (compaction runs alongside reads and writes) | chttpd_httpd_handlers |
 | `_find`, `_index`, `_explain` | 5 | done (json indexes) | mango_httpd |
 | `_time_seq` (GET: each shard copy's histogram, CouchDB's 60 bins; DELETE), `_changes?since=YYYY-MM-DDTHH:MM:SSZ` (exact, from FairDB's per-change times, started where the histogram puts it) | – | done | chttpd_db, couch_time_seq |
-| `_auto_purge` | – | won't (yet) | |
+| `_auto_purge` (GET, PUT), `[couch_auto_purge_plugin]` | – | done | chttpd_db, couch_auto_purge_plugin |
 | `POST /_reload_query_servers` | – | done (nothing to restart: JavaScript contexts are made as used) | chttpd_misc |
 | Partitioned databases: `PUT /{db}?partitioned=true`, `/{db}/_partition/{p}` (info), `_partition/{p}/_all_docs`, `_find`, `_explain`, `_design/{d}/_view|_search|_nouveau/...`, `partition_query_limit`, `max_partition_size` | – | done (placement by partition; partitioned views, Mango and text indexes; `_partition/{p}/_tree` is FairDB's) | chttpd_db:handle_partition_req; Elixir Partition* tests pass (one skipped: CouchDB's own revision hash) |
 | `_temp_view` | – | won't (yet) | |
@@ -84,8 +84,7 @@ Handler references are to apache/couchdb `src/chttpd/src/`.
 - Attachments of compressible types are stored gzip-encoded as CouchDB stores them. Their
   digests are md5s of FairDB's own gzip output, so a revision stored independently on both
   sides can carry different digests (CouchDB's differ across zlib versions in the same way);
-  replicated revisions keep the digest they came with. Multi-range requests are answered with
-  the whole attachment.
+  replicated revisions keep the digest they came with.
 - `_find` without an index, and json indexes, read the fields as stored: a selector on a
   JData array payload (`_ArrayZipData_`) sees the stored reference, not its base64 text.
 - Sequences have CouchDB's `N-opaque` form; the opaque part is not CouchDB's Erlang encoding.

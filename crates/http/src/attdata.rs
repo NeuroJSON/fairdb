@@ -142,3 +142,66 @@ pub(crate) fn body(
     let first = futures_util::stream::iter([Ok(first)]);
     Ok(Body::from_stream(futures_util::StreamExt::chain(first, rest)))
 }
+
+/// Several ranges of an attachment as one body: each after the text that goes before it, and
+/// `end` after the last. A range is read when the one before has been taken.
+pub(crate) fn parts(
+    h: &Arc<DbHandle>,
+    id: &str,
+    a: &StoredAtt,
+    ranges: Vec<(Bytes, (u64, u64))>,
+    end: Bytes,
+) -> Result<Body, ApiError> {
+    struct Parts {
+        h: Arc<DbHandle>,
+        id: String,
+        att: StoredAtt,
+        todo: std::vec::IntoIter<(Bytes, (u64, u64))>,
+        now: axum::body::BodyDataStream,
+        end: Option<Bytes>,
+        /// The data stays for the ranges to come too.
+        _held: Vec<fairdb_db::HeldData>,
+    }
+    let held = h.db.hold_attachment(id, a);
+    let mut todo = ranges.into_iter();
+    let Some((before, first)) = todo.next() else {
+        return Ok(Body::from(end));
+    };
+    let parts = Parts {
+        now: body(h, id, a, first, false)?.into_data_stream(),
+        h: h.clone(),
+        id: id.to_string(),
+        att: a.clone(),
+        todo,
+        end: Some(end),
+        _held: held,
+    };
+    let rest = futures_util::stream::unfold(Some(parts), |parts| async move {
+        let mut p = parts?;
+        match futures_util::StreamExt::next(&mut p.now).await {
+            Some(Ok(b)) => return Some((Ok(b), Some(p))),
+            Some(Err(e)) => return Some((Err(std::io::Error::other(e)), None)),
+            None => {}
+        }
+        let Some((before, range)) = p.todo.next() else {
+            return p.end.take().map(|end| (Ok(end), None));
+        };
+        let opened = tokio::task::spawn_blocking(move || {
+            let b = body(&p.h, &p.id, &p.att, range, false);
+            (b, p)
+        });
+        match opened.await {
+            Ok((Ok(b), mut p)) => {
+                p.now = b.into_data_stream();
+                Some((Ok(before), Some(p)))
+            }
+            Ok((Err(e), _)) => {
+                fairdb_log::error!("sending an attachment: {}", e.reason);
+                Some((Err(std::io::Error::other(e.reason)), None))
+            }
+            Err(e) => Some((Err(std::io::Error::other(e)), None)),
+        }
+    });
+    let first = futures_util::stream::iter([Ok(before)]);
+    Ok(Body::from_stream(futures_util::StreamExt::chain(first, rest)))
+}

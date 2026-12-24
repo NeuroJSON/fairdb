@@ -616,6 +616,15 @@ impl Db {
         self.shards[0].revs_limit()
     }
 
+    /// The database's `_auto_purge` settings.
+    pub fn auto_purge(&self) -> Result<Option<JValue>, Error> {
+        self.shards[0].auto_purge()
+    }
+
+    pub fn set_auto_purge(&self, props: &JValue) -> Result<(), Error> {
+        self.shards.iter().try_for_each(|d| d.set_auto_purge(props))
+    }
+
     pub fn purged_infos_limit(&self) -> Result<u64, Error> {
         self.shards[0].purged_infos_limit()
     }

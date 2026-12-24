@@ -924,7 +924,18 @@ impl Couch {
             if locals {
                 fairdb_fabric::sync::copy_locals(source, &target, Some(half))?;
             }
-            // the security object, as the range's
+            // the settings, as the range's
+            if target.revs_limit()? != source.revs_limit()? {
+                target.set_revs_limit(source.revs_limit()?)?;
+            }
+            if target.purged_infos_limit()? != source.purged_infos_limit()? {
+                target.set_purged_infos_limit(source.purged_infos_limit()?)?;
+            }
+            if let Some(p) = source.auto_purge()? {
+                if target.auto_purge()?.as_ref() != Some(&p) {
+                    target.set_auto_purge(&p)?;
+                }
+            }
             if let (Ok(Some(sec)), Ok(None)) = (source.security(), target.security()) {
                 target.set_security(&sec)?;
             }

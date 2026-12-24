@@ -614,6 +614,20 @@ impl Shard {
         }
     }
 
+    pub fn auto_purge(&self) -> R<Option<JValue>> {
+        match self {
+            Shard::Local(d) => d.auto_purge(),
+            Shard::Remote(r) => Ok(found(&r.call("auto_purge", vec![])?).cloned()),
+        }
+    }
+
+    pub fn set_auto_purge(&self, props: &JValue) -> R<()> {
+        match self {
+            Shard::Local(d) => d.set_auto_purge(props),
+            Shard::Remote(r) => r.call("set_auto_purge", vec![("props", props.clone())]).map(|_| ()),
+        }
+    }
+
     pub fn set_att_compression(&self, c: AttCompression) -> R<()> {
         match self {
             Shard::Local(d) => {
@@ -967,6 +981,11 @@ pub fn serve(db: &Database, op: &str, a: &JValue, validator_of: ValidatorOf<'_>)
         )]),
         "reset_time_seq" => {
             db.reset_time_seq()?;
+            JValue::Null
+        }
+        "auto_purge" => some(db.auto_purge()?),
+        "set_auto_purge" => {
+            db.set_auto_purge(get(a, "props")?)?;
             JValue::Null
         }
         "set_purged_infos_limit" => {

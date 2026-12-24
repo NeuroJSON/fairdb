@@ -331,6 +331,7 @@ async fn serve() {
     fairdb_http::start_replications(&couch);
     fairdb_http::start_cluster_sync(&couch);
     fairdb_http::start_compaction(&couch);
+    fairdb_http::start_auto_purge(&couch);
     fairdb_http::start_hooks(&couch);
     let bind = listener.local_addr().unwrap_or(bind);
     let https = match &secure {

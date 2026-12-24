@@ -169,6 +169,44 @@ async fn downloads_in_pieces_are_the_same_bytes() {
                 assert_eq!(header(&r, "content-length"), (hi - lo + 1).to_string());
                 assert!(bytes(r).await == data[lo..=hi], "{path} {lo}-{hi}");
             }
+            // several at once
+            if n > 3 * MB {
+                let asked = format!("bytes=0-9, {}-{},-7", MB - 3, 2 * MB + 5);
+                let r = s.send("GET", &path, &[("range", &asked)], "").await;
+                if ct == "text/plain" {
+                    assert_eq!(r.status(), 200);
+                } else {
+                    assert_eq!(r.status(), 206);
+                    let b = header(&r, "content-type")
+                        .strip_prefix("multipart/byteranges; boundary=\"")
+                        .unwrap()
+                        .trim_end_matches('"')
+                        .to_string();
+                    let len = header(&r, "content-length").to_string();
+                    let mut want = Vec::new();
+                    for (lo, hi) in [(0, 10), (MB - 3, 2 * MB + 6), (n - 7, n)] {
+                        let sep = if lo == 0 { "" } else { "\r\n" };
+                        let head = format!(
+                            "{sep}--{b}\r\nContent-Type: {}\r\nContent-Range: bytes {lo}-{}/{n}\r\n\r\n",
+                            ct,
+                            hi - 1
+                        );
+                        want.extend_from_slice(head.as_bytes());
+                        want.extend_from_slice(&data[lo..hi]);
+                    }
+                    want.extend_from_slice(format!("\r\n--{b}--\r\n").as_bytes());
+                    assert_eq!(len, want.len().to_string());
+                    assert!(bytes(r).await == want);
+                    let r = s.send("HEAD", &path, &[("range", &asked)], "").await;
+                    assert_eq!((r.status().as_u16(), header(&r, "content-length")), (206, &*len));
+                    assert!(bytes(r).await.is_empty());
+                    for (r, code) in [("bytes=0-1,9-3", 416), ("bytes=0-1,0-", 200)] {
+                        assert_eq!(s.send("GET", &path, &[("range", r)], "").await.status(), code);
+                    }
+                    let ten = format!("bytes={}", ["0-1"; 10].join(","));
+                    assert_eq!(s.send("GET", &path, &[("range", &ten)], "").await.status(), 200);
+                }
+            }
             let r = s.send("GET", &path, &[("range", &format!("bytes={n}-"))], "").await;
             assert_eq!(r.status().as_u16(), if n == 0 { 200 } else { 416 });
         }

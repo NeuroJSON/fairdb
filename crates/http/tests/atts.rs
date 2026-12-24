@@ -118,6 +118,22 @@ async fn inline_and_standalone() {
             .0,
         416
     );
+    // several (tests/largeatts.rs has the rest)
+    let several = [("range", "bytes=5-6,8-8")];
+    let (s, h, body) = t.req("GET", "/db/d/foo.txt", &several, Vec::new()).await;
+    assert_eq!(s, 206);
+    assert!(h["content-type"]
+        .to_str()
+        .unwrap()
+        .starts_with("multipart/byteranges; boundary="));
+    let body = String::from_utf8(body).unwrap();
+    assert!(body.contains("Content-Range: bytes 5-6/29\r\n\r\nis\r\n--"), "{body}");
+    assert!(body.contains("Content-Range: bytes 8-8/29\r\n\r\na\r\n--"), "{body}");
+    // no range that can be read: the whole
+    for r in ["bytes=", "bytes=x-3", "bytes=3", "lines=1-2", "bytes=1-x"] {
+        let (s, _, body) = t.req("GET", "/db/d/foo.txt", &[("range", r)], Vec::new()).await;
+        assert_eq!((s, body.len()), (200, 29), "{r}");
+    }
     assert_eq!(t.req("GET", "/db/d/nope.txt", &[], Vec::new()).await.0, 404);
 
     // PUT one more (needs the rev), with a slash in its name

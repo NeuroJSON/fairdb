@@ -29,7 +29,8 @@ see the README's [Upgrades](README.md#upgrades) for what a version promises abou
 
 - Two jobs splitting ranges of the same database could overwrite each other's change of the
   shard map. A write that reached a database of one file as its split ended could be left
-  out when the server stopped just then. A removed job no longer keeps backups from
+  out when the server stopped just then. The two halves of a split did not have the
+  database's `_revs_limit` and `_purged_infos_limit`. A removed job no longer keeps backups from
   starting.
 - A compaction whose last step met a read under way (a status poll was enough) left the
   file as large as it was until the next one. It now tries again for two seconds.
@@ -56,6 +57,10 @@ see the README's [Upgrades](README.md#upgrades) for what a version promises abou
 
 ### Added
 
+- `/{db}/_auto_purge` and `[couch_auto_purge_plugin]`: deleted documents are purged once
+  older than a time to live, for a database or for all; off by default, as in CouchDB.
+- A request for several ranges of an attachment is answered with them
+  (`multipart/byteranges`), up to 9, as CouchDB does.
 - Jobs that split shards (`/_reshard`) go on after a restart of the server, and are tried
   again when a node does not answer (`[reshard] max_retries`, `retry_interval_sec`).
 - The shards of a database (`q` over 1) are written and asked at once: on 8 shards, bulk

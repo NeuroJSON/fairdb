@@ -1420,6 +1420,7 @@ understands include:
 | `[attachments]` | `compression_level`, `compressible_types` |
 | `[cluster]` | `q`, `n`, `nodes`, `secret`, `sync_interval_ms` |
 | `[smoosh]`, `[smoosh.<channel>]` | automatic compaction (below) |
+| `[couch_scanner_plugins]`, `[couch_auto_purge_plugin]` | purging of old deletions (below) |
 | `[aggregate]` | `max_memory`: bytes or `N%` of the process's memory limit, 50% by default ([Aggregation](#aggregation)) |
 | `[fairdb]` | `close_idle_after` (seconds; 300, 0: never) ([Open databases](#open-databases)), `cache_size` (page cache for all open database and view index files together, bytes or `N%`; an eighth of the process's memory, at most 1 GiB), `cache_size_per_file` (the most one file gets; 64 MiB) ([Page cache](#page-cache)), `usage_stats`, `usage_days` ([Usage counts](#usage-counts)), `cas` |
 | `[backup]` | `dir`: where `POST /_backup` puts backups; none are made without it. Only in the ini file, not over HTTP ([Backups](#backups)) |
@@ -1455,6 +1456,26 @@ settings (`priority`, `min_priority`, `max_priority`, `min_size`, `max_size`, `m
 `concurrency`, `from`, `to`), `[smoosh.ignore]` leaves databases alone, and
 `[smoosh] enabled = false` turns it off. Compactions in progress are in `/_active_tasks`;
 `/_node/_local/_smoosh/status` shows the queues.
+
+<a id="purging-old-deletions"></a>
+**Purging old deletions.** A deleted document leaves a small record, for replication to pass the
+deletion on. As in CouchDB, these can be purged once they are old enough:
+
+```ini
+[couch_scanner_plugins]
+couch_auto_purge_plugin = true
+
+[couch_auto_purge_plugin]
+deleted_document_ttl = 90_days
+```
+
+`PUT /{db}/_auto_purge` with `{"deleted_document_ttl": "30_days"}` sets a database's own time,
+and `"infinity"` keeps its deletions; without a time of either kind nothing is purged. The
+time must be longer than any replica stays away: one that has not seen a deletion that was
+purged keeps the document, and can bring it back. A pass runs when the server starts, then
+every `repeat` (`1_day`; CouchDB only after a start unless `repeat` is set). `dry_run = true`
+only logs how much would go; `min_batch_size`, `max_batch_size` and `log_level` are CouchDB's.
+CouchDB's other scanner plugins, and its `after` setting, are not there.
 
 ## Running a server
 
@@ -1744,8 +1765,7 @@ filters or lists in Erlang or CoffeeScript. A FairDB node cannot join a CouchDB 
   terms: the same edit made on CouchDB and on FairDB gets different ids. Replicated
   revisions keep theirs.
 - Digests of attachments of compressible types are md5 hashes of FairDB's gzip output
-  (CouchDB's differ between zlib versions the same way). A request for several byte ranges
-  gets the whole attachment.
+  (CouchDB's differ between zlib versions the same way).
 - Resharding: ranges are not merged back, and a `_changes` feed given a sequence from
   before a split starts over. A split job that finds a node not answering is tried again 5
   times (`[reshard] max_retries`; CouchDB: once), every 10 seconds (`retry_interval_sec`).
