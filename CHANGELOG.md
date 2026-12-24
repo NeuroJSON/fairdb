@@ -24,6 +24,8 @@ see the README's [Upgrades](README.md#upgrades) for what a version promises abou
 
 ### Fixed
 
+- A search index whose update was cut short by a kill or a crash could refuse every later
+  update (`FileAlreadyExists`), and with it every search, until it was deleted.
 - The memory a process may use, which several limits follow, is read from its own cgroup and
   those above it: a systemd service's `MemoryMax=` was missed, and the machine's memory
   taken instead.

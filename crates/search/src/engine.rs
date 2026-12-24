@@ -595,6 +595,9 @@ impl Engine {
                 r => break r.map_err(io)?,
             }
         };
+        // files of a commit that was cut short (the server killed, an error): this update may
+        // give its own the same names, and tantivy writes over no file
+        let _ = writer.garbage_collect_files().wait();
         // purges it has not seen that compaction dropped (`_purged_infos_limit`): built again
         let ahead = ahead || (meta.seq > 0 && db.purges_missing(meta.purge_seq)?);
         if ahead {

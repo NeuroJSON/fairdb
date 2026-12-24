@@ -235,3 +235,48 @@ async fn closing_under_load_loses_nothing() {
     }
     assert_eq!(docs as usize, 8 * EACH);
 }
+
+/// A server killed while it saves a search index leaves files the index's last commit does
+/// not name; the update made again after the start gives its files the same names. (Here the
+/// index is put back to the commit before, with the later files left in place.)
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_update_cut_short_is_made_again() {
+    fn metas(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            if e.path().is_dir() {
+                metas(&e.path(), out);
+            } else if e.file_name() == "meta.json" {
+                out.push(e.path());
+            }
+        }
+    }
+    let (dir, couch, app) = server("cut", &[]);
+    ok(&app, "PUT", "/s?q=1", None).await;
+    ok(&app, "PUT", "/s/_design/d", Some(ddoc())).await;
+    let docs: Vec<Value> = (0..20).map(|i| json!({"_id": format!("x{i}"), "n": 1})).collect();
+    ok(&app, "POST", "/s/_bulk_docs", Some(json!({"docs": docs}))).await;
+    let count = |n: u64| {
+        let app = app.clone();
+        async move {
+            let v = ok(&app, "GET", &format!("/s/_design/d/_search/s?q=n:{n}"), None).await;
+            v["total_rows"].as_u64().unwrap()
+        }
+    };
+    assert_eq!(count(1).await, 20);
+    close_all(&couch, 0).await;
+    let mut found = Vec::new();
+    metas(&dir.0, &mut found);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let before = std::fs::read(&found[0]).unwrap();
+    // an update that deletes from the segment there is
+    let rev = ok(&app, "GET", "/s/x3", None).await["_rev"].clone();
+    ok(&app, "PUT", "/s/x3", Some(json!({"n": 2, "_rev": rev}))).await;
+    assert_eq!((count(1).await, count(2).await), (19, 1));
+    close_all(&couch, 0).await;
+    let left = std::fs::read_dir(found[0].parent().unwrap()).unwrap().flatten();
+    assert!(left
+        .into_iter()
+        .any(|e| e.path().extension().is_some_and(|x| x == "del")));
+    std::fs::write(&found[0], before).unwrap();
+    assert_eq!((count(1).await, count(2).await), (19, 1));
+}
