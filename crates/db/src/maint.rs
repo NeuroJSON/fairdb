@@ -575,10 +575,11 @@ impl Database {
     /// off the count of stale bytes.
     fn sweep_blobs(&self, stale: u64, progress: &mut dyn FnMut(&str, u64, u64)) -> Result<(), Error> {
         // what the stored revisions use, as of a snapshot
-        let (mut live, existing, seq) = {
+        let (mut live, existing, seq, loose) = {
             let r = self.store().read()?;
             let existing = fairdb_blobstore::ids(&r)?;
-            if existing.is_empty() {
+            let loose = r.get(META, crate::upload::LOOSE)?.is_some();
+            if existing.is_empty() && !loose {
                 if stale > 0 {
                     let mut w = self.store().write()?;
                     less_stale(&mut w, stale)?;
@@ -606,7 +607,7 @@ impl Database {
             if let Some(e) = err {
                 return Err(e);
             }
-            (live, existing, seq)
+            (live, existing, seq, loose)
         };
         // data stored ahead of its document, lately
         {
@@ -636,12 +637,15 @@ impl Database {
             }
         }
         // (until the commit, no one begins to read what goes)
-        let (held, _sweeping) = self.held().sweep();
+        let (held, chunks, _sweeping) = self.held().sweep();
         live.extend(held);
         // only data there at the snapshot: what came since may be for documents to come
         let dead: std::collections::HashSet<fairdb_blobstore::BlobId> = existing.difference(&live).copied().collect();
-        if !dead.is_empty() {
-            fairdb_blobstore::remove(&mut w, &dead)?;
+        if !dead.is_empty() || loose {
+            fairdb_blobstore::remove(&mut w, &dead, &chunks)?;
+        }
+        if loose && chunks.is_empty() {
+            w.delete(META, crate::upload::LOOSE)?;
         }
         less_stale(&mut w, stale)?;
         w.commit()?;

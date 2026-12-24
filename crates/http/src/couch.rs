@@ -47,13 +47,16 @@ pub struct Config {
     pub config_file: Option<PathBuf>,
 }
 
+/// `[chttpd] max_http_request_size` when it is not set: of the requests kept in memory.
+pub const MAX_REQUEST: usize = 256 << 20;
+
 impl Default for Config {
     fn default() -> Self {
         Config {
             data_dir: None,
             admins: Vec::new(),
             max_document_size: 8_000_000,
-            max_http_request_size: 256 << 20,
+            max_http_request_size: MAX_REQUEST,
             log_requests: false,
             iterations: fairdb_auth::password::DEFAULT_ITERATIONS,
             public_fields: Vec::new(),

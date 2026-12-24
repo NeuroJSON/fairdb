@@ -115,6 +115,7 @@ fn on_db(
         query: Vec::new(),
         headers: Default::default(),
         body: JValue::Object(body.clone()).to_json_string().into_bytes().into(),
+        streamed: None,
         user: req.user.clone(),
         max_inline: req.max_inline,
         https: req.https,

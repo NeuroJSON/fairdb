@@ -601,3 +601,154 @@ fn active_stays_right_while_compaction_runs() {
         assert!((190_000..400_000).contains(active), "{phase}: {seen:?}");
     }
 }
+
+/// An attachment stored as it comes is, to the byte, what one given whole is: data, digest,
+/// encoding and size in the store.
+#[test]
+fn an_upload_is_what_the_whole_attachment_would_be() {
+    use fairdb_db::upload::Upload;
+    use std::io::Write as _;
+    let mut x = 9u64;
+    let mut noise = |n: usize, mask: u8| -> Vec<u8> {
+        (0..n)
+            .map(|_| {
+                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                b'a'.wrapping_add((x >> 56) as u8 & mask)
+            })
+            .collect()
+    };
+    let mb = 1 << 20;
+    let comp = fairdb_db::AttCompression::default();
+    let gz = |d: &[u8]| {
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        e.write_all(d).unwrap();
+        e.finish().unwrap()
+    };
+    let mut trailing = gz(&noise(3 * mb, 15));
+    trailing.extend_from_slice(b"more");
+    let cases = [
+        ("application/octet-stream", false, noise(9 * mb + 5, 255)),
+        ("application/octet-stream", false, noise(4 * mb, 3)),
+        ("application/octet-stream", false, Vec::new()),
+        ("text/plain", false, noise(11 * mb, 15)),
+        ("text/plain", false, vec![b'z'; 20 * mb]),
+        ("application/octet-stream", true, gz(&noise(12 * mb, 15))),
+        ("application/octet-stream", true, trailing),
+    ];
+    for (i, (ct, encoded, data)) in cases.into_iter().enumerate() {
+        let (whole, parts) = (Database::in_memory("w").unwrap(), Database::in_memory("p").unwrap());
+        let parts = std::sync::Arc::new(parts);
+        let make = |att: fairdb_db::Att| Doc {
+            id: "d".into(),
+            atts: vec![att],
+            ..Default::default()
+        };
+        let given = fairdb_db::Att {
+            name: "f".into(),
+            content_type: ct.into(),
+            revpos: None,
+            length: None,
+            digest: None,
+            gzip: encoded,
+            encoded_length: None,
+            data: fairdb_db::AttData::Inline(data.clone()),
+        };
+        whole.update_docs(vec![make(given)], UpdateOptions::default()).unwrap()[0]
+            .as_ref()
+            .unwrap();
+        let mut up = Upload::new(vec![parts.clone()], "f", ct, encoded, &comp);
+        for piece in data.chunks(700_001) {
+            up.write(piece).unwrap();
+        }
+        let up = up.finish().unwrap();
+        // (nothing of it is in use by a document yet, and a compaction leaves it)
+        parts.compact().unwrap();
+        parts
+            .update_docs(vec![make(up.att())], UpdateOptions::default())
+            .unwrap()[0]
+            .as_ref()
+            .unwrap();
+        up.used();
+        drop(up);
+        parts.compact().unwrap();
+        let (a, b) = (
+            whole.attachment("d", None, "f").unwrap(),
+            parts.attachment("d", None, "f").unwrap(),
+        );
+        assert_eq!(a, b, "case {i}");
+        assert!(
+            parts.attachment_raw(&b).unwrap() == whole.attachment_raw(&a).unwrap(),
+            "case {i}"
+        );
+        assert!(parts.attachment_data(&b, None).unwrap() == whole.attachment_data(&a, None).unwrap());
+    }
+    // encoded data that is not
+    let db = std::sync::Arc::new(Database::in_memory("b").unwrap());
+    let good = gz(&noise(3 * mb, 15));
+    let mut cut = Upload::new(vec![db.clone()], "f", "a/b", true, &comp);
+    cut.write(&good[..good.len() / 2]).unwrap();
+    assert!(matches!(cut.finish(), Err(Error::BadRequest(m)) if m.contains("gzip")));
+    let mut bad = Upload::new(vec![db.clone()], "f", "a/b", true, &comp);
+    assert!(bad.write(&noise(mb, 255)).is_err());
+}
+
+/// Uploads given up (or cut short with their server) leave data no one sees, counted as
+/// unused, and removed by compaction, which leaves those still going on alone.
+#[test]
+fn an_upload_given_up_is_removed_by_compaction() {
+    use fairdb_db::upload::Upload;
+    let mb = 1 << 20;
+    let noise = |seed: u64, n: usize| -> Vec<u8> {
+        let mut x = seed * 2 + 1;
+        (0..n)
+            .map(|_| {
+                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                (x >> 56) as u8
+            })
+            .collect()
+    };
+    let db = std::sync::Arc::new(Database::in_memory("t").unwrap());
+    let comp = fairdb_db::AttCompression::default();
+    let new = || Upload::new(vec![db.clone()], "f", "application/octet-stream", false, &comp);
+    let wait = || {
+        // (given up in a thread of its own)
+        for _ in 0..500 {
+            if !db.in_use() && db.sizes().unwrap().1 < mb as u64 {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("in use: {}, {:?}", db.in_use(), db.sizes());
+    };
+    let (gone, stays) = (noise(1, 8 * mb), noise(2, 8 * mb));
+    let mut a = new();
+    a.write(&gone).unwrap();
+    let mut b = new();
+    b.write(&stays).unwrap();
+    drop(a);
+    db.compact().unwrap();
+    b.write(b"end").unwrap();
+    let b = b.finish().unwrap();
+    db.compact().unwrap();
+    // finished, and its document refused
+    drop(b);
+    wait();
+    db.compact().unwrap();
+    let (file, active) = db.sizes().unwrap();
+    assert!(file < mb as u64 && active < mb as u64, "{file} {active}");
+    // data shared with a stored document's is no less that document's
+    put(&db, json!({"_id": "d", "_attachments": {"a": {"content_type": "application/octet-stream", "data": STANDARD.encode(&stays)}}})).unwrap();
+    let mut c = new();
+    c.write(&stays).unwrap();
+    drop(c.finish().unwrap());
+    for _ in 0..500 {
+        if !db.in_use() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    db.compact().unwrap();
+    let s = db.attachment("d", None, "a").unwrap();
+    assert!(db.attachment_data(&s, None).unwrap() == stays);
+    assert!(db.sizes().unwrap().1 > 8 * mb as u64);
+}

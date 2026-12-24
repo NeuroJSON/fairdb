@@ -23,7 +23,7 @@ struct Stored {
     at: u64,
     end: u64,
     /// Compaction leaves the data alone meanwhile, even once the revision is replaced.
-    _held: Vec<fairdb_db::HeldBlob>,
+    _held: Vec<fairdb_db::HeldData>,
     /// What [`Read`] has not taken yet of the last piece.
     left: Bytes,
 }

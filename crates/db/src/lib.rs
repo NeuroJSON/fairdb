@@ -15,6 +15,7 @@ mod reads;
 pub mod sizes;
 pub mod time;
 pub mod time_seq;
+pub mod upload;
 
 pub use atts::{Att, AttCompression, AttData, RawFields, StoredAtt};
 pub use db::{
@@ -22,7 +23,7 @@ pub use db::{
     DEFAULT_REVS_LIMIT, FORMAT_VERSION,
 };
 pub use doc::{validate_doc_id, Doc, DocTimes, Revs};
-pub use held::HeldBlob;
+pub use held::HeldData;
 pub use info::{FullDocInfo, Leaf, RevValue};
 pub use maint::PurgeInfo;
 pub use partition::PartitionInfo;

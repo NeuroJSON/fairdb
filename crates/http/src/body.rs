@@ -126,40 +126,13 @@ async fn read_inner(couch: &Couch, body: &mut Body, l: &Limits) -> Result<(Bytes
         return Err(too_large());
     }
     let hot = crate::node::hot(couch);
-    let window = hot.body_timeout;
+    let mut pace = Pace::new(hot.body_timeout);
     let mut first = Bytes::new();
     let mut rest: Vec<u8> = Vec::new();
-    let mut total = 0u64;
-    let mut deadline = tokio::time::Instant::now() + window;
-    let mut mark = 0u64;
-    loop {
-        let frame = match tokio::time::timeout_at(deadline, body.frame()).await {
-            Ok(None) => break,
-            Ok(Some(f)) => f.map_err(|_| ApiError::bad_request("the request's body ended early"))?,
-            Err(_) if total - mark >= PROGRESS => {
-                mark = total;
-                deadline = tokio::time::Instant::now() + window;
-                continue;
-            }
-            Err(_) => {
-                return Err(ApiError::new(
-                    408,
-                    "request_timeout",
-                    "the request's body stopped coming",
-                ))
-            }
-        };
-        let Ok(data) = frame.into_data() else { continue };
-        total += data.len() as u64;
-        if total > l.max {
-            return Err(too_large());
-        }
+    while let Some(data) = pace.next(body, l.max).await? {
+        let total = pace.total;
         if !held.grow(total, hot.request_memory) {
-            return Err(ApiError::new(
-                503,
-                "service_unavailable",
-                "too many large requests at once ([chttpd] max_request_memory); try again later",
-            ));
+            return Err(over_budget());
         }
         if rest.is_empty() {
             if first.is_empty() {
@@ -175,6 +148,120 @@ async fn read_inner(couch: &Couch, body: &mut Body, l: &Limits) -> Result<(Bytes
         rest.extend_from_slice(&data);
     }
     Ok((if rest.is_empty() { first } else { rest.into() }, held))
+}
+
+fn over_budget() -> ApiError {
+    ApiError::new(
+        503,
+        "service_unavailable",
+        "too many large requests at once ([chttpd] max_request_memory); try again later",
+    )
+}
+
+/// A body's data as it comes, which is to go on coming.
+struct Pace {
+    window: Duration,
+    deadline: tokio::time::Instant,
+    /// Bytes that had come by the last deadline.
+    mark: u64,
+    total: u64,
+}
+
+impl Pace {
+    fn new(window: Duration) -> Pace {
+        Pace {
+            window,
+            deadline: tokio::time::Instant::now() + window,
+            mark: 0,
+            total: 0,
+        }
+    }
+
+    /// The next data, `None` at the end; an error past `max` bytes, or when it stalls.
+    async fn next(&mut self, body: &mut Body, max: u64) -> Result<Option<Bytes>, ApiError> {
+        loop {
+            let frame = match tokio::time::timeout_at(self.deadline, body.frame()).await {
+                Ok(None) => return Ok(None),
+                Ok(Some(f)) => f.map_err(|_| ApiError::bad_request("the request's body ended early"))?,
+                Err(_) if self.total - self.mark >= PROGRESS => {
+                    self.mark = self.total;
+                    self.deadline = tokio::time::Instant::now() + self.window;
+                    continue;
+                }
+                Err(_) => {
+                    return Err(ApiError::new(
+                        408,
+                        "request_timeout",
+                        "the request's body stopped coming",
+                    ))
+                }
+            };
+            let Ok(data) = frame.into_data() else { continue };
+            self.total += data.len() as u64;
+            if self.total > max {
+                return Err(too_large());
+            }
+            return Ok(Some(data));
+        }
+    }
+}
+
+/// A body read a piece at a time, not kept whole.
+pub(crate) struct Reader {
+    body: Body,
+    pace: Pace,
+    max: u64,
+    held: Held,
+    budget: u64,
+}
+
+impl Reader {
+    pub fn new(couch: &Couch, body: Body, max: u64, anonymous: bool) -> Reader {
+        let hot = crate::node::hot(couch);
+        Reader {
+            body,
+            pace: Pace::new(hot.body_timeout),
+            max,
+            held: Held::new(couch.bodies.clone(), anonymous),
+            budget: hot.request_memory,
+        }
+    }
+
+    /// How long the body says it is (0: it does not).
+    pub fn said(&self) -> u64 {
+        axum::body::HttpBody::size_hint(&self.body).lower()
+    }
+
+    pub async fn next(&mut self) -> Result<Option<Bytes>, ApiError> {
+        if self.pace.total == 0 && self.said() > self.max {
+            return Err(too_large());
+        }
+        // (a window that ended while the data before was being stored is not the client's
+        // fault: what has come since is looked at first)
+        self.pace.next(&mut self.body, self.max).await
+    }
+
+    /// Counts `bytes` in memory for this request, in the budget of all.
+    pub fn hold(&mut self, bytes: u64) -> Result<(), ApiError> {
+        if self.held.grow(bytes, self.budget) {
+            Ok(())
+        } else {
+            Err(over_budget())
+        }
+    }
+
+    /// The end of the reading: on an error some of what is left is read and dropped.
+    pub async fn end(self, r: Result<(), ApiError>) -> Result<Held, ApiError> {
+        match r {
+            Ok(()) => Ok(self.held),
+            Err(e) => {
+                if e.status != 408 {
+                    drain(self.body).await;
+                }
+                Err(e)
+            }
+        }
+    }
 }
 
 /// Reads and drops what is left of a refused request's body: up to [`DRAIN`] bytes, for up

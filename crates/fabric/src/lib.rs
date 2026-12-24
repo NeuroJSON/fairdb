@@ -487,7 +487,7 @@ impl Db {
 
     /// Keeps an attachment's data from compaction in the copies on this node until the guards
     /// are dropped.
-    pub fn hold_attachment(&self, id: &str, a: &StoredAtt) -> Vec<fairdb_db::HeldBlob> {
+    pub fn hold_attachment(&self, id: &str, a: &StoredAtt) -> Vec<fairdb_db::HeldData> {
         let copies = self.shard(id).copies().iter().filter_map(Shard::local);
         copies.map(|d| d.hold_attachment(a)).collect()
     }

@@ -61,7 +61,7 @@ const ZSTD: u8 = 1;
 /// Compression at rest: a chunk is stored zstd-compressed when that saves at least a tenth.
 /// Data already compressed (most JData tiles) is recognized from a 4 KiB probe and stored as
 /// it is, at little cost. Readers get the bytes back unchanged either way.
-fn pack(chunk: &[u8]) -> Vec<u8> {
+pub fn pack(chunk: &[u8]) -> Vec<u8> {
     let worth = |n: usize, z: usize| z * 10 <= n * 9;
     let probe = &chunk[..chunk.len().min(4096)];
     let compressible = probe.len() >= 64 && zstd::bulk::compress(probe, 1).is_ok_and(|z| worth(probe.len(), z.len()));
@@ -127,9 +127,36 @@ pub fn put(w: &mut dyn Write, data: &[u8]) -> Result<BlobId> {
     Ok(id)
 }
 
+/// A chunk stored ahead of the blob it is of ([`put_manifest`]): by its id, as [`pack`] made
+/// it. The bytes it added to the store (0: it was there).
+pub fn put_chunk(w: &mut dyn Write, id: &[u8; 32], packed: &[u8]) -> Result<u64> {
+    if w.stored_len(CHUNKS, id)?.is_some() {
+        return Ok(0);
+    }
+    w.put(CHUNKS, id, packed)?;
+    Ok(packed.len() as u64)
+}
+
+/// Makes a blob of `len` bytes of chunks stored already.
+pub fn put_manifest(w: &mut dyn Write, id: &BlobId, len: u64, chunks: &[[u8; 32]]) -> Result<()> {
+    if w.get(BLOBS, &id.0)?.is_some() {
+        return Ok(());
+    }
+    for c in chunks {
+        if w.stored_len(CHUNKS, c)?.is_none() {
+            return Err(Error::Corrupt(format!("missing chunk of {}", id.hex())));
+        }
+    }
+    let mut m = Vec::with_capacity(8 + 32 * chunks.len());
+    m.extend_from_slice(&len.to_be_bytes());
+    m.extend(chunks.iter().flatten());
+    w.put(BLOBS, &id.0, &m)?;
+    Ok(())
+}
+
 /// `f` of each item, in order: on as many threads as there are cores (up to one per item),
 /// or on this one for a single item.
-fn par_map<T: Send>(items: &[&[u8]], f: impl Fn(&[u8]) -> T + Sync) -> Vec<T> {
+pub fn par_map<T: Send>(items: &[&[u8]], f: impl Fn(&[u8]) -> T + Sync) -> Vec<T> {
     let threads = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .min(items.len());
@@ -224,19 +251,23 @@ pub fn ids(r: &(impl Reader + ?Sized)) -> Result<HashSet<BlobId>> {
     Ok(out)
 }
 
-/// Deletes the blobs in `dead`, and the chunks no remaining blob uses. Returns how many blobs
-/// were deleted.
-pub fn remove(w: &mut dyn Write, dead: &HashSet<BlobId>) -> Result<u64> {
+/// Deletes the blobs in `dead`, and the chunks no remaining blob uses, but for those in `keep`
+/// (stored ahead of their blob). Returns how many blobs were deleted.
+pub fn remove(w: &mut dyn Write, dead: &HashSet<BlobId>, keep: &HashSet<[u8; 32]>) -> Result<u64> {
     let all = ids(w)?;
     let live: HashSet<BlobId> = all.difference(dead).copied().collect();
-    sweep(w, &live)
+    sweep_but(w, &live, keep)
 }
 
 /// Deletes the blobs not in `live`, and the chunks no remaining blob uses. Returns how many
 /// blobs were deleted.
 pub fn sweep(w: &mut dyn Write, live: &HashSet<BlobId>) -> Result<u64> {
+    sweep_but(w, live, &HashSet::new())
+}
+
+fn sweep_but(w: &mut dyn Write, live: &HashSet<BlobId>, keep: &HashSet<[u8; 32]>) -> Result<u64> {
     let mut dead = Vec::new();
-    let mut kept_chunks: HashSet<[u8; 32]> = HashSet::new();
+    let mut kept_chunks: HashSet<[u8; 32]> = keep.clone();
     let mut bad = None;
     w.scan(BLOBS, Bound::Unbounded, Bound::Unbounded, false, &mut |k, v| {
         let Ok(id) = <[u8; 32]>::try_from(k) else {

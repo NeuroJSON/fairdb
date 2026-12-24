@@ -537,13 +537,17 @@ impl AttCompression {
 
     fn gzip(&self, data: &[u8]) -> Vec<u8> {
         use std::io::Write;
-        // the header zlib writes (deflateInit2 with windowBits 31, as couch_stream): no name or
-        // time, OS 3 (Unix)
-        let mut e = flate2::GzBuilder::new()
-            .operating_system(3)
-            .write(Vec::new(), flate2::Compression::new(self.level));
+        let mut e = self.encoder(Vec::new());
         e.write_all(data).expect("writing to memory");
         e.finish().expect("writing to memory")
+    }
+
+    /// With the header zlib writes (deflateInit2 with windowBits 31, as couch_stream): no name
+    /// or time, OS 3 (Unix).
+    pub(crate) fn encoder<W: std::io::Write>(&self, w: W) -> flate2::write::GzEncoder<W> {
+        flate2::GzBuilder::new()
+            .operating_system(3)
+            .write(w, flate2::Compression::new(self.level))
     }
 }
 

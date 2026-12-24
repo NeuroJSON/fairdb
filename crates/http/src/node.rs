@@ -82,6 +82,11 @@ pub struct Hot {
     pub decode_plus: bool,
     /// `[chttpd] max_http_request_size`, when set at runtime.
     pub max_request: Option<usize>,
+    /// `[chttpd] max_http_request_size`, when it was set: the most any request may be, one
+    /// stored as it comes too.
+    pub request_limit: Option<u64>,
+    /// `[couchdb] max_attachment_size`.
+    pub max_attachment: u64,
     /// `[chttpd] max_request_memory`: what request bodies may hold together.
     pub request_memory: u64,
     /// `[chttpd] body_timeout`: how long a body may make no progress.
@@ -133,7 +138,19 @@ pub fn hot(couch: &Couch) -> Arc<Hot> {
             Some("false") => false,
             _ => d,
         };
+        let request_limit = get("chttpd", "max_http_request_size")
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|n| *n != crate::couch::MAX_REQUEST as u64);
         Arc::new(Hot {
+            request_limit,
+            // (1 GiB, as CouchDB's; or more, when requests may be: as large as they could be
+            // before there was this setting)
+            max_attachment: match get("couchdb", "max_attachment_size").as_deref().map(str::trim) {
+                Some("infinity") => u64::MAX,
+                v => v
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or_else(|| request_limit.unwrap_or(0).max(1 << 30)),
+            },
             decode_plus: flag("chttpd", "decode_plus_to_space", true),
             max_request: get("chttpd", "max_http_request_size").and_then(|v| v.parse().ok()),
             request_memory: memory_setting(

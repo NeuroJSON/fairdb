@@ -29,14 +29,26 @@ impl Part<'_> {
 
     /// The `filename` of a `Content-Disposition` header.
     pub fn filename(&self) -> Option<String> {
-        let cd = self.header("content-disposition")?;
-        let i = cd.find("filename=")?;
-        let v = cd[i + 9..].trim();
-        Some(match v.strip_prefix('"') {
-            Some(q) => q.split('"').next().unwrap_or_default().to_string(),
-            None => v.split(';').next().unwrap_or_default().trim().to_string(),
-        })
+        filename(&self.headers)
     }
+}
+
+/// The `filename` of a `Content-Disposition` header, among a part's.
+pub fn filename(headers: &[(String, String)]) -> Option<String> {
+    let (_, cd) = headers.iter().find(|(k, _)| k == "content-disposition")?;
+    let i = cd.find("filename=")?;
+    let v = cd[i + 9..].trim();
+    Some(match v.strip_prefix('"') {
+        Some(q) => q.split('"').next().unwrap_or_default().to_string(),
+        None => v.split(';').next().unwrap_or_default().trim().to_string(),
+    })
+}
+
+/// A header line of a part.
+pub fn header_of(line: &[u8]) -> Result<(String, String), ApiError> {
+    let line = std::str::from_utf8(line).map_err(|_| bad("headers are not UTF-8"))?;
+    let (k, v) = line.split_once(':').ok_or_else(|| bad("a header without a colon"))?;
+    Ok((k.trim().to_ascii_lowercase(), v.trim().to_string()))
 }
 
 /// The value of a `boundary` parameter of a Content-Type.
@@ -58,7 +70,7 @@ pub fn is_type(content_type: &str, media: &str) -> bool {
     })
 }
 
-fn bad(msg: &str) -> ApiError {
+pub fn bad(msg: &str) -> ApiError {
     ApiError::bad_request(format!("invalid multipart body: {msg}"))
 }
 
@@ -86,9 +98,7 @@ pub fn parse<'a>(body: &'a [u8], boundary: &str) -> Result<Vec<Part<'a>>, ApiErr
             if line.is_empty() {
                 break;
             }
-            let line = std::str::from_utf8(line).map_err(|_| bad("headers are not UTF-8"))?;
-            let (k, v) = line.split_once(':').ok_or_else(|| bad("a header without a colon"))?;
-            headers.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
+            headers.push(header_of(line)?);
         }
         let end = finder.find(&body[at..]).ok_or_else(|| bad("no closing boundary"))?;
         parts.push(Part {

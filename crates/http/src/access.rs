@@ -267,6 +267,20 @@ pub fn update(
     Ok(r)
 }
 
+/// Whether this request may write documents here, before its body is read (each document is
+/// checked again when it is written).
+pub fn check_write(couch: &Couch, h: &DbHandle, req: &Req) -> Result<(), ApiError> {
+    Ok(validator(couch, h, req)?.security.check_write(&req.user)?)
+}
+
+/// `[attachments]`: which attachments are stored gzip-encoded.
+pub fn att_compression(couch: &Couch) -> fairdb_db::AttCompression {
+    fairdb_db::AttCompression::from_settings(
+        crate::node::setting(couch, "attachments", "compression_level").as_deref(),
+        crate::node::setting(couch, "attachments", "compressible_types").as_deref(),
+    )
+}
+
 fn update_inner(
     couch: &Couch,
     h: &DbHandle,
@@ -304,11 +318,8 @@ fn update_inner(
             }
         }
     }
-    // [attachments]: which attachments are stored gzip-encoded
-    h.db.set_att_compression(fairdb_db::AttCompression::from_settings(
-        crate::node::setting(couch, "attachments", "compression_level").as_deref(),
-        crate::node::setting(couch, "attachments", "compressible_types").as_deref(),
-    ));
+    crate::upload::check_sizes(couch, &docs)?;
+    h.db.set_att_compression(att_compression(couch));
     if crate::replicate::is_replicator_db(h.db.name()) {
         let ids: Vec<String> = docs.iter().map(|d| d.id.clone()).collect();
         let r = h.db.update_docs_with(docs, opts, &v)?;

@@ -45,6 +45,7 @@ mod snapshot;
 mod stats;
 mod tree;
 mod updates;
+mod upload;
 mod usage;
 mod util;
 mod utils;
@@ -295,6 +296,7 @@ async fn handle_inner(
         query,
         headers: parts.headers,
         body: Default::default(),
+        streamed: None,
         user: Default::default(),
         max_inline: None,
         https: parts.extensions.get::<Https>().is_some(),
@@ -325,8 +327,7 @@ async fn handle_inner(
         anonymous: !internal && req.user.name.is_none() && !req.user.is_admin(),
     };
     // kept until the request is answered
-    let (bytes, _held) = body::read(&couch, body, limits).await?;
-    req.body = bytes;
+    let _held = upload::receive(&couch, &mut req, body, limits).await?;
     if internal {
         // the replicator's own reads count as replication
         req.headers

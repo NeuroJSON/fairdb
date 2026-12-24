@@ -1110,63 +1110,96 @@ fn related_doc(h: &DbHandle, id: &str, d: &Object, boundary: &str) -> Result<(St
 
 // ---- standalone attachments -------------------------------------------------------------------
 
+/// The document an attachment is put in or taken from: as of the revision named, or a new one.
+pub(crate) fn att_doc(h: &DbHandle, id: &str, req: &Req) -> Result<Doc, ApiError> {
+    let rev = explicit_rev(req)?;
+    let deleting = req.method == Method::DELETE;
+    let mut doc = match &rev {
+        Some(r) => h.db.get_doc(id, Some(r)).map_err(|e| match e {
+            // as chttpd answers it: 409, but not_found/missing_rev
+            fairdb_db::Error::NotFound(_) if deleting => ApiError::new(409, "not_found", "missing_rev"),
+            fairdb_db::Error::NotFound(_) => fairdb_db::Error::Conflict.into(),
+            e => e.into(),
+        })?,
+        None if deleting => return Err(fairdb_db::Error::Conflict.into()),
+        // a new document, unless one is there (then a rev is needed)
+        None => match h.db.get_doc(id, None) {
+            Ok(_) => return Err(fairdb_db::Error::Conflict.into()),
+            Err(_) => Doc {
+                id: id.to_string(),
+                ..Default::default()
+            },
+        },
+    };
+    if let Some(r) = &rev {
+        doc.revs = fairdb_db::Revs {
+            start: r.pos,
+            ids: vec![r.id.clone()],
+        };
+    }
+    Ok(doc)
+}
+
+/// The type of an attachment sent as a request's body, and whether it is sent gzip-encoded:
+/// it is stored as it is then (couch_db:with_stream/3).
+pub(crate) fn att_type(req: &Req) -> (String, bool) {
+    let ct = req
+        .header("content-type")
+        .unwrap_or(fairdb_db::atts::DEFAULT_CONTENT_TYPE);
+    let gzip = req
+        .header("content-encoding")
+        .is_some_and(|e| e.trim().eq_ignore_ascii_case("gzip"));
+    (ct.to_string(), gzip)
+}
+
+/// Whether an edit of a revision (`None`: of a new document) may be made, as far as can be
+/// told before it is sent: the edit itself tells for sure.
+pub(crate) fn check_current(h: &DbHandle, id: &str, rev: Option<&Rev>) -> Result<(), ApiError> {
+    match (h.db.get_doc(id, rev), rev) {
+        (Err(fairdb_db::Error::NotFound(_)), Some(_)) | (Ok(_), None) => Err(fairdb_db::Error::Conflict.into()),
+        _ => Ok(()),
+    }
+}
+
 /// `/{db}/{doc}/{attachment}` (`db_attachment_req/4`).
 fn att_req(couch: &Couch, h: &std::sync::Arc<DbHandle>, id: &str, name: &str, req: &Req) -> ApiResult {
     match req.method {
         Method::GET | Method::HEAD => get_att(h, id, name, req),
         Method::PUT | Method::DELETE => {
-            let rev = explicit_rev(req)?;
-            let deleting = req.method == Method::DELETE;
-            let mut doc = match &rev {
-                Some(r) => h.db.get_doc(id, Some(r)).map_err(|e| match e {
-                    // as chttpd answers it: 409, but not_found/missing_rev
-                    fairdb_db::Error::NotFound(_) if deleting => ApiError::new(409, "not_found", "missing_rev"),
-                    fairdb_db::Error::NotFound(_) => fairdb_db::Error::Conflict.into(),
-                    e => e.into(),
-                })?,
-                None if req.method == Method::DELETE => return Err(fairdb_db::Error::Conflict.into()),
-                // a new document, unless one is there (then a rev is needed)
-                None => match h.db.get_doc(id, None) {
-                    Ok(_) => return Err(fairdb_db::Error::Conflict.into()),
-                    Err(_) => Doc {
-                        id: id.to_string(),
-                        ..Default::default()
-                    },
-                },
-            };
-            if let Some(r) = &rev {
-                doc.revs = fairdb_db::Revs {
-                    start: r.pos,
-                    ids: vec![r.id.clone()],
-                };
-            }
+            let mut doc = att_doc(h, id, req)?;
             let existing = doc.atts.iter().position(|a| a.name == name);
             if req.method == Method::DELETE {
                 let i = existing.ok_or_else(|| ApiError::not_found("Document is missing attachment"))?;
                 doc.atts.remove(i);
             } else {
-                let att = fairdb_db::Att {
-                    name: name.to_string(),
-                    content_type: req
-                        .header("content-type")
-                        .unwrap_or(fairdb_db::atts::DEFAULT_CONTENT_TYPE)
-                        .to_string(),
-                    revpos: None,
-                    length: Some(req.body.len() as u64),
-                    digest: None,
-                    // a body sent gzip-encoded is stored as it is (couch_db:with_stream/3)
-                    gzip: req
-                        .header("content-encoding")
-                        .is_some_and(|e| e.trim().eq_ignore_ascii_case("gzip")),
-                    encoded_length: None,
-                    data: AttData::Inline(req.body.to_vec()),
+                let att = match req.streamed.as_ref().and_then(|u| u.att()) {
+                    Some(a) => a,
+                    None => {
+                        let (content_type, gzip) = att_type(req);
+                        fairdb_db::Att {
+                            name: name.to_string(),
+                            content_type,
+                            revpos: None,
+                            length: Some(req.body.len() as u64),
+                            digest: None,
+                            gzip,
+                            encoded_length: None,
+                            data: AttData::Inline(req.body.to_vec()),
+                        }
+                    }
                 };
                 match existing {
                     Some(i) => doc.atts[i] = att,
                     None => doc.atts.push(att),
                 }
             }
+            if let Some(u) = &req.streamed {
+                u.check(h, id)?;
+            }
             let new_rev = crate::access::update(couch, h, req, vec![doc], UpdateOptions::default())?.remove(0)?;
+            if let Some(u) = &req.streamed {
+                u.used();
+            }
             h.notify(h.db.info()?.update_seq);
             let status = if req.method == Method::PUT { 201 } else { 200 };
             let mut r = json(status, &ok_with(vec![("id", s(id)), ("rev", s(new_rev.to_string()))]));
@@ -1281,6 +1314,9 @@ fn get_att(h: &std::sync::Arc<DbHandle>, id: &str, name: &str, req: &Req) -> Api
 /// of the attachments marked `follows`, matched by filename or in order). Also returns the
 /// size of the JSON, for the document size limit.
 fn doc_from_put(req: &Req) -> Result<(Doc, usize), ApiError> {
+    if let Some(d) = req.streamed.as_ref().and_then(|u| u.doc()) {
+        return Ok(d);
+    }
     let ct = req.header("content-type").unwrap_or_default();
     if !multipart::is_type(ct, "multipart/related") {
         let v = req.json_body()?;
@@ -1294,31 +1330,50 @@ fn doc_from_put(req: &Req) -> Result<(Doc, usize), ApiError> {
     let first = parts
         .first()
         .ok_or_else(|| ApiError::bad_request("an empty multipart body"))?;
-    let json: serde_json::Value = serde_json::from_slice(first.body)
-        .map_err(|_| ApiError::bad_request("the first part must be the JSON document"))?;
-    let json: JValue = json.into();
-    let json_len = first.body.len().saturating_sub(fairdb_db::jdata::payload_len(&json));
-    let mut doc = Doc::from_json(json)?;
-    let mut in_order = doc
-        .atts
-        .iter()
-        .enumerate()
-        .filter(|(_, a)| a.data == AttData::Follows)
-        .map(|(i, _)| i)
-        .collect::<Vec<_>>()
-        .into_iter();
+    let (mut doc, json_len) = related_doc_of(first.body)?;
+    let mut order = Follows::of(&doc);
     for part in &parts[1..] {
-        let i = match part.filename() {
+        let i = order.next(&doc, part.filename().as_deref())?;
+        doc.atts[i].data = AttData::Inline(part.body.to_vec());
+    }
+    Ok((doc, json_len))
+}
+
+/// The document of a `multipart/related` request, its first part, and the length that counts
+/// for the document size limit.
+pub(crate) fn related_doc_of(json: &[u8]) -> Result<(Doc, usize), ApiError> {
+    let v: serde_json::Value =
+        serde_json::from_slice(json).map_err(|_| ApiError::bad_request("the first part must be the JSON document"))?;
+    let v: JValue = v.into();
+    // JData array payloads are stored apart: the limit is for the rest
+    let len = json.len().saturating_sub(fairdb_db::jdata::payload_len(&v));
+    Ok((Doc::from_json(v)?, len))
+}
+
+/// Which attachment each later part of a `multipart/related` request is: the one of its
+/// filename, or the next in order.
+pub(crate) struct Follows(std::vec::IntoIter<usize>);
+
+impl Follows {
+    pub fn of(doc: &Doc) -> Follows {
+        let follow = doc.atts.iter().enumerate();
+        let list: Vec<usize> = follow
+            .filter(|(_, a)| a.data == AttData::Follows)
+            .map(|(i, _)| i)
+            .collect();
+        Follows(list.into_iter())
+    }
+
+    pub fn next(&mut self, doc: &Doc, filename: Option<&str>) -> Result<usize, ApiError> {
+        match filename {
             Some(name) => doc
                 .atts
                 .iter()
                 .position(|a| a.name == name && a.data == AttData::Follows),
-            None => in_order.find(|&i| doc.atts[i].data == AttData::Follows),
+            None => self.0.find(|&i| doc.atts[i].data == AttData::Follows),
         }
-        .ok_or_else(|| ApiError::bad_request("a multipart part matches no attachment that follows"))?;
-        doc.atts[i].data = AttData::Inline(part.body.to_vec());
+        .ok_or_else(|| ApiError::bad_request("a multipart part matches no attachment that follows"))
     }
-    Ok((doc, json_len))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1356,6 +1411,9 @@ pub(crate) fn put_doc(
         }
         _ => {}
     }
+    if let Some(u) = &req.streamed {
+        u.check(h, id)?;
+    }
     let new_rev = if id.starts_with("_local/") {
         h.db.put_local(&doc)?
     } else {
@@ -1384,6 +1442,9 @@ pub(crate) fn put_doc(
             Err(e) => return Err(e.into()),
         }
     };
+    if let Some(u) = &req.streamed {
+        u.used();
+    }
     let rev = new_rev.to_string();
     let batch = req.param("batch") == Some("ok");
     let resp = if batch {

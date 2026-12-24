@@ -134,6 +134,8 @@ pub struct Req {
     pub query: Vec<(String, String)>,
     pub headers: HeaderMap,
     pub body: axum::body::Bytes,
+    /// Attachments stored as they came, instead of the body.
+    pub streamed: Option<std::sync::Arc<crate::upload::Streamed>>,
     /// Who sends it.
     pub user: fairdb_auth::UserCtx,
     /// The response budget ([`max_inline`]), set once the request is authenticated.

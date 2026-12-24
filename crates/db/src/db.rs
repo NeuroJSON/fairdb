@@ -486,11 +486,11 @@ impl Database {
 
     /// Keeps an attachment's data from compaction until the guard is dropped, whatever
     /// becomes of the revision that has it.
-    pub fn hold_attachment(&self, a: &crate::StoredAtt) -> crate::HeldBlob {
-        self.held.hold(a.blob)
+    pub fn hold_attachment(&self, a: &crate::StoredAtt) -> crate::HeldData {
+        self.held.hold(&[a.blob], &[])
     }
 
-    pub(crate) fn held(&self) -> &crate::held::HeldSet {
+    pub(crate) fn held(&self) -> &std::sync::Arc<crate::held::HeldSet> {
         &self.held
     }
 
