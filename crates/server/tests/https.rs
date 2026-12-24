@@ -132,13 +132,14 @@ fn connect(
 
 /// One HTTP/1.1 request over `io`; the whole response.
 fn exchange(mut io: impl Read + Write, method: &str, path: &str, headers: &str, body: &str) -> String {
-    write!(
+    // a server that refuses the client's certificate may have closed already (in TLS 1.3 the
+    // client's handshake ends before the server looks at it): then there is no response
+    let _ = write!(
         io,
         "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{headers}\
          Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
-    )
-    .unwrap();
+    );
     let mut out = Vec::new();
     // a peer that closes without close_notify still gave its response
     let _ = io.read_to_end(&mut out);
