@@ -492,6 +492,11 @@ impl Db {
         copies.map(|d| d.hold_attachment(a)).collect()
     }
 
+    /// The copies of a document's shard, for an attachment of it to be stored in as it comes.
+    pub fn upload_to(&self, id: &str) -> Vec<Box<dyn fairdb_db::upload::Destination>> {
+        self.shard(id).copies().iter().map(Shard::upload).collect()
+    }
+
     /// An N-D array payload stored for a document.
     pub fn put_payload(&self, id: &str, data: &[u8]) -> Result<JValue, Error> {
         self.shard(id).put_payload(data)

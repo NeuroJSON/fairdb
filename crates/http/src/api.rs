@@ -1193,9 +1193,6 @@ fn att_req(couch: &Couch, h: &std::sync::Arc<DbHandle>, id: &str, name: &str, re
                     None => doc.atts.push(att),
                 }
             }
-            if let Some(u) = &req.streamed {
-                u.check(h, id)?;
-            }
             let new_rev = crate::access::update(couch, h, req, vec![doc], UpdateOptions::default())?.remove(0)?;
             if let Some(u) = &req.streamed {
                 u.used();
@@ -1410,9 +1407,6 @@ pub(crate) fn put_doc(
             }
         }
         _ => {}
-    }
-    if let Some(u) = &req.streamed {
-        u.check(h, id)?;
     }
     let new_rev = if id.starts_with("_local/") {
         h.db.put_local(&doc)?

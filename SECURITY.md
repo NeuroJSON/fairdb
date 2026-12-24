@@ -39,7 +39,9 @@ otherwise), once users can upgrade.
   after `[chttpd] header_timeout`.
 - **Request bodies are limited** in size (`[chttpd] max_http_request_size`), in what they
   hold in memory together (`max_request_memory`) and in how long they may stall
-  (`body_timeout`), and are read only after the credentials are checked.
+  (`body_timeout`), and are read only after the credentials are checked. Large attachments
+  are limited by `[couchdb] max_attachment_size` (1 GiB), and stored as they come, once the
+  client's right to write the document is checked.
 - **The page cache is limited** for all open files together (`[fairdb] cache_size`), plus at
   most 1 MiB for each file past that. The files open are limited too (`[couchdb]
   max_dbs_open`), and idle databases closed (`[fairdb] close_idle_after`).

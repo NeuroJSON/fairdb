@@ -656,7 +656,7 @@ fn an_upload_is_what_the_whole_attachment_would_be() {
         whole.update_docs(vec![make(given)], UpdateOptions::default()).unwrap()[0]
             .as_ref()
             .unwrap();
-        let mut up = Upload::new(vec![parts.clone()], "f", ct, encoded, &comp);
+        let mut up = Upload::new(vec![fairdb_db::upload::local(parts.clone())], "f", ct, encoded, &comp);
         for piece in data.chunks(700_001) {
             up.write(piece).unwrap();
         }
@@ -685,10 +685,10 @@ fn an_upload_is_what_the_whole_attachment_would_be() {
     // encoded data that is not
     let db = std::sync::Arc::new(Database::in_memory("b").unwrap());
     let good = gz(&noise(3 * mb, 15));
-    let mut cut = Upload::new(vec![db.clone()], "f", "a/b", true, &comp);
+    let mut cut = Upload::new(vec![fairdb_db::upload::local(db.clone())], "f", "a/b", true, &comp);
     cut.write(&good[..good.len() / 2]).unwrap();
     assert!(matches!(cut.finish(), Err(Error::BadRequest(m)) if m.contains("gzip")));
-    let mut bad = Upload::new(vec![db.clone()], "f", "a/b", true, &comp);
+    let mut bad = Upload::new(vec![fairdb_db::upload::local(db.clone())], "f", "a/b", true, &comp);
     assert!(bad.write(&noise(mb, 255)).is_err());
 }
 
@@ -709,7 +709,15 @@ fn an_upload_given_up_is_removed_by_compaction() {
     };
     let db = std::sync::Arc::new(Database::in_memory("t").unwrap());
     let comp = fairdb_db::AttCompression::default();
-    let new = || Upload::new(vec![db.clone()], "f", "application/octet-stream", false, &comp);
+    let new = || {
+        Upload::new(
+            vec![fairdb_db::upload::local(db.clone())],
+            "f",
+            "application/octet-stream",
+            false,
+            &comp,
+        )
+    };
     let wait = || {
         // (given up in a thread of its own)
         for _ in 0..500 {

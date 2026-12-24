@@ -355,6 +355,70 @@ async fn copies_survive_a_node_and_catch_up() {
     }
 }
 
+async fn att(node: &Node, path: &str) -> Vec<u8> {
+    let r = client()
+        .get(format!("{}{path}", node.url))
+        .basic_auth("adm", Some("pass"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200, "{path}");
+    r.bytes().await.unwrap().to_vec()
+}
+
+/// Large attachments go to every copy as they come, through any node, one with no copy
+/// included; a node away gets them by internal replication.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn large_attachments_in_every_copy() {
+    let n = cluster("l").await;
+    ok(&n[0], "PUT", "/l?q=1&n=2", None).await;
+    let holders: Vec<usize> = (0..3).filter(|i| !shard_files(&n[*i]).is_empty()).collect();
+    assert_eq!(holders.len(), 2);
+    let other = (0..3).find(|i| !holders.contains(i)).unwrap();
+    let mut x = 1u64;
+    let big: Vec<u8> = (0..9 << 20)
+        .map(|_| {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (x >> 56) as u8
+        })
+        .collect();
+    let put = |node: usize, id: &str| {
+        client()
+            .put(format!("{}/l/{id}/f.bin", n[node].url))
+            .basic_auth("adm", Some("pass"))
+            .header("content-type", "application/octet-stream")
+            .body(big.clone())
+            .send()
+    };
+    assert_eq!(put(holders[0], "a").await.unwrap().status(), 201);
+    assert_eq!(put(other, "b").await.unwrap().status(), 201);
+    // refused before it is stored anywhere
+    assert_eq!(put(other, "a").await.unwrap().status(), 409);
+    // one holder away: the other takes it
+    set_down(&n[holders[1]], true);
+    assert_eq!(put(other, "c").await.unwrap().status(), 201);
+    set_down(&n[holders[1]], false);
+    let c = n[holders[0]].couch.clone();
+    let sent = tokio::task::spawn_blocking(move || c.sync_round()).await.unwrap();
+    assert_eq!(sent, 1);
+    // each holder alone has them all
+    for (up, down) in [(holders[0], holders[1]), (holders[1], holders[0])] {
+        set_down(&n[down], true);
+        for id in ["a", "b", "c"] {
+            assert!(att(&n[up], &format!("/l/{id}/f.bin")).await == big, "{id} on {up}");
+            assert!(att(&n[other], &format!("/l/{id}/f.bin")).await == big, "{id} from {up}");
+        }
+        set_down(&n[down], false);
+    }
+    // no holder: refused as such
+    set_down(&n[holders[0]], true);
+    set_down(&n[holders[1]], true);
+    assert_eq!(put(other, "d").await.unwrap().status(), 503);
+    for node in &n {
+        let _ = std::fs::remove_dir_all(&node.dir);
+    }
+}
+
 /// A node that is away when a database is made and another deleted learns of both from the
 /// shard map, which internal replication keeps the same everywhere.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

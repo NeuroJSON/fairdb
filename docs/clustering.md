@@ -113,6 +113,14 @@ Copies of a range converge in two ways:
   are `_local/shard-sync-<hash of source, target>`, as `mem3_rep` names them, with purge
   infos replicated too.
 
+**Large attachments** go to every copy as the client sends them, a few chunks per call
+(`upload_chunks`, `upload_finish`), ahead of the document that will have them. A copy whose
+node goes away meanwhile is left out; it then refuses the document (it lacks the data), and
+gets both here. Internal replication sends attachments over 1 MiB the same way, and only
+those the other copy does not have. A download from a copy on another node is read in ranges;
+that copy does not hold the data for it as a copy here does, so one that lasts past the
+revision's replacement and a compaction there is cut off.
+
 **Security objects** are replicated like `_dbs` documents (`mem3_sync_security`).
 
 ## Changing the cluster

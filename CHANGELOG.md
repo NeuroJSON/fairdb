@@ -52,8 +52,9 @@ see the README's [Upgrades](README.md#upgrades) for what a version promises abou
 
 - Attachments are stored as they come, sent alone or in a `multipart/related` document: an
   upload holds a few megabytes in memory (a 1 GiB one took 4 GB), other writers do not wait for
-  it, and it is not limited by the 256 MB of requests kept in memory. A cluster's nodes still
-  take them whole.
+  it, and it is not limited by the 256 MB of requests kept in memory. In a cluster every copy
+  gets the data as it comes, and internal replication and shard splits copy large
+  attachments a few megabytes at a time.
 - `[couchdb] max_attachment_size` (1 GiB, or `infinity`), as CouchDB's; `[chttpd]
   max_http_request_size`, when set, still limits every request.
 - Attachments are sent in pieces: a download holds a megabyte or two in memory, where it held

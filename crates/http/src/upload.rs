@@ -12,14 +12,18 @@
 //! max_http_request_size`, when set, still limits the whole request.
 //!
 //! Small bodies are read whole and stored with their document, in one transaction. So are
-//! those for design documents and system databases, and those a cluster's nodes share.
+//! those for design documents and system databases.
+//!
+//! In a cluster the data goes to each copy of the document's shard, a few chunks at a time.
+//! A copy whose node is away gets it with the document, by internal replication
+//! ([`fairdb_db::upload::Destination`]).
 
 use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
 use axum::http::Method;
 use fairdb_db::upload::{Upload, Uploaded};
-use fairdb_db::{Att, AttData, Database, Doc};
+use fairdb_db::{Att, AttData, Doc};
 
 use crate::body::{Held, Limits, Reader};
 use crate::couch::{Couch, DbHandle};
@@ -53,25 +57,6 @@ impl Streamed {
 
     pub fn doc(&self) -> Option<(Doc, usize)> {
         self.doc.clone()
-    }
-
-    /// Whether the data is where the document will be: not when its shard was split, or its
-    /// database deleted and made again, while the data came.
-    pub fn check(&self, h: &DbHandle, id: &str) -> Result<(), ApiError> {
-        let here = |u: &Uploaded| {
-            h.db.shard(id)
-                .copies()
-                .iter()
-                .all(|c| c.local().is_some_and(|d| u.is_in(d)))
-        };
-        if self.uploads.iter().all(here) {
-            return Ok(());
-        }
-        Err(ApiError::new(
-            503,
-            "service_unavailable",
-            "the database was changed while the attachment came; try again",
-        ))
     }
 
     /// A stored revision has the data.
@@ -184,7 +169,7 @@ async fn whole(couch: &Couch, req: &mut Req, body: Body, l: Limits) -> Result<He
 /// attachment) the revision. `None` when its body is to be read whole.
 fn admit(couch: &Couch, req: &Req, t: &Target) -> Result<Option<Arc<DbHandle>>, ApiError> {
     let h = couch.get_db(&t.db)?;
-    if h.db.has_remote() || couch.is_users_db(h.db.name()) || crate::snapshot::is_companion(h.db.name()) {
+    if couch.is_users_db(h.db.name()) || crate::snapshot::is_companion(h.db.name()) {
         return Ok(None);
     }
     crate::access::check_write(couch, &h, req)?;
@@ -228,14 +213,16 @@ enum State {
 
 impl Incoming {
     fn new(couch: &Couch, h: &DbHandle, id: &str, name: &str, ct: &str, gzip: bool, max: u64) -> Incoming {
-        let dbs: Vec<Arc<Database>> = {
-            let copies = h.db.shard(id).copies().iter();
-            copies.filter_map(|c| c.local_arc().cloned()).collect()
-        };
         let comp = crate::access::att_compression(couch);
         Incoming {
             piece: Vec::new(),
-            state: Some(State::Ready(Box::new(Upload::new(dbs, name, ct, gzip, &comp)))),
+            state: Some(State::Ready(Box::new(Upload::new(
+                h.db.upload_to(id),
+                name,
+                ct,
+                gzip,
+                &comp,
+            )))),
             came: 0,
             max,
             name: name.to_string(),

@@ -2,12 +2,14 @@
 //!
 //! [`sync`] pushes the changes of a source copy after a sequence to a target copy: for each
 //! changed document the target is asked which of its leaf revisions it lacks (`revs_diff`),
-//! those are read from the source with their history and attachment data (`open_revs`) and
+//! those are read from the source with their history (`open_revs`) and attachments (large
+//! ones a few megabytes at a time, stored ahead of their document) and
 //! written to the target as replicated edits (`new_edits=false`, no validation: they were
 //! validated when first written). Revision trees merge the same whatever order they come in,
 //! so copies that took different writes converge, conflicts and all.
 
-use fairdb_db::{ChangesStyle, Doc, Error, OpenOptions, OpenRevs, UpdateOptions};
+use fairdb_db::upload::Uploaded;
+use fairdb_db::{AttData, ChangesStyle, Doc, Error, OpenOptions, OpenRevs, UpdateOptions};
 use fairdb_jvalue::JValue;
 
 use crate::remote::Shard;
@@ -15,6 +17,58 @@ use crate::wire::R;
 
 /// Documents per round trip.
 const BATCH: usize = 100;
+
+/// Attachments up to this many bytes go with their document.
+const SMALL: u64 = 1 << 20;
+/// Bytes of those per write.
+const WRITE: u64 = 16 << 20;
+
+/// The attachments of a document read from the source, for the target: with their data, or
+/// stored there (then in `uploads`, to be kept until the document is). Gives the bytes in
+/// memory.
+fn bring_atts(source: &Shard, target: &Shard, doc: &mut Doc, uploads: &mut Vec<Uploaded>) -> R<u64> {
+    let rev = doc.rev();
+    let mut bytes = 0;
+    for a in &mut doc.atts {
+        let stored = source.attachment(&doc.id, rev.as_ref(), &a.name)?;
+        *a = if stored.encoded_length <= SMALL {
+            bytes += stored.encoded_length;
+            fairdb_db::Att {
+                data: AttData::Inline(source.attachment_raw(&stored)?),
+                ..stored.to_att()
+            }
+        } else {
+            let up = Uploaded::copy(target.upload(), &stored, &mut |start, end| {
+                source.attachment_raw_range(&stored, start, end)
+            })?;
+            uploads.push(up);
+            stored.to_att()
+        };
+    }
+    Ok(bytes)
+}
+
+/// Writes documents to the target as the replicated edits they are.
+fn write(target: &Shard, docs: Vec<Doc>, uploads: Vec<Uploaded>) -> R<()> {
+    if docs.is_empty() {
+        return Ok(());
+    }
+    let opts = UpdateOptions {
+        new_edits: false,
+        all_or_nothing: false,
+        max_partition_size: 0,
+    };
+    for r in target.update_docs_with(docs, opts, &fairdb_db::NoValidation)? {
+        // a revision the target refuses (corrupt...) stops the sync here, to be tried again
+        if let Err(e) = r {
+            if !e.is_document_error() {
+                return Err(e);
+            }
+        }
+    }
+    uploads.iter().for_each(Uploaded::used);
+    Ok(())
+}
 
 /// What a sync did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -64,6 +118,8 @@ pub fn sync_range(source: &Shard, target: &Shard, since: u64, range: Option<(u32
             break;
         };
         let mut docs = Vec::new();
+        let mut uploads = Vec::new();
+        let mut bytes = 0;
         for (_, id, revs) in &batch {
             if id.starts_with("_local/") || !in_range(id, range, partitioned) {
                 continue;
@@ -78,35 +134,22 @@ pub fn sync_range(source: &Shard, target: &Shard, since: u64, range: Option<(u32
                 false,
                 &OpenOptions {
                     revs: true,
-                    attachments: true,
                     ..Default::default()
                 },
             )?;
             for d in found.into_iter().flatten() {
-                docs.push(Doc::from_json(JValue::Object(d))?);
+                let mut doc = Doc::from_json(JValue::Object(d))?;
+                bytes += bring_atts(source, target, &mut doc, &mut uploads)?;
+                docs.push(doc);
+                out.sent += 1;
+                if bytes > WRITE {
+                    write(target, std::mem::take(&mut docs), std::mem::take(&mut uploads))?;
+                    bytes = 0;
+                }
             }
         }
         out.seen += batch.len() as u64;
-        if !docs.is_empty() {
-            let n = docs.len() as u64;
-            for r in target.update_docs_with(
-                docs,
-                UpdateOptions {
-                    new_edits: false,
-                    all_or_nothing: false,
-                    max_partition_size: 0,
-                },
-                &fairdb_db::NoValidation,
-            )? {
-                // a revision the target refuses (corrupt...) stops the sync here, to be tried again
-                if let Err(e) = r {
-                    if !e.is_document_error() {
-                        return Err(e);
-                    }
-                }
-            }
-            out.sent += n;
-        }
+        write(target, docs, uploads)?;
         out.seq = last;
         if batch.len() < BATCH {
             break;

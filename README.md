@@ -135,6 +135,8 @@ PouchDB's own test suites, against a running CouchDB 3, and through Fauxton (see
   `_revs_limit`, `_local` documents.
 - Attachments: inline, standalone, multipart (`multipart/related` and `multipart/mixed`),
   `Range` requests, gzip-encoded at rest for compressible types as CouchDB stores them.
+  Large ones are stored and sent as they come, so an upload or a download of gigabytes
+  holds a few megabytes of memory and does not keep other writers waiting.
 - `_changes`: normal, longpoll, continuous and eventsource feeds, filters (`_doc_ids`,
   `_selector`, `_design`, `_view`, JavaScript), `include_docs`, `style=all_docs`.
 - Views: JavaScript map/reduce in QuickJS (the engine CouchDB 3.4+ offers), the built-in
@@ -1411,8 +1413,8 @@ understands include:
 | section | settings |
 |---|---|
 | `[admins]` | server admins (plain or `-pbkdf2-` hashed passwords) |
-| `[chttpd]` | `bind_address`, `port`, `max_http_request_size`, `require_valid_user`, `docroot`, `authentication_handlers`, `header_timeout` (seconds a client has to send a request's headers, and a connection may stay idle; 60), `server_options` (`{max, N}`: connections at once), `max_connections_per_ip` (0, off), `max_request_memory` (what request bodies may hold in memory together, bytes or `N%`; a quarter of the process's memory, at most 2 GiB), `body_timeout` (seconds a request's body may make no progress; 60), `trusted_proxies` (whose `X-Forwarded-For` names the client) |
-| `[couchdb]` | `max_dbs_open` (database files open at once; 500) ([Open databases](#open-databases)), `max_document_size`, `default_security`, `users_db_security_editable`, `node_name` |
+| `[chttpd]` | `bind_address`, `port`, `max_http_request_size` (bytes; unset, 256 MiB for requests kept in memory, and large attachments only have `max_attachment_size`; set, it limits them too), `require_valid_user`, `docroot`, `authentication_handlers`, `header_timeout` (seconds a client has to send a request's headers, and a connection may stay idle; 60), `server_options` (`{max, N}`: connections at once), `max_connections_per_ip` (0, off), `max_request_memory` (what request bodies may hold in memory together, bytes or `N%`; a quarter of the process's memory, at most 2 GiB), `body_timeout` (seconds a request's body may make no progress; 60), `trusted_proxies` (whose `X-Forwarded-For` names the client) |
+| `[couchdb]` | `max_dbs_open` (database files open at once; 500) ([Open databases](#open-databases)), `max_document_size`, `max_attachment_size` (bytes, or `infinity`; 1 GiB), `default_security`, `users_db_security_editable`, `node_name` |
 | `[chttpd_auth]` | `authentication_db`, `iterations`, `pbkdf2_prf`, `secret`, `timeout`, `public_fields`, `upgrade_hash_on_auth` |
 | `[jwt_keys]`, `[jwt_auth]` | JWT keys and required claims |
 | `[attachments]` | `compression_level`, `compressible_types` |
@@ -1472,6 +1474,12 @@ settings (`priority`, `min_priority`, `max_priority`, `min_size`, `max_size`, `m
   (a quarter of the memory the process may use, at most 2 GiB), a quarter of that for
   clients without credentials; past it, a request with a body over 64 KiB is a 503, to be
   sent again later. (One large body of a client with credentials always passes alone.)
+- A large attachment (`PUT /{db}/{doc}/{file}`, or in a `multipart/related` document) is
+  stored as it comes, and counts as 12 MiB of that however large it is. Before any of it is
+  read, FairDB checks that the client may write there and that the revision is current. An
+  upload that fails, or that a crash cuts off, leaves no document; the space it took is
+  given back by the next compaction. Attachments as base64 inside JSON are read whole: use
+  the other two forms for large files.
 - At most `{max, N}` of `[chttpd] server_options` connections are served at once (as
   CouchDB's web server takes it). Unset, it is what the open-file limit leaves after a
   reserve for database files, up to CouchDB's 65536; the server raises its soft open-file
@@ -1547,6 +1555,7 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_request_buffering off;      # large attachments are stored as they come
         proxy_buffering off;              # _changes feeds and large listings stream
         proxy_request_buffering off;      # uploads go straight through
         proxy_read_timeout 1h;            # long-poll and continuous feeds

@@ -175,7 +175,7 @@ fn digest_of(v: &JValue) -> R<[u8; 16]> {
     as_bytes(v).and_then(|b| b.try_into().ok()).ok_or_else(|| bad("digest"))
 }
 
-fn blob_of(v: &JValue) -> R<BlobId> {
+pub fn blob_of(v: &JValue) -> R<BlobId> {
     as_bytes(v)
         .and_then(|b| <[u8; 32]>::try_from(b).ok())
         .map(BlobId)

@@ -336,6 +336,8 @@ pub struct Database {
     pub(crate) fresh_blobs: std::sync::Mutex<HashMap<fairdb_blobstore::BlobId, std::time::Instant>>,
     /// Data being read in pieces: compaction leaves it alone too.
     held: std::sync::Arc<crate::held::HeldSet>,
+    /// Uploads other nodes have under way here.
+    uploads: crate::upload::Sessions,
     /// Concurrent updates, grouped into one commit.
     batch: crate::batch::Batcher,
     /// The times of changes, never going back.
@@ -445,6 +447,7 @@ impl Database {
             design_gen: std::sync::atomic::AtomicU64::new(0),
             fresh_blobs: Default::default(),
             held: Default::default(),
+            uploads: Default::default(),
             batch: Default::default(),
             clock: Default::default(),
         })
@@ -481,6 +484,7 @@ impl Database {
         let Ok(store) = self.store.try_read() else { return true };
         let mut fresh = self.fresh_blobs.lock().unwrap_or_else(|e| e.into_inner());
         fresh.retain(|_, at| at.elapsed() < FRESH_FOR);
+        self.uploads.expire();
         store.in_use() || !fresh.is_empty() || !self.held.is_empty()
     }
 
@@ -488,6 +492,10 @@ impl Database {
     /// becomes of the revision that has it.
     pub fn hold_attachment(&self, a: &crate::StoredAtt) -> crate::HeldData {
         self.held.hold(&[a.blob], &[])
+    }
+
+    pub(crate) fn uploads(&self) -> &crate::upload::Sessions {
+        &self.uploads
     }
 
     pub(crate) fn held(&self) -> &std::sync::Arc<crate::held::HeldSet> {
@@ -1589,6 +1597,12 @@ fn ancestor_atts(
     Ok(None)
 }
 
+/// Whether an error of [`prepare_body`] is one document's: attachment data that is not here
+/// too, which is no reason to refuse the others written with it.
+fn of_document(e: &Error) -> bool {
+    e.is_document_error() || matches!(e, Error::Unavailable(_))
+}
+
 /// The stored body of a prepared document: its fields and its resolved attachments.
 fn prepare_body(
     w: &mut dyn Write,
@@ -1655,7 +1669,7 @@ fn prep_interactive(
         let start = doc.revs.start + 1;
         let (body, bytes) = match prepare_body(w, &doc, 0, Some(start), comp) {
             Ok(b) => b,
-            Err(e) if e.is_document_error() => {
+            Err(e) if of_document(&e) => {
                 results[idx] = Some(Err(e));
                 continue;
             }
@@ -1705,7 +1719,7 @@ fn prep_replicated(
                 });
                 Ok(())
             }
-            Err(e) if e.is_document_error() => {
+            Err(e) if of_document(&e) => {
                 results[idx] = Some(Err(e));
                 Ok(())
             }

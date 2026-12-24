@@ -12,6 +12,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use fairdb_blobstore::BlobId;
+use fairdb_db::upload::{self, Chunk, Destination};
 use fairdb_db::{
     AllDocs, AllDocsQuery, AttCompression, Change, ChangesStyle, Database, DbInfo, Doc, Error, FullDocInfo,
     OpenOptions, OpenRevs, PurgeInfo, RevsDiff, StoredAtt, UpdateOptions, Validator,
@@ -92,6 +94,67 @@ fn obj_of(v: JValue) -> R<Object> {
     match v {
         JValue::Object(o) => Ok(o),
         _ => Err(Error::Corrupt("a shard answer that is not an object".into())),
+    }
+}
+
+/// An upload's data in a shard on another node, which keeps what it is of by `id`.
+struct RemoteUpload {
+    shard: Remote,
+    id: String,
+    /// The other node knows of it.
+    begun: bool,
+}
+
+/// An id no other upload of any node has.
+fn upload_id() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static NODE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    // (`RandomState` is random in each)
+    let random = || std::collections::hash_map::RandomState::new().build_hasher().finish();
+    let node = NODE.get_or_init(|| format!("{:016x}{:016x}", random(), random()));
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{node}-{n}")
+}
+
+impl Destination for RemoteUpload {
+    fn has(&mut self, blob: &BlobId) -> R<bool> {
+        let args = vec![("upload", s(&self.id)), ("blob", bytes(&blob.0))];
+        let there = self.shard.call("upload_has", args)?;
+        self.begun = true;
+        Ok(matches!(there, JValue::Bool(true)))
+    }
+
+    fn chunks(&mut self, list: &[Chunk]) -> R<()> {
+        let list = list
+            .iter()
+            .map(|(id, packed)| obj(vec![("id", bytes(id)), ("data", bytes(packed))]));
+        let args = vec![
+            ("upload", s(&self.id)),
+            ("begin", b(!self.begun)),
+            ("chunks", JValue::Array(list.collect())),
+        ];
+        self.begun = true;
+        self.shard.call("upload_chunks", args).map(|_| ())
+    }
+
+    fn finish(&mut self, blob: &BlobId, len: u64, chunks: &[[u8; 32]]) -> R<()> {
+        let args = vec![
+            ("upload", s(&self.id)),
+            ("blob", bytes(&blob.0)),
+            ("len", u(len)),
+            ("chunks", bytes(chunks.as_flattened())),
+        ];
+        self.begun = true;
+        self.shard.call("upload_finish", args).map(|_| ())
+    }
+
+    fn end(&mut self, used: bool) -> R<()> {
+        if !self.begun {
+            return Ok(());
+        }
+        let args = vec![("upload", s(&self.id)), ("used", b(used))];
+        self.shard.call("upload_end", args).map(|_| ())
     }
 }
 
@@ -372,6 +435,28 @@ impl Shard {
             Shard::Local(d) => d.attachment_raw(a),
             Shard::Remote(r) => as_bytes(&r.call("attachment_raw", vec![("att", wire::stored_att(a))])?)
                 .ok_or_else(|| Error::Corrupt("attachment data".into())),
+        }
+    }
+
+    /// Bytes `start..end` of an attachment as stored.
+    pub fn attachment_raw_range(&self, a: &StoredAtt, start: u64, end: u64) -> R<Vec<u8>> {
+        let as_stored = StoredAtt {
+            gzip: false,
+            length: a.encoded_length,
+            ..a.clone()
+        };
+        self.attachment_data(&as_stored, Some((start, end)))
+    }
+
+    /// An upload's way to this shard ([`fairdb_db::upload`]).
+    pub fn upload(&self) -> Box<dyn Destination> {
+        match self {
+            Shard::Local(d) => upload::local(d.clone()),
+            Shard::Remote(r) => Box::new(RemoteUpload {
+                shard: r.clone(),
+                id: upload_id(),
+                begun: false,
+            }),
         }
     }
 
@@ -811,6 +896,29 @@ pub fn serve(db: &Database, op: &str, a: &JValue, validator_of: ValidatorOf<'_>)
         }
         "attachment_raw" => bytes(&db.attachment_raw(&wire::stored_att_of(get(a, "att")?)?)?),
         "put_payload" => db.put_payload(&get_bytes(a, "data")?)?,
+        "upload_has" => b(db.upload_has(&get_str(a, "upload")?, &wire::blob_of(get(a, "blob")?)?)?),
+        "upload_chunks" => {
+            let list = get_list(a, "chunks")?
+                .iter()
+                .map(|c| Ok((wire::blob_of(get(c, "id")?)?.0, get_bytes(c, "data")?)))
+                .collect::<R<Vec<Chunk>>>()?;
+            db.upload_chunks(&get_str(a, "upload")?, get_bool(a, "begin")?, &list)?;
+            JValue::Null
+        }
+        "upload_finish" => {
+            let ids = get_bytes(a, "chunks")?;
+            let (ids, rest) = ids.as_chunks::<32>();
+            if !rest.is_empty() {
+                return Err(Error::Corrupt("the chunks of an upload".into()));
+            }
+            let blob = wire::blob_of(get(a, "blob")?)?;
+            db.upload_finish(&get_str(a, "upload")?, &blob, get_u64(a, "len")?, ids)?;
+            JValue::Null
+        }
+        "upload_end" => {
+            db.upload_end(&get_str(a, "upload")?, get_bool(a, "used")?)?;
+            JValue::Null
+        }
         "payload_data" => bytes(&db.payload_data(get(a, "value")?)?),
         "render_value" => {
             let mut v = get(a, "value")?.clone();

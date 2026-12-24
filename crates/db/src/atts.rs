@@ -630,16 +630,26 @@ pub fn resolve(
                 }
             }
             // data stored already; no revpos (a renamed attachment): the new revision's
-            AttData::Stored(blob) => StoredAtt {
-                name: a.name.clone(),
-                content_type: a.content_type.clone(),
-                revpos: a.revpos.or(new_revpos).unwrap_or(0),
-                length: a.length.unwrap_or(0),
-                digest: a.digest.unwrap_or_default(),
-                blob: *blob,
-                gzip: a.gzip,
-                encoded_length: a.encoded_length.or(a.length).unwrap_or(0),
-            },
+            AttData::Stored(blob) => {
+                // (not here: this copy was away while an upload came, or the shard was split
+                // or the database made again since)
+                if fairdb_blobstore::len(w, blob)?.is_none() {
+                    return Err(Error::Unavailable(format!(
+                        "the data of attachment {} is not in this copy of the database; try again",
+                        a.name
+                    )));
+                }
+                StoredAtt {
+                    name: a.name.clone(),
+                    content_type: a.content_type.clone(),
+                    revpos: a.revpos.or(new_revpos).unwrap_or(0),
+                    length: a.length.unwrap_or(0),
+                    digest: a.digest.unwrap_or_default(),
+                    blob: *blob,
+                    gzip: a.gzip,
+                    encoded_length: a.encoded_length.or(a.length).unwrap_or(0),
+                }
+            }
         };
         out.push(stored);
     }
