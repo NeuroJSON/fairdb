@@ -34,7 +34,9 @@ const INTERVALS: [u64; 12] = [
 const MIN_TIME: u64 = 1_754_006_400;
 
 pub(crate) fn decode(b: &[u8]) -> Vec<(u64, u64)> {
-    b.chunks_exact(16)
+    b.as_chunks::<16>()
+        .0
+        .iter()
         .map(|c| {
             (
                 u64::from_be_bytes(c[..8].try_into().expect("8")),

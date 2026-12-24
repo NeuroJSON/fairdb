@@ -955,8 +955,8 @@ impl Reader<'_> {
         // group the innermost dimension first
         for k in (1..dims.len()).rev() {
             let g = dims[k] as usize;
-            let up = if g != 0 {
-                let mut up = Vec::with_capacity(level.len() / g);
+            let up = if let Some(n) = level.len().checked_div(g) {
+                let mut up = Vec::with_capacity(n);
                 let mut it = level.into_iter();
                 loop {
                     let chunk: Vec<JValue> = it.by_ref().take(g).collect();

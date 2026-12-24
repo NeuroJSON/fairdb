@@ -153,10 +153,10 @@ impl Settings {
                 | "ecc_curves"
                 | "secure_renegotiate"
                 | "ssl_certificate_max_depth"
-                | "verify_fun" => {
-                    if !s.ignored.contains(k) {
-                        s.ignored.push(k.clone());
-                    }
+                | "verify_fun"
+                    if !s.ignored.contains(k) =>
+                {
+                    s.ignored.push(k.clone());
                 }
                 _ => {}
             }

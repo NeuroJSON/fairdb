@@ -66,6 +66,8 @@ impl Held {
         } else {
             budget - budget / 4
         };
+        // renamed to `try_update` in a Rust newer than the workspace's rust-version
+        #[allow(deprecated)]
         let taken = self
             .count()
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
