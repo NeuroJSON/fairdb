@@ -85,7 +85,16 @@ fn source(local_put: u16) -> Arc<Mock> {
             }
         }
         ("POST", p) if p.starts_with("/_bulk_get") => (404, json!({"error": "not_found"})),
-        ("GET", p) if p.starts_with("/a?") => (200, json!([{"ok": {"_id": "a", "_rev": "2-b"}}, {"missing": "2-x"}])),
+        // its attachment: the stub, then the data
+        ("GET", p) if p.starts_with("/a?") => {
+            let att = if p.contains("attachments=true") {
+                json!({"data": "aGk=", "content_type": "x/y"})
+            } else {
+                json!({"stub": true, "length": 2, "content_type": "x/y"})
+            };
+            let doc = json!({"_id": "a", "_rev": "2-b", "_attachments": {"f": att}});
+            (200, json!([{"ok": doc}, {"missing": "2-x"}]))
+        }
         ("GET", p) if p.starts_with("/b?") => (200, json!([{"ok": {"_id": "b", "_rev": "1-c"}}])),
         _ => (500, json!({"error": "unexpected", "reason": p})),
     })
@@ -120,9 +129,17 @@ async fn open_revs_fallback() {
     assert_eq!(r["ok"], true);
     // winning revisions only, from since_seq
     assert!(src.requests("/_changes")[0].1.contains("style=main_only&since=5&"));
-    // a's revision fetched by open_revs, with its possible ancestors
+    // a's revision fetched by open_revs: what it is, then its data, but for what comes with
+    // its possible ancestors
     let get = src.requests("/a?");
-    assert!(get[0].1.contains("atts_since="), "{get:?}");
+    assert!(
+        get[0].1.contains("attachments=false") && !get[0].1.contains("atts_since="),
+        "{get:?}"
+    );
+    assert!(
+        get[1].1.contains("attachments=true") && get[1].1.contains("atts_since="),
+        "{get:?}"
+    );
     let s = p.stats.lock().unwrap().clone();
     assert_eq!((s.missing_checked, s.missing_found, s.docs_read), (2, 1, 1));
     assert_eq!((s.docs_written, s.doc_write_failures), (0, 1));

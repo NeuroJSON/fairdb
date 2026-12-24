@@ -14,7 +14,10 @@ use axum::response::Response;
 use fairdb_auth::UserCtx;
 use fairdb_db::{Doc, UpdateOptions};
 use fairdb_jvalue::JValue;
-use fairdb_replicator::{replication_id, BoxFuture, JobInfo, Remote, RepError, Spec, Start, Transport};
+use fairdb_replicator::{
+    replication_id, BoxFuture, ByteStream, JobInfo, Opened, Remote, RepError, Spec, Start, Transport,
+};
+use futures_util::StreamExt;
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 
@@ -36,6 +39,39 @@ fn encode_db(name: &str) -> String {
     percent_encoding::utf8_percent_encode(name, percent_encoding::NON_ALPHANUMERIC).to_string()
 }
 
+impl Local {
+    async fn call(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(String, String)],
+        body: Body,
+    ) -> Result<Response, RepError> {
+        let uri = format!("/{}{path}", encode_db(&self.db));
+        let mut b = axum::http::Request::builder().method(method).uri(uri);
+        if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("accept")) {
+            b = b.header("accept", "application/json");
+        }
+        for (k, v) in headers {
+            b = b.header(k.as_str(), v.as_str());
+        }
+        let req = b.body(body).map_err(|e| RepError::Bad(e.to_string()))?;
+        Ok(crate::handle_as(self.couch.clone(), req, self.user.clone()).await)
+    }
+}
+
+async fn whole(resp: Response) -> Result<fairdb_replicator::Response, RepError> {
+    let status = resp.status().as_u16();
+    let body = resp
+        .into_body()
+        .collect()
+        .await
+        .map_err(|e| RepError::Http(e.to_string()))?
+        .to_bytes()
+        .to_vec();
+    Ok(fairdb_replicator::Response { status, body })
+}
+
 impl Transport for Local {
     fn request<'a>(
         &'a self,
@@ -54,31 +90,43 @@ impl Transport for Local {
         body: Option<Vec<u8>>,
     ) -> BoxFuture<'a, Result<fairdb_replicator::Response, RepError>> {
         Box::pin(async move {
-            let uri = format!("/{}{path}", encode_db(&self.db));
-            let has = |n: &str| extra.iter().any(|(k, _)| k.eq_ignore_ascii_case(n));
-            let mut b = axum::http::Request::builder().method(method).uri(uri);
-            if !has("accept") {
-                b = b.header("accept", "application/json");
+            let mut extra = extra;
+            if body.is_some() && !extra.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type")) {
+                extra.push(("content-type".into(), "application/json".into()));
             }
-            if body.is_some() && !has("content-type") {
-                b = b.header("content-type", "application/json");
-            }
-            for (k, v) in &extra {
-                b = b.header(k.as_str(), v.as_str());
-            }
-            let req = b
-                .body(Body::from(body.unwrap_or_default()))
-                .map_err(|e| RepError::Bad(e.to_string()))?;
-            let resp = crate::handle_as(self.couch.clone(), req, self.user.clone()).await;
-            let status = resp.status().as_u16();
-            let body = resp
-                .into_body()
-                .collect()
-                .await
-                .map_err(|e| RepError::Http(e.to_string()))?
-                .to_bytes()
-                .to_vec();
-            Ok(fairdb_replicator::Response { status, body })
+            let body = Body::from(body.unwrap_or_default());
+            whole(self.call(method, path, &extra, body).await?).await
+        })
+    }
+
+    fn open<'a>(&'a self, path: &'a str, extra: Vec<(String, String)>) -> BoxFuture<'a, Result<Opened, RepError>> {
+        Box::pin(async move {
+            let resp = self.call("GET", path, &extra, Body::empty()).await?;
+            let encoding = resp.headers().get("content-encoding");
+            Ok(Opened {
+                status: resp.status().as_u16(),
+                gzip: encoding.is_some_and(|v| v == "gzip"),
+                body: resp
+                    .into_body()
+                    .into_data_stream()
+                    .map(|b| b.map_err(|e| RepError::Http(e.to_string())))
+                    .boxed(),
+            })
+        })
+    }
+
+    fn send<'a>(
+        &'a self,
+        method: &'a str,
+        path: &'a str,
+        mut extra: Vec<(String, String)>,
+        len: u64,
+        body: ByteStream,
+    ) -> BoxFuture<'a, Result<fairdb_replicator::Response, RepError>> {
+        Box::pin(async move {
+            extra.push(("content-length".into(), len.to_string()));
+            let resp = self.call(method, path, &extra, Body::from_stream(body)).await?;
+            whole(resp).await
         })
     }
 

@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use md5::{Digest, Md5};
 use serde_json::{json, Map, Value};
 
-use crate::{doc_path, query_value, Response, Transport};
+use crate::{doc_path, large, query_value, Response, Transport};
 
 /// Why a replication stopped.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -405,11 +405,13 @@ async fn changes(src: &dyn Transport, spec: &Spec, since: &Value, wait: bool) ->
     })
 }
 
-/// Fetches revisions with their history and attachments: `_bulk_get`, else `open_revs`.
+/// Fetches revisions with their history, and their attachments' data or stubs: `_bulk_get`,
+/// else `open_revs`.
 async fn fetch(
     src: &dyn Transport,
     wanted: &[(String, Vec<String>, Vec<String>)],
     times: bool,
+    data: bool,
 ) -> Result<Vec<Value>, RepError> {
     // FairDB to FairDB: each revision's `_times` too
     let extra = if times { "&times=true" } else { "" };
@@ -417,7 +419,7 @@ async fn fetch(
     for (id, revs, ancestors) in wanted {
         for rev in revs {
             let mut d = json!({ "id": id, "rev": rev });
-            if !ancestors.is_empty() {
+            if data && !ancestors.is_empty() {
                 d["atts_since"] = json!(ancestors);
             }
             list.push(d);
@@ -425,7 +427,7 @@ async fn fetch(
     }
     let r = post_json(
         src,
-        &format!("/_bulk_get?revs=true&attachments=true&att_encoding_info=true&latest=true{extra}"),
+        &format!("/_bulk_get?revs=true&attachments={data}&att_encoding_info=true&latest=true{extra}"),
         &json!({ "docs": list }),
     )
     .await?;
@@ -446,11 +448,11 @@ async fn fetch(
     }
     for (id, revs, ancestors) in wanted {
         let mut q = format!(
-            "{}?revs=true&latest=true&attachments=true&att_encoding_info=true{extra}&open_revs={}",
+            "{}?revs=true&latest=true&attachments={data}&att_encoding_info=true{extra}&open_revs={}",
             doc_path(id),
             query_value(&json!(revs).to_string())
         );
-        if !ancestors.is_empty() {
+        if data && !ancestors.is_empty() {
             q.push_str(&format!("&atts_since={}", query_value(&json!(ancestors).to_string())));
         }
         let r = src.request("GET", &q, None).await?;
@@ -876,46 +878,109 @@ async fn replicate_batch(
     // fetch in slices, so one request stays a reasonable size
     for chunk in wanted.chunks(100) {
         progress.check()?;
-        let docs = fetch(src, chunk, times).await?;
-        let n = docs.len() as u64;
-        progress.add(|s| s.docs_read += n);
-        if docs.is_empty() {
-            continue;
-        }
-        // revisions with gzip-encoded attachments go as they are stored, one by one; the rest
-        // (and those whose encoded bytes cannot be had) in one _bulk_docs
-        let mut plain = Vec::with_capacity(docs.len());
-        let (mut written, mut failed) = (0u64, 0u64);
-        for d in docs {
-            if has_encoded_atts(&d) {
-                match push_encoded(src, tgt, d.clone()).await? {
-                    Some(true) => written += 1,
-                    Some(false) => failed += 1,
-                    None => plain.push(decoded_atts(d)),
-                }
-            } else {
-                plain.push(d);
+        // what they are first, then the attachments: many small ones at a time, and
+        // documents with large ones each in a request of its own
+        let mut ready = Vec::new();
+        let mut small: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
+        let mut together = 0;
+        let have = |id: &str| -> Vec<String> {
+            chunk
+                .iter()
+                .find(|(i, ..)| i == id)
+                .map(|w| w.2.clone())
+                .unwrap_or_default()
+        };
+        for d in fetch(src, chunk, times, false).await? {
+            let text = |k: &str| d.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+            let Some(n) = large::weight(&d) else {
+                ready.push(d);
+                continue;
+            };
+            let ancestors = have(&text("_id"));
+            if n > large::LARGE {
+                progress.check()?;
+                progress.add(|s| s.docs_read += 1);
+                let ok = large::push(src, tgt, &d, &ancestors).await?;
+                progress.add(|s| {
+                    if ok {
+                        s.docs_written += 1
+                    } else {
+                        s.doc_write_failures += 1
+                    }
+                });
+                continue;
             }
-        }
-        if !plain.is_empty() {
-            let m = plain.len() as u64;
-            let r = post_json(tgt, "/_bulk_docs", &json!({"docs": plain, "new_edits": false})).await?;
-            if !r.ok() {
-                return Err(refused("target _bulk_docs", &r));
+            if together + n > large::TOGETHER {
+                let docs = fetch(src, &std::mem::take(&mut small), times, true).await?;
+                write_docs(src, tgt, docs, progress).await?;
+                together = 0;
             }
-            let failures = r
-                .json()?
-                .as_array()
-                .map_or(0, |a| a.iter().filter(|e| e.get("error").is_some()).count() as u64);
-            written += m - failures.min(m);
-            failed += failures;
+            together += n;
+            small.push((text("_id"), vec![text("_rev")], ancestors));
         }
-        let _ = n;
-        progress.add(|s| {
-            s.docs_written += written;
-            s.doc_write_failures += failed;
-        });
+        write_docs(src, tgt, ready, progress).await?;
+        if !small.is_empty() {
+            let docs = fetch(src, &small, times, true).await?;
+            write_docs(src, tgt, docs, progress).await?;
+        }
     }
+    Ok(())
+}
+
+/// Bytes of JSON in a `_bulk_docs` request, about.
+const BULK: usize = 32 << 20;
+
+/// Writes fetched revisions to the target.
+async fn write_docs(
+    src: &dyn Transport,
+    tgt: &dyn Transport,
+    docs: Vec<Value>,
+    progress: &Progress,
+) -> Result<(), RepError> {
+    if docs.is_empty() {
+        return Ok(());
+    }
+    progress.add(|s| s.docs_read += docs.len() as u64);
+    // revisions with gzip-encoded attachments go as they are stored, one by one; the rest
+    // (and those whose encoded bytes cannot be had) in one _bulk_docs, or a few
+    let mut plain = Vec::with_capacity(docs.len());
+    let (mut written, mut failed) = (0u64, 0u64);
+    for d in docs {
+        if has_encoded_atts(&d) {
+            match push_encoded(src, tgt, d.clone()).await? {
+                Some(true) => written += 1,
+                Some(false) => failed += 1,
+                None => plain.push(decoded_atts(d).to_string()),
+            }
+        } else {
+            plain.push(d.to_string());
+        }
+    }
+    let mut plain = plain.into_iter().peekable();
+    while let Some(first) = plain.next() {
+        let mut body = format!("{{\"new_edits\":false,\"docs\":[{first}");
+        let mut m = 1u64;
+        while let Some(d) = plain.next_if(|d| body.len() + d.len() < BULK) {
+            body.push(',');
+            body.push_str(&d);
+            m += 1;
+        }
+        body.push_str("]}");
+        let r = tgt.request("POST", "/_bulk_docs", Some(body.into_bytes())).await?;
+        if !r.ok() {
+            return Err(refused("target _bulk_docs", &r));
+        }
+        let failures = r
+            .json()?
+            .as_array()
+            .map_or(0, |a| a.iter().filter(|e| e.get("error").is_some()).count() as u64);
+        written += m - failures.min(m);
+        failed += failures;
+    }
+    progress.add(|s| {
+        s.docs_written += written;
+        s.doc_write_failures += failed;
+    });
     Ok(())
 }
 

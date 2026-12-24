@@ -29,6 +29,10 @@ see the README's [Upgrades](README.md#upgrades) for what a version promises abou
 
 - Inline attachments no longer count for `max_document_size`, as in CouchDB: a document with
   8 MB of them was refused as `document_too_large`.
+- Documents with large attachments replicate: those with more than 4 MB are sent in pieces,
+  as they are stored, where before everything went inside JSON requests, which failed above
+  about 190 MB and took several times the size in memory. A 300 MB attachment replicates in
+  0.9 s with a peak of 170 MB.
 - Two jobs splitting ranges of the same database could overwrite each other's change of the
   shard map. A write that reached a database of one file as its split ended could be left
   out when the server stopped just then. The two halves of a split did not have the

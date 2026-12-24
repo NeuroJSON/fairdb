@@ -7,7 +7,7 @@ URLs carry credentials, e.g. http://adm:pass@127.0.0.1:15984. The third URL is h
 server reaches fairdb (from inside a container, say); it defaults to FAIRDB_URL.
 
 1. Fills a CouchDB database with plain, updated, deleted and conflicted documents, a design
-   document, and ids that need escaping.
+   document, attachments small and large (over 8 MB), and ids that need escaping.
 2. CouchDB pushes it to fairdb (POST /_replicate on CouchDB, create_target).
 3. Both sides must hold the same documents, revisions, conflicts and deletions.
 4. Documents are then edited, added, deleted and put in conflict on fairdb, and CouchDB pulls
@@ -110,8 +110,20 @@ def compare(a, b, what):
     print(f"  MISMATCH: {what}")
     for k in sorted(set(a) | set(b)):
         if a.get(k) != b.get(k):
-            print(f"    {k}:\n      couch:  {a.get(k)}\n      fairdb: {b.get(k)}")
+            print(f"    {k}:\n      couch:  {str(a.get(k))[:2000]}\n      fairdb: {str(b.get(k))[:2000]}")
     return False
+
+
+def large_attachments(seed):
+    """Attachments over the size where fairdb's replicator sends a document by itself, in
+    pieces: one kept as it is, one CouchDB stores gzipped, and a small one beside them."""
+    noise = os.urandom(1 << 20)
+    text = "".join(f"{seed} line {i} of a long text\n" for i in range(300_000)).encode()
+    return {
+        "scan 1.bin": {"content_type": "application/octet-stream", "data": base64.b64encode(noise * 9 + b"end").decode()},
+        "long.txt": {"content_type": "text/plain", "data": base64.b64encode(text).decode()},
+        "small.bin": {"content_type": "application/octet-stream", "data": base64.b64encode(b"\x00small").decode()},
+    }
 
 
 def replicate(couch, source, target, **extra):
@@ -163,8 +175,8 @@ def main():
         "notes.txt": {"stub": True}, "blob.bin": {"stub": True},
         "big.dat": {"content_type": "application/x-big", "data": base64.b64encode(big).decode()},
     }})["rev"]
+    couch.put("/interop_src/large", {"kind": "large", "_attachments": large_attachments("couch")})
     # JData documents: jdaiconv's fixtures, and a 3 MB volume in 12 tiles
-    import os
     fx = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixtures", "jdata")
     for f in sorted(os.listdir(fx)):
         if f.endswith(".json"):
@@ -200,6 +212,10 @@ def main():
     d = fairdb.get("/interop_dst/plain2")
     fairdb.req("DELETE", f"/interop_dst/plain2?rev={d['_rev']}")
     fairdb.put("/interop_dst/new_on_fairdb", {"made": "here", "_attachments": {"l.txt": {"content_type": "text/plain", "data": base64.b64encode(b"from fairdb").decode()}}})
+    fairdb.put("/interop_dst/large_on_fairdb", {"kind": "large", "_attachments": large_attachments("fairdb")})
+    d = fairdb.get("/interop_dst/large")
+    d["edited"] = True  # the large attachments stay, as stubs
+    fairdb.put(f"/interop_dst/large?rev={d['_rev']}", d)
     d = fairdb.get("/interop_dst/withatts")
     fairdb.req("DELETE", f"/interop_dst/withatts/blob.bin?rev={d['_rev']}")
     d = fairdb.get("/interop_dst/jdata_big")

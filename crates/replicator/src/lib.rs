@@ -13,9 +13,11 @@ use std::future::Future;
 use std::pin::Pin;
 
 use base64::Engine;
+use futures_util::StreamExt;
 use serde_json::Value;
 
 mod job;
+mod large;
 mod scheduler;
 
 pub use job::{http_date, iso8601, replication_id, run, Progress, RepError, Spec, Stats};
@@ -36,6 +38,17 @@ impl Response {
     pub fn ok(&self) -> bool {
         (200..300).contains(&self.status)
     }
+}
+
+/// A body as it comes, or is sent.
+pub type ByteStream = Pin<Box<dyn futures_util::Stream<Item = Result<bytes::Bytes, RepError>> + Send>>;
+
+/// A response whose body comes in pieces.
+pub struct Opened {
+    pub status: u16,
+    /// The body is gzip-encoded, as its `Content-Encoding` says.
+    pub gzip: bool,
+    pub body: ByteStream,
 }
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -61,6 +74,37 @@ pub trait Transport: Send + Sync {
     ) -> BoxFuture<'a, Result<Response, RepError>> {
         let _ = headers;
         self.request(method, path, body)
+    }
+
+    /// A GET whose body is read as it comes (here: whole first).
+    fn open<'a>(&'a self, path: &'a str, headers: Vec<(String, String)>) -> BoxFuture<'a, Result<Opened, RepError>> {
+        Box::pin(async move {
+            let r = self.request_with("GET", path, headers, None).await?;
+            Ok(Opened {
+                status: r.status,
+                gzip: r.body.starts_with(&[0x1f, 0x8b]),
+                body: futures_util::stream::iter([Ok(r.body.into())]).boxed(),
+            })
+        })
+    }
+
+    /// A request with a body of `len` bytes, sent as it comes (here: once it is all there);
+    /// one that ends in an error is broken off.
+    fn send<'a>(
+        &'a self,
+        method: &'a str,
+        path: &'a str,
+        headers: Vec<(String, String)>,
+        len: u64,
+        mut body: ByteStream,
+    ) -> BoxFuture<'a, Result<Response, RepError>> {
+        Box::pin(async move {
+            let mut all = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+            while let Some(b) = body.next().await {
+                all.extend_from_slice(&b?);
+            }
+            self.request_with(method, path, headers, Some(all)).await
+        })
     }
 
     /// How the endpoint shows in ids and task lists (a URL without credentials, or a name).
@@ -128,6 +172,28 @@ impl Remote {
         Ok(Remote { client, url, headers })
     }
 
+    fn builder(
+        &self,
+        method: &str,
+        path: &str,
+        extra: &[(String, String)],
+    ) -> Result<reqwest::RequestBuilder, RepError> {
+        let m = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| RepError::Bad(e.to_string()))?;
+        let mut rb = self.client.request(m, format!("{}{path}", self.url));
+        if !extra.iter().any(|(k, _)| k.eq_ignore_ascii_case("accept")) {
+            let any = if method == "GET" && extra.iter().any(|(k, _)| k == "accept-encoding") {
+                "*/*"
+            } else {
+                "application/json"
+            };
+            rb = rb.header("accept", any);
+        }
+        for (k, v) in self.headers.iter().chain(extra) {
+            rb = rb.header(k, v);
+        }
+        Ok(rb)
+    }
+
     /// A client for remote endpoints.
     pub fn client() -> reqwest::Client {
         reqwest::Client::builder()
@@ -143,6 +209,14 @@ fn basic(user: &str, pass: &str) -> String {
         "Basic {}",
         base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pass}"))
     )
+}
+
+/// A request sent, and its response read.
+async fn whole(rb: reqwest::RequestBuilder) -> Result<Response, RepError> {
+    let resp = rb.send().await.map_err(|e| RepError::Http(e.to_string()))?;
+    let status = resp.status().as_u16();
+    let body = resp.bytes().await.map_err(|e| RepError::Http(e.to_string()))?.to_vec();
+    Ok(Response { status, body })
 }
 
 impl Transport for Remote {
@@ -163,25 +237,45 @@ impl Transport for Remote {
         body: Option<Vec<u8>>,
     ) -> BoxFuture<'a, Result<Response, RepError>> {
         Box::pin(async move {
-            let m = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| RepError::Bad(e.to_string()))?;
-            let has = |n: &str| extra.iter().any(|(k, _)| k.eq_ignore_ascii_case(n));
-            let mut rb = self.client.request(m, format!("{}{path}", self.url));
-            if !has("accept") {
-                rb = rb.header("accept", "application/json");
-            }
-            for (k, v) in self.headers.iter().chain(extra.iter()) {
-                rb = rb.header(k, v);
-            }
+            let mut rb = self.builder(method, path, &extra)?;
             if let Some(b) = body {
-                if !has("content-type") {
+                if !extra.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type")) {
                     rb = rb.header("content-type", "application/json");
                 }
                 rb = rb.body(b);
             }
+            whole(rb).await
+        })
+    }
+
+    fn open<'a>(&'a self, path: &'a str, extra: Vec<(String, String)>) -> BoxFuture<'a, Result<Opened, RepError>> {
+        Box::pin(async move {
+            let rb = self.builder("GET", path, &extra)?;
             let resp = rb.send().await.map_err(|e| RepError::Http(e.to_string()))?;
-            let status = resp.status().as_u16();
-            let body = resp.bytes().await.map_err(|e| RepError::Http(e.to_string()))?.to_vec();
-            Ok(Response { status, body })
+            let encoding = resp.headers().get("content-encoding");
+            Ok(Opened {
+                status: resp.status().as_u16(),
+                gzip: encoding.is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"gzip")),
+                body: resp
+                    .bytes_stream()
+                    .map(|b| b.map_err(|e| RepError::Http(e.to_string())))
+                    .boxed(),
+            })
+        })
+    }
+
+    fn send<'a>(
+        &'a self,
+        method: &'a str,
+        path: &'a str,
+        extra: Vec<(String, String)>,
+        len: u64,
+        body: ByteStream,
+    ) -> BoxFuture<'a, Result<Response, RepError>> {
+        Box::pin(async move {
+            let rb = self.builder(method, path, &extra)?;
+            let rb = rb.header("content-length", len);
+            whole(rb.body(reqwest::Body::wrap_stream(body))).await
         })
     }
 
