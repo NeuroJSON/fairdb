@@ -27,6 +27,8 @@ see the README's [Upgrades](README.md#upgrades) for what a version promises abou
 
 ### Fixed
 
+- Inline attachments no longer count for `max_document_size`, as in CouchDB: a document with
+  8 MB of them was refused as `document_too_large`.
 - Two jobs splitting ranges of the same database could overwrite each other's change of the
   shard map. A write that reached a database of one file as its split ended could be left
   out when the server stopped just then. The two halves of a split did not have the

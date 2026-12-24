@@ -463,7 +463,7 @@ async fn cookie_sessions() {
 }
 
 #[tokio::test]
-async fn jdata_payloads_do_not_count_against_the_size_limit() {
+async fn payloads_and_attachments_do_not_count_against_the_size_limit() {
     let couch = Couch::new(fairdb_http::Config {
         max_document_size: 10_000,
         ..Default::default()
@@ -480,6 +480,12 @@ async fn jdata_payloads_do_not_count_against_the_size_limit() {
     // the same bytes as a plain string still count
     let (s, v) = t.put("/db/str", json!({"s": tile})).await;
     assert_eq!((s, v["error"].as_str()), (413, Some("document_too_large")));
+    // attachments have a limit of their own, inline ones too
+    let att = json!({"a.bin": {"content_type": "application/octet-stream", "data": tile}});
+    let (s, v) = t.put("/db/att", json!({"_attachments": att})).await;
+    assert_eq!(s, 201, "{v}");
+    let (s, _) = t.put("/db/both", json!({"_attachments": att, "s": tile})).await;
+    assert_eq!(s, 413);
 }
 
 #[tokio::test]

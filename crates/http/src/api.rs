@@ -1379,8 +1379,7 @@ fn doc_from_put(req: &Req) -> Result<(Doc, usize), ApiError> {
     let ct = req.header("content-type").unwrap_or_default();
     if !multipart::is_type(ct, "multipart/related") {
         let v = req.json_body()?;
-        // JData array payloads are stored apart: the limit is for the rest
-        let len = req.body.len().saturating_sub(fairdb_db::jdata::payload_len(&v));
+        let len = req.body.len().saturating_sub(stored_apart(&v));
         return Ok((Doc::from_json(v)?, len));
     }
     let boundary =
@@ -1398,14 +1397,24 @@ fn doc_from_put(req: &Req) -> Result<(Doc, usize), ApiError> {
     Ok((doc, json_len))
 }
 
+/// Bytes of a document's JSON that do not count for the document size limit, being stored
+/// apart: the payloads of JData arrays, and the data of attachments (as in CouchDB, where
+/// `max_attachment_size` is for those).
+fn stored_apart(v: &JValue) -> usize {
+    let atts = match v.get("_attachments") {
+        Some(JValue::Object(o)) => o.values().filter_map(|a| a.get("data")?.as_str()).map(str::len).sum(),
+        _ => 0,
+    };
+    fairdb_db::jdata::payload_len(v) + atts
+}
+
 /// The document of a `multipart/related` request, its first part, and the length that counts
 /// for the document size limit.
 pub(crate) fn related_doc_of(json: &[u8]) -> Result<(Doc, usize), ApiError> {
     let v: serde_json::Value =
         serde_json::from_slice(json).map_err(|_| ApiError::bad_request("the first part must be the JSON document"))?;
     let v: JValue = v.into();
-    // JData array payloads are stored apart: the limit is for the rest
-    let len = json.len().saturating_sub(fairdb_db::jdata::payload_len(&v));
+    let len = json.len().saturating_sub(stored_apart(&v));
     Ok((Doc::from_json(v)?, len))
 }
 
