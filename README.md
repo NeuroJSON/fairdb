@@ -1746,8 +1746,9 @@ filters or lists in Erlang or CoffeeScript. A FairDB node cannot join a CouchDB 
 - Digests of attachments of compressible types are md5 hashes of FairDB's gzip output
   (CouchDB's differ between zlib versions the same way). A request for several byte ranges
   gets the whole attachment.
-- Resharding: split jobs do not survive a restart, ranges are not merged back, and a
-  `_changes` feed given a sequence from before a split starts over.
+- Resharding: ranges are not merged back, and a `_changes` feed given a sequence from
+  before a split starts over. A split job that finds a node not answering is tried again 5
+  times (`[reshard] max_retries`; CouchDB: once), every 10 seconds (`retry_interval_sec`).
 - Automatic compaction keeps no queue across restarts, and has no `strict_window`.
 
 ## Performance

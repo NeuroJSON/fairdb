@@ -626,6 +626,7 @@ impl Couch {
 /// Starts internal replication on this node: a round every `[cluster] sync_interval_ms`
 /// (2000), while the server runs. Nothing to do on a node of its own.
 pub fn start_sync(couch: &Arc<Couch>) {
+    couch.resume_reshard();
     let me = Arc::downgrade(couch);
     let _ = std::thread::Builder::new()
         .name("shard-sync".into())

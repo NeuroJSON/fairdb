@@ -203,12 +203,14 @@ revision's replacement and a compaction there is cut off.
      nothing new, puts the halves in the map on the same nodes, and waits for the old file
      to be drained and removed; `/_reshard/state` and a job's `state` stop and resume
      jobs. A database of one file is split the same way, its file being the whole range;
-     its file is drained into the halves. Jobs are kept in memory: one cut short by a
-     restart leaves half files no map names, which are drained back and removed;
+     its file is drained into the halves. Jobs are kept in the data directory
+     (`.reshard.json`): one cut short by a restart goes on when the server starts again,
+     and one that finds a node not answering is tried again;
    - `GET /{db}/_shards`, `/{db}/_shards/{docid}`, `POST /{db}/_sync_shards`;
    - tests: a range moved between nodes and another split on a third node, through HTTP,
      with writes during the split (`tests/cluster.rs`); a database of one file split while
-     written to, a half split again, jobs stopped and resumed (`tests/reshard.rs`); the
+     written to, a half split again, jobs stopped and resumed (`tests/reshard.rs`); a
+     server killed at each step of a split (`crates/server/tests/reshard.rs`); the
      Elixir suite on one shard, four, and three nodes: 572 of 572.
    - Not done: views are built for the halves when first queried (CouchDB builds them
      before switching), and merging ranges back.

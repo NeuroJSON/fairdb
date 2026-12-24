@@ -15,16 +15,23 @@
 //!    ([`crate::couch::Couch::reconcile_shards`]); then the job is `completed`.
 //!
 //! A database of one file (not sharded) is split the same way: its file is the range
-//! `00000000-ffffffff` on this node. Jobs are kept in memory: one cut short by a restart
-//! leaves half files that no map names, which are drained back and removed.
+//! `00000000-ffffffff` on this node.
+//!
+//! Jobs are kept in the data directory ([`JOBS_FILE`]), written at each step: one cut short
+//! by a restart goes on when the server starts again. It copies from the start of the range,
+//! into the half files it has (what they hold already is not sent again), or, once the map
+//! has the halves, only waits for the old file to be drained. A step that fails for a
+//! node that does not answer is tried again (`[reshard] max_retries`, `retry_interval_sec`).
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use fairdb_fabric::wire;
 use fairdb_jvalue::{JValue, Object};
+use serde_json::{json, Value};
 
 use crate::couch::Couch;
 use crate::shardmap::ShardMap;
@@ -33,11 +40,26 @@ use crate::util::{obj, s, ApiError};
 /// How long a half file stays kept for a split that has not finished (a node's own record).
 const PROTECT_FOR: Duration = Duration::from_secs(3600);
 
+/// The jobs, in the data directory.
+pub(crate) const JOBS_FILE: &str = ".reshard.json";
+
+/// Tries of a job after its first (`[reshard] max_retries`), and the seconds between them
+/// (`[reshard] retry_interval_sec`): enough for the other nodes of a cluster to start again.
+const RETRIES: u64 = 5;
+const RETRY_AFTER: u64 = 10;
+
 /// Top-off passes at most before the map is changed anyway (the last pass is under it).
 const TOPOFF_PASSES: usize = 5;
 
 #[derive(Default)]
 pub struct Reshard {
+    /// The data directory, where the jobs are kept.
+    dir: Option<PathBuf>,
+    /// Held while the jobs are written: the last write has the last state.
+    saving: Mutex<()>,
+    /// Held from reading a shard map to writing it back with the halves: jobs of the same
+    /// database change it one after another.
+    switching: Mutex<()>,
     state: Mutex<State>,
     /// Half files of splits in progress on this node, kept from the cleanup of files no
     /// map names, until the map names them (or a while has passed).
@@ -57,6 +79,8 @@ struct Job {
     id: String,
     db: String,
     range: (u32, u32),
+    /// The end of the names of the shard files it makes (`.<time the database was made>`).
+    suffix: String,
     node: String,
     source: String,
     targets: [String; 2],
@@ -90,13 +114,152 @@ fn shard_name(db: &str, r: (u32, u32), suffix: &str) -> String {
     format!("shards/{}/{db}{suffix}", fairdb_fabric::range_name(r))
 }
 
+/// A state's name as the `&'static str` a [`Job`] has.
+fn known(name: &str) -> Option<&'static str> {
+    [
+        "new",
+        "running",
+        "stopped",
+        "completed",
+        "failed",
+        "initial_copy",
+        "topoff1",
+        "copy_local_docs",
+        "update_shardmap",
+        "source_delete",
+    ]
+    .into_iter()
+    .find(|k| *k == name)
+}
+
+/// A stop and its reason: `null` when not stopped, else `[reason]`.
+fn stop_json(stop: &Option<Option<String>>) -> Value {
+    stop.as_ref().map_or(Value::Null, |why| json!([why]))
+}
+
+fn stop_of(v: &Value) -> Option<Option<String>> {
+    v.as_array()
+        .map(|a| a.first().and_then(Value::as_str).map(str::to_string))
+}
+
+impl Job {
+    fn active(&self) -> bool {
+        !self.removed && matches!(self.job_state, "new" | "running" | "stopped")
+    }
+
+    fn saved(&self) -> Value {
+        json!({
+            "id": self.id, "db": self.db, "range": fairdb_fabric::range_name(self.range),
+            "suffix": self.suffix, "node": self.node, "source": self.source, "targets": self.targets,
+            "job_state": self.job_state, "split_state": self.split_state, "stop": stop_json(&self.stop),
+            "start": self.start, "update": self.update, "history": self.history, "error": self.error,
+        })
+    }
+
+    fn from_saved(v: &Value) -> Option<Job> {
+        let text = |k: &str| v.get(k)?.as_str().map(str::to_string);
+        Some(Job {
+            id: text("id")?,
+            db: text("db")?,
+            range: fairdb_fabric::parse_range(&text("range")?)?,
+            suffix: text("suffix")?,
+            node: text("node")?,
+            source: text("source")?,
+            targets: serde_json::from_value(v.get("targets")?.clone()).ok()?,
+            job_state: known(&text("job_state")?)?,
+            split_state: known(&text("split_state")?)?,
+            stop: stop_of(v.get("stop")?),
+            start: v.get("start")?.as_u64()?,
+            update: v.get("update")?.as_u64()?,
+            history: serde_json::from_value(v.get("history")?.clone()).ok()?,
+            error: text("error"),
+            removed: false,
+        })
+    }
+}
+
+impl State {
+    fn from_saved(text: &str) -> Option<State> {
+        let v: Value = serde_json::from_str(text).ok()?;
+        let jobs = v.get("jobs")?.as_array()?;
+        Some(State {
+            stopped: stop_of(v.get("stopped")?),
+            jobs: jobs.iter().map(Job::from_saved).collect::<Option<_>>()?,
+            next: v.get("next")?.as_u64()?,
+        })
+    }
+}
+
 impl Reshard {
+    /// The jobs kept in a data directory. Those under way wait for [`Couch::resume_reshard`].
+    pub(crate) fn open(dir: Option<PathBuf>) -> std::io::Result<Reshard> {
+        let mut state = State::default();
+        if let Some(p) = dir.as_ref().map(|d| d.join(JOBS_FILE)) {
+            match std::fs::read_to_string(&p) {
+                Ok(t) => match State::from_saved(&t) {
+                    Some(st) => state = st,
+                    // not worth the server: the splits are to be asked for again
+                    None => {
+                        let bad = p.with_extension("json.bad");
+                        fairdb_log::error!(
+                            "the jobs that split shards cannot be read: {} is now {}",
+                            p.display(),
+                            bad.display()
+                        );
+                        std::fs::rename(&p, &bad)?;
+                    }
+                },
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        for j in state.jobs.iter_mut().filter(|j| j.active()) {
+            j.job_state = "new";
+            j.history
+                .push((now(), "new".into(), Some("the server started again".into())));
+        }
+        Ok(Reshard {
+            dir,
+            state: Mutex::new(state),
+            ..Default::default()
+        })
+    }
+
+    /// Writes the jobs down, whole or not at all.
+    fn save(&self) {
+        let Some(dir) = &self.dir else { return };
+        let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        let v = {
+            let st = self.lock();
+            let jobs: Vec<Value> = st.jobs.iter().filter(|j| !j.removed).map(Job::saved).collect();
+            json!({"stopped": stop_json(&st.stopped), "next": st.next, "jobs": jobs})
+        };
+        let write = || -> std::io::Result<()> {
+            let tmp = dir.join(format!("{JOBS_FILE}.tmp"));
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(v.to_string().as_bytes())?;
+            f.sync_all()?;
+            std::fs::rename(&tmp, dir.join(JOBS_FILE))
+        };
+        if let Err(e) = write() {
+            fairdb_log::error!("the jobs that split shards could not be written down: {e}");
+        }
+    }
+
+    /// The half files of a job on this node.
+    fn half_files(&self, j: &Job) -> Vec<PathBuf> {
+        let Some(dir) = &self.dir else { return Vec::new() };
+        let file = crate::couch::file_name(&j.db);
+        let stem = file.strip_suffix(".redb").unwrap_or(&file);
+        halves(j.range)
+            .into_iter()
+            .map(|r| crate::shardmap::shard_file(dir, stem, r, &j.suffix))
+            .collect()
+    }
+
     /// Whether a job is under way (a node of its own then looks after let-go files).
     pub fn busy(&self) -> bool {
-        self.lock()
-            .jobs
-            .iter()
-            .any(|j| matches!(j.job_state, "new" | "running" | "stopped"))
+        self.lock().jobs.iter().any(Job::active)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -111,11 +274,13 @@ impl Reshard {
             .insert(p, Instant::now());
     }
 
-    /// The half files kept now.
+    /// The half files kept now: those of the jobs under way here, and of other nodes' jobs.
     pub(crate) fn protected(&self) -> Vec<PathBuf> {
+        let jobs: Vec<Job> = self.lock().jobs.iter().filter(|j| j.active()).cloned().collect();
+        let mine = jobs.iter().flat_map(|j| self.half_files(j));
         let mut m = self.protected.lock().unwrap_or_else(|e| e.into_inner());
         m.retain(|_, t| t.elapsed() < PROTECT_FOR);
-        m.keys().cloned().collect()
+        m.keys().cloned().chain(mine).collect()
     }
 
     fn unprotect(&self, paths: &[PathBuf]) {
@@ -137,6 +302,29 @@ impl Reshard {
         self.lock().jobs.iter().find(|j| j.id == id).cloned()
     }
 
+    /// Puts a job in a state (`running`, `stopped`), written down when it was not in it.
+    fn enter(&self, id: &str, state: &'static str, why: Option<String>) {
+        if self.get(id).is_some_and(|j| j.job_state != state) {
+            self.update(id, |j| {
+                j.job_state = state;
+                j.history.push((now(), state.into(), why));
+            });
+            self.save();
+        }
+    }
+
+    /// Waits before a job is tried again; false when it was removed meanwhile.
+    fn wait(&self, id: &str, how_long: Duration) -> bool {
+        let end = Instant::now() + how_long;
+        while Instant::now() < end {
+            if self.get(id).is_none_or(|j| j.removed) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        true
+    }
+
     /// Whether the job may go on now; waits while it (or resharding) is stopped. False when
     /// it was removed.
     fn may_go_on(&self, id: &str) -> bool {
@@ -152,21 +340,11 @@ impl Reshard {
                 return false;
             }
             if !paused {
-                self.update(id, |j| {
-                    if j.job_state != "running" {
-                        j.job_state = "running";
-                        j.history.push((now(), "running".into(), None));
-                    }
-                });
+                self.enter(id, "running", None);
                 return true;
             }
-            self.update(id, |j| {
-                if j.job_state != "stopped" {
-                    j.job_state = "stopped";
-                    let why = j.stop.clone().flatten();
-                    j.history.push((now(), "stopped".into(), why));
-                }
-            });
+            let why = self.get(id).and_then(|j| j.stop.flatten());
+            self.enter(id, "stopped", why);
             std::thread::sleep(Duration::from_millis(200));
         }
     }
@@ -257,6 +435,7 @@ impl Couch {
     pub(crate) fn set_reshard_state(&self, body: &JValue) -> Result<(), ApiError> {
         let (state, reason) = reason_of(body)?;
         self.reshard.lock().stopped = (state == "stopped").then_some(reason);
+        self.reshard.save();
         Ok(())
     }
 
@@ -303,6 +482,8 @@ impl Couch {
             .find(|j| j.id == id && !j.removed)
             .ok_or_else(|| ApiError::not_found(format!("Job `{id}` not found")))?;
         j.stop = (state == "stopped").then_some(reason);
+        drop(st);
+        self.reshard.save();
         Ok(())
     }
 
@@ -310,12 +491,19 @@ impl Couch {
     /// made that no map names are drained back and removed).
     pub(crate) fn remove_reshard_job(&self, id: &str) -> Result<(), ApiError> {
         let mut st = self.reshard.lock();
-        let j = st
+        let i = st
             .jobs
-            .iter_mut()
-            .find(|j| j.id == id && !j.removed)
+            .iter()
+            .position(|j| j.id == id && !j.removed)
             .ok_or_else(|| ApiError::not_found(format!("Job `{id}` not found")))?;
-        j.removed = true;
+        if st.jobs[i].active() {
+            // its thread sees it, and forgets it
+            st.jobs[i].removed = true;
+        } else {
+            st.jobs.remove(i);
+        }
+        drop(st);
+        self.reshard.save();
         Ok(())
     }
 
@@ -357,9 +545,10 @@ impl Couch {
         }
         // the database's ranges now (one file: the whole range)
         let h = self.get_db(&db)?;
-        let (ranges, suffix) = match &h.map {
-            Some(m) => (m.ranges.clone(), m.suffix.clone()),
-            None => (vec![(0, u32::MAX)], String::new()),
+        let (ranges, suffix, new_suffix) = match &h.map {
+            Some(m) => (m.ranges.clone(), m.suffix.clone(), m.suffix.clone()),
+            // its shards are the first it has
+            None => (vec![(0, u32::MAX)], String::new(), format!(".{}", now())),
         };
         let wanted: Vec<(u32, u32)> = match (get("range"), get("shard")) {
             (Some(r), _) => {
@@ -385,15 +574,14 @@ impl Couch {
             (None, None) => ranges,
         };
         let mut out = Vec::new();
+        let mut started = Vec::new();
         for r in wanted {
             if r.1 - r.0 < 1 {
                 return Err(ApiError::bad_request("A range of one hash cannot be split"));
             }
             let id = {
                 let mut st = self.reshard.lock();
-                if st.jobs.iter().any(|j| {
-                    j.db == db && j.range == r && !j.removed && matches!(j.job_state, "new" | "running" | "stopped")
-                }) {
+                if st.jobs.iter().any(|j| j.db == db && j.range == r && j.active()) {
                     return Err(ApiError::new(409, "conflict", "A job already splits that range"));
                 }
                 st.next += 1;
@@ -404,6 +592,7 @@ impl Couch {
                     id: id.clone(),
                     db: db.clone(),
                     range: r,
+                    suffix: new_suffix.clone(),
                     node: self.config.node_name.clone(),
                     source: shard_name(&db, r, &suffix),
                     targets: [shard_name(&db, a, &suffix), shard_name(&db, b, &suffix)],
@@ -424,21 +613,75 @@ impl Couch {
                 ("node", s(&self.config.node_name)),
                 ("shard", s(shard_name(&db, r, &suffix))),
             ]));
-            let me = self.me.clone();
-            let _ = std::thread::Builder::new().name("reshard".into()).spawn(move || {
-                if let Some(c) = me.upgrade() {
-                    c.run_split(&id);
-                }
-            });
+            started.push(id);
+        }
+        self.reshard.save();
+        for id in started {
+            self.start_split(id);
         }
         Ok(out)
+    }
+
+    /// Goes on with the jobs that a stop of the server cut short, as the server starts.
+    pub(crate) fn resume_reshard(&self) {
+        // a database's one file, left where its shards are in the map already: writes that
+        // reached it last are to be drained into them
+        for n in self.sharded_names().unwrap_or_default() {
+            if let Some(p) = self.path_of_db(&n).filter(|p| p.exists()) {
+                let mut retired = self.retired.lock().unwrap_or_else(|e| e.into_inner());
+                retired.insert(p, (n, Instant::now()));
+            }
+        }
+        let ids: Vec<String> = {
+            let st = self.reshard.lock();
+            st.jobs.iter().filter(|j| j.active()).map(|j| j.id.clone()).collect()
+        };
+        for id in ids {
+            fairdb_log::notice!("the shard split {id} goes on");
+            self.start_split(id);
+        }
+    }
+
+    fn start_split(&self, id: String) {
+        let me = self.me.clone();
+        let _ = std::thread::Builder::new().name("reshard".into()).spawn(move || {
+            if let Some(c) = me.upgrade() {
+                c.run_split(&id);
+            }
+        });
     }
 
     /// Runs a split job to its end (see the module's notes).
     fn run_split(self: Arc<Self>, id: &str) {
         let Some(job) = self.reshard.get(id) else { return };
+        let set = |k: &str, or: u64| {
+            crate::node::setting(&self, "reshard", k)
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(or)
+        };
         let mut made: Vec<PathBuf> = Vec::new();
-        let r = self.split_steps(&job, &mut made);
+        let mut tries = 0;
+        let r = loop {
+            match self.split_steps(&job, &mut made) {
+                // a node that does not answer, a disk that is full: later, from the start
+                Err(e) if e.status >= 500 && tries < set("max_retries", RETRIES) => {
+                    tries += 1;
+                    fairdb_log::warning!("the shard split {id} is tried again: {}", e.reason);
+                    self.reshard.update(id, |j| {
+                        j.split_state = "new";
+                        j.history.push((now(), "new".into(), Some(e.reason)));
+                    });
+                    self.reshard.save();
+                    if !self
+                        .reshard
+                        .wait(id, Duration::from_secs(set("retry_interval_sec", RETRY_AFTER)))
+                    {
+                        break Ok(false);
+                    }
+                }
+                r => break r,
+            }
+        };
         self.reshard.unprotect(&made);
         match r {
             Ok(true) => self.reshard.update(id, |j| {
@@ -447,12 +690,18 @@ impl Couch {
                 j.history.push((now(), "completed".into(), None));
             }),
             Ok(false) => {}
-            Err(e) => self.reshard.update(id, |j| {
-                j.job_state = "failed";
-                j.error = Some(e.reason.clone());
-                j.history.push((now(), "failed".into(), Some(e.reason)));
-            }),
+            Err(e) => {
+                fairdb_log::error!("the shard split {id} failed: {}", e.reason);
+                self.reshard.update(id, |j| {
+                    j.job_state = "failed";
+                    j.error = Some(e.reason.clone());
+                    j.history.push((now(), "failed".into(), Some(e.reason)));
+                });
+            }
         }
+        // one removed on its way is forgotten
+        self.reshard.lock().jobs.retain(|j| !(j.id == id && j.removed));
+        self.reshard.save();
     }
 
     fn step(&self, job: &Job, name: &'static str) -> bool {
@@ -463,35 +712,78 @@ impl Couch {
             j.split_state = name;
             j.history.push((now(), name.into(), None));
         });
+        self.reshard.save();
         true
     }
 
     /// The steps; false when the job was removed on the way.
     fn split_steps(&self, job: &Job, made: &mut Vec<PathBuf>) -> Result<bool, ApiError> {
         let db = &job.db;
-        // the range's nodes, and the suffix of the database's shard files
-        let (nodes, suffix, single) = {
+        let suffix = job.suffix.clone();
+        // the range's nodes; none when the map has its halves already (the server stopped
+        // after that step)
+        let (nodes, single) = {
             let h = self.get_db(db)?;
             match &h.map {
-                Some(m) => {
-                    let i = m
-                        .ranges
-                        .iter()
-                        .position(|r| *r == job.range)
-                        .ok_or_else(|| ApiError::new(409, "conflict", "The range is no longer a shard"))?;
-                    (m.nodes_of(i, &self.config.node_name), m.suffix.clone(), false)
-                }
-                None => (vec![self.config.node_name.clone()], format!(".{}", now()), true),
+                Some(m) => match m.ranges.iter().position(|r| *r == job.range) {
+                    Some(i) => (Some(m.nodes_of(i, &self.config.node_name)), false),
+                    None if m.suffix == suffix
+                        && (job.split_state == "source_delete"
+                            || halves(job.range).iter().all(|r| m.ranges.contains(r))) =>
+                    {
+                        (None, self.path_of_db(db).is_some_and(|p| p.exists()))
+                    }
+                    None => return Err(ApiError::new(409, "conflict", "The range is no longer a shard")),
+                },
+                None => (Some(vec![self.config.node_name.clone()]), true),
             }
         };
+        if let Some(nodes) = nodes {
+            if !self.split_and_switch(job, &nodes, single, made)? {
+                return Ok(false);
+            }
+        }
+        if !self.step(job, "source_delete") {
+            return Ok(false);
+        }
+        // the old file here drained and gone (other nodes drain theirs when they see the map)
+        let source_here = if single {
+            self.path_of_db(db)
+        } else {
+            self.config.data_dir.as_ref().map(|d| {
+                let file = crate::couch::file_name(db);
+                let stem = file.strip_suffix(".redb").unwrap_or(&file).to_string();
+                crate::shardmap::shard_file(d, &stem, job.range, &suffix)
+            })
+        };
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while let Some(p) = &source_here {
+            if !p.exists() || Instant::now() > deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            self.reconcile_shards();
+        }
+        Ok(true)
+    }
+
+    /// The steps up to the shard map having the halves; false when the job was removed.
+    fn split_and_switch(
+        &self,
+        job: &Job,
+        nodes: &[String],
+        single: bool,
+        made: &mut Vec<PathBuf>,
+    ) -> Result<bool, ApiError> {
+        let (db, suffix) = (&job.db, &job.suffix);
         let halves = halves(job.range);
         let mut since: HashMap<String, [u64; 2]> = nodes.iter().map(|n| (n.clone(), [0, 0])).collect();
         let pass =
             |locals: bool, since: &mut HashMap<String, [u64; 2]>, made: &mut Vec<PathBuf>| -> Result<u64, ApiError> {
                 let mut sent = 0;
-                for n in &nodes {
+                for n in nodes {
                     let from = since[n];
-                    let (to, k, paths) = self.split_copy_on(n, db, job.range, &suffix, from, locals)?;
+                    let (to, k, paths) = self.split_copy_on(n, db, job.range, suffix, from, locals)?;
                     made.extend(paths);
                     since.insert(n.clone(), to);
                     sent += k;
@@ -518,6 +810,7 @@ impl Couch {
             return Ok(false);
         }
         {
+            let _one = self.reshard.switching.lock().unwrap_or_else(|e| e.into_inner());
             // the map as it is now must still have the range, on the same nodes
             let mut map = match self.shard_map(db)? {
                 Some(m) => m,
@@ -552,27 +845,6 @@ impl Couch {
                 }
             }
             // the database opens again with its new map
-            self.reconcile_shards();
-        }
-        if !self.step(job, "source_delete") {
-            return Ok(false);
-        }
-        // the old file here drained and gone (other nodes drain theirs when they see the map)
-        let source_here = if single {
-            self.path_of_db(db)
-        } else {
-            self.config.data_dir.as_ref().map(|d| {
-                let file = crate::couch::file_name(db);
-                let stem = file.strip_suffix(".redb").unwrap_or(&file).to_string();
-                crate::shardmap::shard_file(d, &stem, job.range, &suffix)
-            })
-        };
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while let Some(p) = &source_here {
-            if !p.exists() || Instant::now() > deadline {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(300));
             self.reconcile_shards();
         }
         Ok(true)
@@ -645,8 +917,10 @@ impl Couch {
             if let Some(d) = p.parent() {
                 std::fs::create_dir_all(d).map_err(|e| ApiError::new(500, "internal_server_error", e.to_string()))?;
             }
+            // one gone since the last pass (this node started again meanwhile) starts over
+            let from = if p.exists() { since[k] } else { 0 };
             let target = fairdb_fabric::Shard::from(fairdb_db::Database::open(db, &p)?);
-            let done = fairdb_fabric::sync::sync_range(source, &target, since[k], Some(half))?;
+            let done = fairdb_fabric::sync::sync_range(source, &target, from, Some(half))?;
             if locals {
                 fairdb_fabric::sync::copy_locals(source, &target, Some(half))?;
             }

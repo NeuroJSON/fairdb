@@ -321,6 +321,7 @@ impl Couch {
         {
             usage.keep_days.store(n, std::sync::atomic::Ordering::Relaxed);
         }
+        let reshard = crate::reshard::Reshard::open(config.data_dir.clone())?;
         let couch = Couch {
             config,
             usage,
@@ -341,7 +342,7 @@ impl Couch {
             shard_dbs: Default::default(),
             rpcs: Default::default(),
             retired: Default::default(),
-            reshard: Default::default(),
+            reshard,
             smoosh: Default::default(),
             hooks: Default::default(),
             backups: Default::default(),

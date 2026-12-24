@@ -89,8 +89,7 @@ Handler references are to apache/couchdb `src/chttpd/src/`.
 - `_find` without an index, and json indexes, read the fields as stored: a selector on a
   JData array payload (`_ArrayZipData_`) sees the stored reference, not its base64 text.
 - Sequences have CouchDB's `N-opaque` form; the opaque part is not CouchDB's Erlang encoding.
-- Resharding: split jobs are kept in memory (one cut short by a restart is cleaned up, not
-  resumed); ranges are not merged back; views of the new ranges build on first query; a
+- Resharding: ranges are not merged back; views of the new ranges build on first query; a
   `_changes` feed given a sequence from before a split starts over. `/_cluster_setup`
   refuses `add_node`.
 - `_find`, views and `_jpath` are otherwise as CouchDB; replication ids are computed from

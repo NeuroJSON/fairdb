@@ -27,6 +27,10 @@ see the README's [Upgrades](README.md#upgrades) for what a version promises abou
 
 ### Fixed
 
+- Two jobs splitting ranges of the same database could overwrite each other's change of the
+  shard map. A write that reached a database of one file as its split ended could be left
+  out when the server stopped just then. A removed job no longer keeps backups from
+  starting.
 - A compaction whose last step met a read under way (a status poll was enough) left the
   file as large as it was until the next one. It now tries again for two seconds.
 - `sizes.active` of a database could read 0 for a moment while it was compacted, and too low
@@ -52,6 +56,8 @@ see the README's [Upgrades](README.md#upgrades) for what a version promises abou
 
 ### Added
 
+- Jobs that split shards (`/_reshard`) go on after a restart of the server, and are tried
+  again when a node does not answer (`[reshard] max_retries`, `retry_interval_sec`).
 - The shards of a database (`q` over 1) are written and asked at once: on 8 shards, bulk
   writes are about 3 times as fast with many clients, and an index is built 2 to 4 times as
   fast. Reads help each other only while processors are idle. In a cluster, the copies of a

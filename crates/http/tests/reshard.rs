@@ -284,3 +284,91 @@ async fn reshard_refusals() {
     assert_eq!(v["reason"], "maintenance", "{v}");
     ok(&app, "PUT", "/_reshard/state", Some(json!({"state": "running"}))).await;
 }
+
+fn server(dir: &std::path::Path) -> (axum::Router, std::sync::Arc<Couch>) {
+    let couch = Couch::new(Config {
+        data_dir: Some(dir.to_path_buf()),
+        ..Default::default()
+    })
+    .unwrap();
+    (router(couch.clone()), couch)
+}
+
+/// A server that stopped after the shard map had the halves, the old file still there with a
+/// write that reached it last: the job ends when the server starts again, and the write is
+/// in the database. Jobs that cannot be read are put aside.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_split_ends_after_a_restart() {
+    let dir = std::env::temp_dir().join(format!("fairdb-reshard-again-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (app, couch) = server(&dir);
+    ok(&app, "PUT", "/s", None).await;
+    let docs: Vec<Value> = (0..50).map(|i| json!({"_id": format!("d{i:03}")})).collect();
+    ok(&app, "POST", "/s/_bulk_docs", Some(json!({"docs": docs}))).await;
+    let made = ok(
+        &app,
+        "POST",
+        "/_reshard/jobs",
+        Some(json!({"type": "split", "db": "s"})),
+    )
+    .await;
+    let id = made[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        wait(&app, &id, |_| None, &mut Vec::new()).await["job_state"],
+        "completed"
+    );
+    drop(app);
+    // the job's thread lets the server go a moment after the job has ended
+    while std::sync::Arc::strong_count(&couch) > 1 {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    drop(couch);
+
+    // as the stop would have left it
+    let file = dir.join(".reshard.json");
+    let mut jobs: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    jobs["jobs"][0]["job_state"] = json!("running");
+    jobs["jobs"][0]["split_state"] = json!("update_shardmap");
+    std::fs::write(&file, jobs.to_string()).unwrap();
+    {
+        let old = fairdb_db::Database::open("s", dir.join("s.redb")).unwrap();
+        let late = fairdb_db::Doc {
+            id: "late".into(),
+            ..Default::default()
+        };
+        old.update_docs(vec![late], Default::default())
+            .unwrap()
+            .remove(0)
+            .unwrap();
+    }
+    let (app, couch) = server(&dir);
+    fairdb_http::start_cluster_sync(&couch);
+    let j = wait(&app, &id, |_| None, &mut Vec::new()).await;
+    assert_eq!(j["job_state"], "completed", "{j}");
+    assert!(!dir.join("s.redb").exists());
+    assert_eq!(ok(&app, "GET", "/s", None).await["doc_count"], 51);
+    ok(&app, "GET", "/s/late", None).await;
+    // both ranges at once: each job's halves stay in the map
+    let made = ok(
+        &app,
+        "POST",
+        "/_reshard/jobs",
+        Some(json!({"type": "split", "db": "s"})),
+    )
+    .await;
+    for m in made.as_array().unwrap() {
+        let id = m["id"].as_str().unwrap();
+        let j = wait(&app, id, |_| None, &mut Vec::new()).await;
+        assert_eq!(j["job_state"], "completed", "{j}");
+    }
+    let info = ok(&app, "GET", "/s", None).await;
+    assert_eq!((&info["cluster"]["q"], &info["doc_count"]), (&json!(4), &json!(51)));
+
+    let other = dir.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join(".reshard.json"), "{\"jobs\": 3").unwrap();
+    let (app, _couch) = server(&other);
+    assert_eq!(ok(&app, "GET", "/_reshard", None).await["total"], 0);
+    assert!(other.join(".reshard.json.bad").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
