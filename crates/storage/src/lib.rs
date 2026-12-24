@@ -382,8 +382,14 @@ impl Store {
 
     /// Gives the B-tree's free pages back to the file system, when they are a quarter of the
     /// file or more. Needs exclusive access; a reader still open (one that began before) holds
-    /// pages, and leaves this for later. False when there was nothing to do.
+    /// pages, and leaves this for later. False when nothing was done.
     pub fn shrink(&mut self) -> Result<bool> {
+        Ok(self.try_shrink()?.unwrap_or(false))
+    }
+
+    /// [`Store::shrink`]; `None` when there is something to give back and a transaction
+    /// still open is in the way.
+    pub fn try_shrink(&mut self) -> Result<Option<bool>> {
         let (used, free) = {
             let w = self.db.begin_write()?;
             let st = w.stats()?;
@@ -392,17 +398,17 @@ impl Store {
             out
         };
         if free < 1 << 20 && free.saturating_mul(4) < used + free {
-            return Ok(false);
+            return Ok(Some(false));
         }
         lock(&self.idle).txns.clear();
         // a write transaction holds the database too (for its group sync): with one open,
         // there is nothing this may do
         Ok(match std::sync::Arc::get_mut(&mut self.db) {
             Some(db) => match db.compact(redb::CompactionMode::Balanced) {
-                Err(redb::CompactionError::TransactionInProgress) => false,
-                r => r?,
+                Err(redb::CompactionError::TransactionInProgress) => None,
+                r => Some(r?),
             },
-            None => false,
+            None => None,
         })
     }
 

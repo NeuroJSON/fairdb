@@ -255,3 +255,44 @@ fn changes_report_their_own_snapshot() {
     .unwrap();
     assert_eq!(next, ["c"]);
 }
+
+/// A read under way when the file's free pages are to go back only delays it: the pages are
+/// not left for the next compaction.
+#[test]
+fn a_reader_only_delays_a_compaction() {
+    let db = Database::in_memory("t").unwrap();
+    let text = "0123456789abcdef".repeat(180);
+    for round in 0..4 {
+        let docs = (0..700).map(|i| {
+            let rev = db.get_doc(&format!("d{i}"), None).ok().and_then(|d| d.rev());
+            let mut d = serde_json::json!({"_id": format!("d{i}"), "n": round, "text": format!("{text}{i}")});
+            if let Some(r) = rev {
+                d["_rev"] = r.to_string().into();
+            }
+            Doc::from_json(d.into()).unwrap()
+        });
+        let done = db.update_docs(docs.collect(), Default::default()).unwrap();
+        assert!(done.iter().all(Result::is_ok));
+    }
+    let before = db.sizes().unwrap().0;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::scope(|s| {
+        let db = &db;
+        s.spawn(move || {
+            let mut first = true;
+            db.changes(0, false, Default::default(), &mut |_| {
+                if first {
+                    tx.send(()).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                }
+                first = false;
+                true
+            })
+            .unwrap();
+        });
+        rx.recv().unwrap();
+        db.compact().unwrap();
+    });
+    let after = db.sizes().unwrap().0;
+    assert!(after < before / 2, "{before} -> {after}");
+}

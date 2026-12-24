@@ -457,7 +457,14 @@ impl Database {
         self.store()
             .compact_log(&[BODIES, fairdb_blobstore::CHUNKS], &mut |d, t| progress("log", d, t))?;
         progress("file", 0, 1);
-        self.store_mut().shrink()?;
+        // a read that began before has the pages: most end at once (those after this began
+        // wait for each try); one that lasts leaves them for the next compaction
+        for _ in 0..SHRINK_TRIES {
+            if self.store_mut().try_shrink()?.is_some() {
+                break;
+            }
+            std::thread::sleep(SHRINK_AGAIN);
+        }
         progress("file", 1, 1);
         Ok(())
     }
@@ -653,6 +660,10 @@ impl Database {
         Ok(())
     }
 }
+
+/// How often, and after how long, a compaction tries again to give a file's free pages back.
+const SHRINK_TRIES: u32 = 40;
+const SHRINK_AGAIN: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// The blobs a stored body uses: its attachments', and its arrays' data.
 fn body_blobs(v: &[u8], live: &mut std::collections::HashSet<fairdb_blobstore::BlobId>) -> Result<(), Error> {
