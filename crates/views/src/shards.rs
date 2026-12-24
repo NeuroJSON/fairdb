@@ -15,7 +15,7 @@ use std::cmp::Ordering;
 
 use fairdb_collate::{compare_with, Collation};
 use fairdb_db::OpenOptions;
-use fairdb_fabric::{Range, Shard};
+use fairdb_fabric::{fan, rows_cost, Cost, Range, Shard};
 use fairdb_jvalue::{JValue, Object};
 use fairdb_revtree::Rev;
 
@@ -76,33 +76,42 @@ impl ViewIndex {
             let mut rows: Vec<Row> = Vec::new();
             let mut total_rows = 0;
             let mut before = 0;
-            for (n, rq) in ranges.iter().enumerate() {
-                let mut part: Vec<Row> = Vec::new();
-                for d in shards {
-                    let sq = ViewQuery {
+            // (without a limit every key is wanted; with one, a few at a time)
+            let at_once = if q.limit.is_none() { ranges.len().max(1) } else { 16 };
+            for (n, some) in ranges.chunks(at_once).enumerate() {
+                let ask: Vec<ViewQuery> = some
+                    .iter()
+                    .map(|rq| ViewQuery {
                         skip: 0,
                         limit: Some(want - rows.len() as u64),
                         include_docs: false,
                         ..rq.clone()
-                    };
-                    let ViewResult::Map {
-                        total_rows: t,
-                        offset,
-                        rows: r,
-                        update_seq: s,
-                    } = self.query_on(d, view, &sq)?
-                    else {
-                        return Err(Error::Corrupt("a map query answered with reductions".into()));
-                    };
-                    if n == 0 {
-                        total_rows += t;
-                        before += offset;
-                        update_seq += s;
+                    })
+                    .collect();
+                let mut parts: Vec<Vec<Row>> = some.iter().map(|_| Vec::new()).collect();
+                for answers in self.query_each(shards, view, &ask)? {
+                    for (k, answer) in answers.into_iter().enumerate() {
+                        let ViewResult::Map {
+                            total_rows: t,
+                            offset,
+                            rows: r,
+                            update_seq: s,
+                        } = answer
+                        else {
+                            return Err(Error::Corrupt("a map query answered with reductions".into()));
+                        };
+                        if (n, k) == (0, 0) {
+                            total_rows += t;
+                            before += offset;
+                            update_seq += s;
+                        }
+                        parts[k].extend(r);
                     }
-                    part.extend(r);
                 }
-                part.sort_by(|a, b| order(row_order(a, b, collation)));
-                rows.extend(part);
+                for mut part in parts {
+                    part.sort_by(|a, b| order(row_order(a, b, collation)));
+                    rows.extend(part);
+                }
                 rows.truncate(want.min(usize::MAX as u64) as usize);
                 if rows.len() as u64 >= want {
                     break;
@@ -110,20 +119,18 @@ impl ViewIndex {
             }
             if ranges.is_empty() {
                 // no keys: only the counts
-                for d in shards {
+                let count = ViewQuery {
+                    limit: Some(0),
+                    keys: None,
+                    ..q.clone()
+                };
+                for answer in self.query_each(shards, view, &[count])?.into_iter().flatten() {
                     if let ViewResult::Map {
                         total_rows: t,
                         update_seq: s,
                         ..
-                    } = self.query_on(
-                        d,
-                        view,
-                        &ViewQuery {
-                            limit: Some(0),
-                            keys: None,
-                            ..q.clone()
-                        },
-                    )? {
+                    } = answer
+                    {
                         total_rows += t;
                         update_seq += s;
                     }
@@ -154,23 +161,28 @@ impl ViewIndex {
         let red = def.reduce.clone().expect("reduces");
         let mut js = None;
         let mut groups: Vec<(JValue, JValue)> = Vec::new();
-        for (n, rq) in ranges.iter().enumerate() {
-            let mut part: Vec<(JValue, JValue)> = Vec::new();
-            for d in shards {
-                let sq = ViewQuery {
-                    skip: 0,
-                    limit: None,
-                    unfinalized: true,
-                    ..rq.clone()
-                };
-                let ViewResult::Reduce { rows, update_seq: s } = self.query_on(d, view, &sq)? else {
+        let ask: Vec<ViewQuery> = ranges
+            .iter()
+            .map(|rq| ViewQuery {
+                skip: 0,
+                limit: None,
+                unfinalized: true,
+                ..rq.clone()
+            })
+            .collect();
+        let mut parts: Vec<Vec<(JValue, JValue)>> = ask.iter().map(|_| Vec::new()).collect();
+        for answers in self.query_each(shards, view, &ask)? {
+            for (k, answer) in answers.into_iter().enumerate() {
+                let ViewResult::Reduce { rows, update_seq: s } = answer else {
                     return Err(Error::Corrupt("a reduce query answered with rows".into()));
                 };
-                if n == 0 {
+                if k == 0 {
                     update_seq += s;
                 }
-                part.extend(rows);
+                parts[k].extend(rows);
             }
+        }
+        for mut part in parts {
             // stable: the shards' order within a key does not matter to a reduce
             part.sort_by(|a, b| order(compare_with(&a.0, &b.0, collation)));
             let mut i = 0;
@@ -191,6 +203,48 @@ impl ViewIndex {
             .take(q.limit.map_or(usize::MAX, |l| l as usize))
             .collect();
         Ok(ViewResult::Reduce { rows, update_seq })
+    }
+
+    /// The answers of each shard to some queries, the shards asked at once when that pays:
+    /// the rows are many, or an index has much to catch up with.
+    fn query_each(&self, shards: &[Range], view: &str, list: &[ViewQuery]) -> Result<Vec<Vec<ViewResult>>, Error> {
+        let mut cost = Cost::Small;
+        let mut rows = 0;
+        // (a reduction is mostly read from what the index keeps of it: that tells itself)
+        let may_be_long =
+            |q: &ViewQuery| q.keys.is_none() && !q.unfinalized && rows_cost(q.limit, u64::MAX) == Cost::Large;
+        let long = list.iter().any(may_be_long);
+        for c in shards.iter().filter_map(|r| r.copies().first()) {
+            match c {
+                Shard::Remote(_) => cost = Cost::Wait,
+                Shard::Local(d) => {
+                    if !long && self.is_fresh(d) {
+                        continue;
+                    }
+                    let (behind, n) = self.weigh(d);
+                    rows += n;
+                    if behind && cost == Cost::Small {
+                        cost = Cost::Large;
+                    }
+                }
+            }
+        }
+        if cost == Cost::Small && long {
+            cost = rows_cost(None, rows);
+        }
+        fan::each(shards.iter().collect(), cost, |r: &Range| {
+            list.iter().map(|q| self.query_on(r, view, q)).collect()
+        })
+    }
+
+    /// Whether this index has more changes to take in than a moment's worth, and the rows of
+    /// its largest view.
+    fn weigh(&self, d: &fairdb_db::Database) -> (bool, u64) {
+        let seq = d.seqs().map_or(0, |s| s.0);
+        match self.meta(d) {
+            Ok(m) => (m.seq + 100 < seq, m.counts.iter().copied().max().unwrap_or(0)),
+            Err(_) => (seq > 100, 0),
+        }
     }
 
     /// A query on one range: its first copy that answers, here or on its node.

@@ -868,6 +868,16 @@ impl ViewIndex {
         Ok(out)
     }
 
+    /// Whether this index is known to have all of the database, without looking into it.
+    pub(crate) fn is_fresh(&self, db: &Database) -> bool {
+        let Ok((update_seq, purge_seq)) = db.seqs() else {
+            return false;
+        };
+        fresh()
+            .get(&(db.instance(), self.sig))
+            .is_some_and(|(_, seq, p)| *p == purge_seq && *seq >= update_seq)
+    }
+
     /// Brings the index up to the database's current state; returns the sequence indexed.
     pub fn update(&self, db: &Database) -> Result<u64, Error> {
         let key = (db.instance(), self.sig);

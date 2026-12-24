@@ -222,7 +222,7 @@ impl Default for UpdateOptions {
 /// for one that only lengthens a known path), with the revision it replaces when that is
 /// stored (the edited revision, or for a replicated edit its closest stored ancestor). An
 /// error rejects that document alone.
-pub trait Validator {
+pub trait Validator: Sync {
     fn validate(&self, new: &Doc, old: Option<&Doc>) -> Result<(), Error>;
 
     /// The validator as data, for a shard on another node to rebuild and run inside its own

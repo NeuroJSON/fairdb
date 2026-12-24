@@ -17,6 +17,7 @@
 //! the same operations.
 
 pub mod copies;
+pub mod fan;
 pub mod remote;
 pub mod sync;
 pub mod wire;
@@ -32,6 +33,7 @@ use fairdb_jvalue::{JValue, Object};
 use fairdb_revtree::Rev;
 
 pub use copies::Range;
+pub use fan::Cost;
 pub use remote::{Loopback, Remote, Rpc, Shard};
 
 /// Where a document id falls in the hash space: `crc32` of the id (`mem3_hash:crc32/1`), or
@@ -358,11 +360,11 @@ impl Db {
     }
 
     /// One call per shard for the documents of a list, the answers in the list's order.
-    fn by_shard<I: Clone, T>(
+    fn by_shard<I: Clone + Send, T: Send>(
         &self,
         list: &[I],
         id: impl Fn(&I) -> &str,
-        f: impl Fn(&Range, &[I]) -> Result<Vec<T>, Error>,
+        f: impl Fn(&Range, &[I]) -> Result<Vec<T>, Error> + Sync,
     ) -> Result<Vec<T>, Error> {
         if let Some(d) = self.single_shard() {
             return f(d, list);
@@ -374,15 +376,41 @@ impl Db {
             g.1.push(item.clone());
         }
         let mut out: Vec<Option<T>> = (0..list.len()).map(|_| None).collect();
-        for (s, (idx, items)) in groups.into_iter().enumerate() {
-            if items.is_empty() {
-                continue;
-            }
-            for (i, r) in idx.into_iter().zip(f(&self.shards[s], &items)?) {
-                out[i] = Some(r);
-            }
+        let done = self.groups(groups, self.cost(Cost::Small), |r, items| f(r, &items))?;
+        for (i, r) in done {
+            out[i] = Some(r);
         }
         Ok(out.into_iter().map(|r| r.expect("every document answered")).collect())
+    }
+
+    /// What work on several shards costs: the calls to another node wait for it.
+    fn cost(&self, here: Cost) -> Cost {
+        if self.has_remote() {
+            Cost::Wait
+        } else {
+            here
+        }
+    }
+
+    /// `f` of every shard, at once when that pays ([`fan`]), the answers in the shards' order.
+    fn each_shard<U: Send>(&self, here: Cost, f: impl Fn(&Range) -> Result<U, Error> + Sync) -> Result<Vec<U>, Error> {
+        fan::each(self.shards.iter().collect(), self.cost(here), f)
+    }
+
+    /// `f` of each shard's part of a list, given with the parts' places in it: the answers
+    /// with their places.
+    #[allow(clippy::type_complexity)]
+    fn groups<I: Send, U: Send>(
+        &self,
+        groups: Vec<(Vec<usize>, Vec<I>)>,
+        cost: Cost,
+        f: impl Fn(&Range, Vec<I>) -> Result<Vec<U>, Error> + Sync,
+    ) -> Result<Vec<(usize, U)>, Error> {
+        let with_some = groups.into_iter().enumerate().filter(|(_, g)| !g.1.is_empty());
+        let parts = fan::each(with_some.collect(), cost, |(s, (idx, items))| {
+            Ok::<_, Error>(idx.into_iter().zip(f(&self.shards[s], items)?).collect::<Vec<_>>())
+        })?;
+        Ok(parts.into_iter().flatten().collect())
     }
 
     /// [`Db::open_revs`] as JSON text.
@@ -455,10 +483,8 @@ impl Db {
 
     /// The `n` largest documents under an id prefix, over every shard.
     pub fn largest(&self, prefix: &str, n: usize) -> Result<Vec<JValue>, Error> {
-        let mut all = Vec::new();
-        for s in &self.shards {
-            all.extend(s.largest(prefix, n)?);
-        }
+        let each = self.each_shard(Cost::Large, |s| s.largest(prefix, n))?;
+        let mut all: Vec<JValue> = each.into_iter().flatten().collect();
         all.sort_by(|a, b| {
             fairdb_db::sizes::stored_total(b)
                 .cmp(&fairdb_db::sizes::stored_total(a))
@@ -550,13 +576,9 @@ impl Db {
             g.1.push(d);
         }
         let mut out: Vec<Option<Result<Rev, Error>>> = (0..n).map(|_| None).collect();
-        for (s, (idx, docs)) in groups.into_iter().enumerate() {
-            if docs.is_empty() {
-                continue;
-            }
-            for (i, r) in idx.into_iter().zip(self.shards[s].update_docs_with(docs, opts, v)?) {
-                out[i] = Some(r);
-            }
+        // (each has a commit to wait for)
+        for (i, r) in self.groups(groups, Cost::Wait, |s, docs| s.update_docs_with(docs, opts, v))? {
+            out[i] = Some(r);
         }
         Ok(out.into_iter().map(|r| r.expect("every document answered")).collect())
     }
@@ -573,13 +595,8 @@ impl Db {
             g.1.push(r.clone());
         }
         let mut out = vec![Vec::new(); reqs.len()];
-        for (s, (idx, rs)) in groups.into_iter().enumerate() {
-            if rs.is_empty() {
-                continue;
-            }
-            for (i, r) in idx.into_iter().zip(self.shards[s].purge(&rs)?) {
-                out[i] = r;
-            }
+        for (i, r) in self.groups(groups, Cost::Wait, |s, rs| s.purge(&rs))? {
+            out[i] = r;
         }
         Ok(out)
     }
@@ -634,8 +651,7 @@ impl Db {
             doc_count: 0,
             doc_del_count: 0,
         };
-        for d in &self.shards {
-            let i = d.info()?;
+        for i in self.each_shard(Cost::Small, Range::info)? {
             out.update_seq += i.update_seq;
             out.doc_count += i.doc_count;
             out.doc_del_count += i.doc_del_count;
@@ -645,18 +661,13 @@ impl Db {
 
     /// Each range's update sequence (tagged with the copy it is of).
     pub fn seq(&self) -> Result<SeqVec, Error> {
-        Ok(SeqVec(self.shards.iter().map(Range::seq).collect::<Result<_, _>>()?))
+        Ok(SeqVec(self.each_shard(Cost::Small, Range::seq)?))
     }
 
     /// Where a feed of the changes from `time` (seconds since 1970) starts, per shard
     /// (`fabric:time_seq_since/2`).
     pub fn time_seq_since(&self, time: u64) -> Result<SeqVec, Error> {
-        Ok(SeqVec(
-            self.shards
-                .iter()
-                .map(|r| r.time_seq_since(time))
-                .collect::<Result<_, _>>()?,
-        ))
+        Ok(SeqVec(self.each_shard(Cost::Small, |r| r.time_seq_since(time))?))
     }
 
     /// Forgets every shard's time histogram.
@@ -667,8 +678,7 @@ impl Db {
     /// Bytes in use and free, summed.
     pub fn space(&self) -> Result<(u64, u64), Error> {
         let mut out = (0, 0);
-        for d in &self.shards {
-            let (a, b) = d.space()?;
+        for (a, b) in self.each_shard(Cost::Small, Range::space)? {
             out.0 += a;
             out.1 += b;
         }
@@ -676,7 +686,7 @@ impl Db {
     }
 
     pub fn purge_seq(&self) -> Result<u64, Error> {
-        self.shards.iter().map(Range::purge_seq).sum()
+        Ok(self.each_shard(Cost::Small, Range::purge_seq)?.into_iter().sum())
     }
 
     /// Every shard's purges since `since` (of each), the shards' in turn.
@@ -699,11 +709,11 @@ impl Db {
             limit: q.limit.map(|l| l.saturating_add(q.skip)),
             ..q.clone()
         };
-        let parts = self
-            .shards
-            .iter()
-            .map(|d| d.all_docs(&per))
-            .collect::<Result<Vec<_>, _>>()?;
+        let docs = match self.shards[0].copies() {
+            [Shard::Local(d)] => d.info()?.doc_count * self.q() as u64,
+            _ => u64::MAX,
+        };
+        let parts = self.each_shard(rows_cost(per.limit, docs), |d| d.all_docs(&per))?;
         Ok(merge_rows(parts, q.descending, q.skip, q.limit))
     }
 
@@ -723,11 +733,7 @@ impl Db {
             limit: q.limit.map(|l| l.saturating_add(q.skip)),
             ..q.clone()
         };
-        let parts = self
-            .shards
-            .iter()
-            .map(|d| d.local_docs(&per))
-            .collect::<Result<Vec<_>, _>>()?;
+        let parts = self.each_shard(Cost::Small, |d| d.local_docs(&per))?;
         Ok(merge_rows(parts, q.descending, q.skip, q.limit))
     }
 
@@ -744,8 +750,11 @@ impl Db {
         }
         let mut rows: Vec<Option<DocRow>> = (0..keys.len()).map(|_| None).collect();
         let mut total_rows = 0;
-        for (s, (idx, ks)) in groups.into_iter().enumerate() {
-            let part = self.shards[s].all_docs_keys_with(&ks, include_docs, o)?;
+        let groups: Vec<_> = groups.into_iter().enumerate().collect();
+        let parts = fan::each(groups, self.cost(Cost::Small), |(s, (idx, ks))| {
+            Ok::<_, Error>((idx, self.shards[s].all_docs_keys_with(&ks, include_docs, o)?))
+        })?;
+        for (idx, part) in parts {
             total_rows += part.total_rows;
             for (i, r) in idx.into_iter().zip(part.rows) {
                 rows[i] = Some(r);
@@ -758,9 +767,9 @@ impl Db {
         })
     }
 
-    /// The live documents in id order (or reverse), raw: each shard read in chunks, merged.
-    /// [`fairdb_db::Database::scan_docs_raw_par`] on a database of one shard; on several,
-    /// the merged scan with `eval` run in turn.
+    /// The live documents in id order (or reverse), each put through `eval` (on several
+    /// threads) and handed to `sink` until it returns false
+    /// ([`fairdb_db::Database::scan_docs_raw_par`]); of several shards merged.
     pub fn scan_docs_raw_par<T: Send>(
         &self,
         start: Option<&str>,
@@ -772,12 +781,19 @@ impl Db {
         if let Some(d) = self.single_shard() {
             return d.scan_docs_raw_par(start, end, descending, eval, sink);
         }
-        self.scan_docs_raw(start, end, descending, &mut |id, rev, f| {
-            let r = eval(&id, &rev, f);
-            sink(id, rev, r)
-        })
+        let read = |s: &Range, from: Option<&str>, n: usize| {
+            let mut got = Vec::with_capacity(n);
+            s.scan_docs_raw_par(from.or(start), end, descending, eval, &mut |id, rev, t| {
+                got.push((id, rev, t));
+                got.len() < n
+            })?;
+            Ok(got)
+        };
+        self.merged_scan(descending, &read, sink)
     }
 
+    /// The live documents in id order (or reverse), raw, until `f` returns false; of several
+    /// shards merged.
     pub fn scan_docs_raw(
         &self,
         start: Option<&str>,
@@ -788,52 +804,73 @@ impl Db {
         if let Some(d) = self.single_shard() {
             return d.scan_docs_raw(start, end, descending, f);
         }
-        const CHUNK: usize = 256;
-        struct Cursor {
-            buf: std::collections::VecDeque<(String, Rev, fairdb_db::RawFields<'static>)>,
-            /// The id to go on after (exclusive), once a chunk was read.
-            after: Option<String>,
+        let read = |s: &Range, from: Option<&str>, n: usize| {
+            let mut got = Vec::with_capacity(n);
+            s.scan_docs_raw(from.or(start), end, descending, &mut |id, rev, b| {
+                got.push((id, rev, b.clone_owned()));
+                got.len() < n
+            })?;
+            Ok(got)
+        };
+        self.merged_scan(descending, &read, &mut |id, rev, b| f(id, rev, &b))
+    }
+
+    /// Merges the shards' documents in id order. `read(shard, from, n)` gives `n` of a
+    /// shard's, or all there are, from an id on (`None`: from the start): a few first, then
+    /// more each time, of all shards that run low at once.
+    fn merged_scan<T: Send>(
+        &self,
+        descending: bool,
+        read: &(dyn Fn(&Range, Option<&str>, usize) -> Result<Vec<(String, Rev, T)>, Error> + Sync),
+        sink: &mut dyn FnMut(String, Rev, T) -> bool,
+    ) -> Result<(), Error> {
+        struct Cursor<T> {
+            buf: std::collections::VecDeque<(String, Rev, T)>,
+            /// The last id read: where to go on.
+            last: Option<String>,
             done: bool,
         }
-        let mut cursors: Vec<Cursor> = (0..self.q())
+        let mut cursors: Vec<Cursor<T>> = (0..self.q())
             .map(|_| Cursor {
                 buf: Default::default(),
-                after: None,
+                last: None,
                 done: false,
             })
             .collect();
-        let fill = |s: usize, c: &mut Cursor| -> Result<(), Error> {
-            if c.done || !c.buf.is_empty() {
-                return Ok(());
-            }
-            let from = c.after.clone();
-            let mut n = 0;
-            let mut got = Vec::new();
-            self.shards[s].scan_docs_raw(from.as_deref().or(start), end, descending, &mut |id, rev, b| {
-                if from.as_deref() == Some(id.as_str()) {
-                    return true;
-                }
-                got.push((id, rev, b.clone_owned()));
-                n += 1;
-                n < CHUNK
-            })?;
-            if got.len() < CHUNK {
-                c.done = true;
-            }
-            c.after = got.last().map(|g| g.0.clone()).or(c.after.take());
-            c.buf.extend(got);
-            Ok(())
-        };
+        // (a scan of a shard goes in runs of 16, 32, 64... documents: these are whole runs)
+        let (mut run, mut n) = (16, 16);
         loop {
-            for (s, c) in cursors.iter_mut().enumerate() {
-                fill(s, c)?;
+            if cursors.iter().any(|c| c.buf.is_empty() && !c.done) {
+                let low: Vec<(&Range, &mut Cursor<T>)> = self
+                    .shards
+                    .iter()
+                    .zip(&mut cursors)
+                    .filter(|(_, c)| !c.done && c.buf.len() <= n / 4)
+                    .collect();
+                fan::each(low, self.cost(Cost::Small), |(shard, c)| {
+                    let mut got = read(shard, c.last.as_deref(), n)?;
+                    c.done = got.len() < n;
+                    // the document to go on after comes first again (unless it is gone)
+                    if got.first().is_some_and(|g| Some(&g.0) == c.last.as_ref()) {
+                        got.remove(0);
+                    }
+                    if let Some(g) = got.last() {
+                        c.last = Some(g.0.clone());
+                    }
+                    c.buf.extend(got);
+                    Ok::<_, Error>(())
+                })?;
+                if n < 1000 {
+                    run *= 2;
+                    n += run;
+                }
+                continue;
             }
-            let next = cursors
-                .iter()
-                .enumerate()
-                .filter_map(|(s, c)| c.buf.front().map(|x| (s, x.0.clone())))
+            let heads = cursors.iter().enumerate();
+            let next = heads
+                .filter_map(|(s, c)| c.buf.front().map(|x| (s, x.0.as_bytes())))
                 .min_by(|a, b| {
-                    let o = a.1.as_bytes().cmp(b.1.as_bytes());
+                    let o = a.1.cmp(b.1);
                     if descending {
                         o.reverse()
                     } else {
@@ -841,8 +878,8 @@ impl Db {
                     }
                 });
             let Some((s, _)) = next else { return Ok(()) };
-            let (id, rev, b) = cursors[s].buf.pop_front().expect("front");
-            if !f(id, rev, &b) {
+            let (id, rev, t) = cursors[s].buf.pop_front().expect("a head");
+            if !sink(id, rev, t) {
                 return Ok(());
             }
         }
@@ -905,11 +942,18 @@ impl Db {
 
     /// Changes after `seq`, summed over the shards.
     pub fn pending_changes(&self, seq: &SeqVec) -> Result<u64, Error> {
-        let mut n = 0;
-        for (d, s) in self.shards.iter().zip(&seq.0) {
-            n += d.pending_changes(*s)?;
-        }
-        Ok(n)
+        let each = self.shards.iter().zip(&seq.0).collect();
+        let n = fan::each(each, self.cost(Cost::Small), |(d, s)| d.pending_changes(*s))?;
+        Ok(n.into_iter().sum())
+    }
+}
+
+/// What a listing costs, by its limit and how many rows there are.
+pub fn rows_cost(limit: Option<u64>, rows: u64) -> Cost {
+    if limit.unwrap_or(u64::MAX).min(rows) >= 2000 {
+        Cost::Large
+    } else {
+        Cost::Small
     }
 }
 

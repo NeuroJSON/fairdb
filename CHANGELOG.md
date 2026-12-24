@@ -52,6 +52,10 @@ see the README's [Upgrades](README.md#upgrades) for what a version promises abou
 
 ### Added
 
+- The shards of a database (`q` over 1) are written and asked at once: on 8 shards, bulk
+  writes are about 3 times as fast with many clients, and an index is built 2 to 4 times as
+  fast. Reads help each other only while processors are idle. In a cluster, the copies of a
+  shard are written at once too.
 - An audit trail: logins and those refused, and who changed users, settings, `_security`,
   design documents and replications, or made, deleted, purged, backed up and restored
   databases, in the log and in `[log] audit_file` (JSON lines).

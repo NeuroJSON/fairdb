@@ -12,6 +12,7 @@ use std::time::Instant;
 
 use axum::http::Method;
 use fairdb_db::OpenOptions;
+use fairdb_fabric::{fan, Cost};
 use fairdb_jvalue::{JValue, Object};
 use fairdb_search::analyzer::Flavor;
 use fairdb_search::engine::{Engine, SearchDef};
@@ -75,8 +76,9 @@ fn def_of(h: &DbHandle, ddoc: &str, name: &str, flavor: Flavor) -> Result<Arc<Se
 
 /// The index of each local shard, brought up to date unless `update` is false.
 fn engines(h: &DbHandle, def: &SearchDef, update: bool) -> Result<(Vec<Arc<Engine>>, u64), ApiError> {
-    let mut out = Vec::new();
     let t0 = Instant::now();
+    let mut files = Vec::new();
+    let mut cost = Cost::Small;
     for r in h.db.shards() {
         let d = r
             .copies()
@@ -84,11 +86,18 @@ fn engines(h: &DbHandle, def: &SearchDef, update: bool) -> Result<(Vec<Arc<Engin
             .find_map(|c| c.local())
             .ok_or_else(|| ApiError::new(501, "not_implemented", "search over shards of other nodes"))?;
         let e = Engine::open(d, def).map_err(search_error)?;
+        // much to index: the shards at once
+        if update && d.pending_changes(e.meta().seq).is_ok_and(|n| n > 100) {
+            cost = Cost::Large;
+        }
+        files.push((d, e));
+    }
+    let out = fan::each(files, cost, |(d, e)| {
         if update {
             e.update(d).map_err(search_error)?;
         }
-        out.push(e);
-    }
+        Ok::<_, ApiError>(e)
+    })?;
     Ok((out, t0.elapsed().as_micros().max(1) as u64))
 }
 
@@ -419,10 +428,10 @@ pub(crate) fn run_search(
     if !update && engines.iter().all(|e| !e.built()) {
         return Err(ApiError::not_found(format!("index {} has not been built", def.name)));
     }
-    let mut parts = Vec::new();
-    for e in &engines {
-        parts.push(search::run(e, r).map_err(search_error)?);
-    }
+    let cost = fairdb_fabric::rows_cost(Some(r.limit as u64), u64::MAX);
+    let parts = fan::each(engines.iter().collect(), cost, |e: &Arc<Engine>| {
+        search::run(e, r).map_err(search_error)
+    })?;
     let merged = match engines.first() {
         Some(e) => search::merge(parts, r, e).map_err(search_error)?,
         None => search::Partial::default(),

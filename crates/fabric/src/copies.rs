@@ -21,6 +21,7 @@ use fairdb_db::{
 use fairdb_jvalue::{JValue, Object};
 use fairdb_revtree::Rev;
 
+use crate::fan::Cost;
 use crate::remote::Shard;
 use crate::wire::R;
 
@@ -105,9 +106,10 @@ impl Range {
         Err(last.expect("a range has a copy"))
     }
 
-    /// Every copy's answer; "unavailable" when no copy answered.
-    fn write<T>(&self, mut f: impl FnMut(&Shard) -> R<T>) -> R<Vec<R<T>>> {
-        let all: Vec<R<T>> = self.copies.iter().map(&mut f).collect();
+    /// Every copy's answer (asked at once); "unavailable" when no copy answered.
+    fn write<T: Send>(&self, f: impl Fn(&Shard) -> R<T> + Sync) -> R<Vec<R<T>>> {
+        let answer = |c: &Shard| Ok::<_, std::convert::Infallible>(f(c));
+        let Ok(all) = crate::fan::each(self.copies.iter().collect(), Cost::Wait, answer);
         if all.iter().all(|r| matches!(r, Err(e) if unavailable(e))) {
             return Err(all.into_iter().find_map(Result::err).expect("a copy"));
         }

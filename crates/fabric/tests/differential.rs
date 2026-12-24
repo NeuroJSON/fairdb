@@ -364,3 +364,74 @@ fn feeds_resume_with_writes_between_pages() {
     assert_eq!(db.pending_changes(&since).unwrap(), 0);
     assert_eq!(since.sum(), db.info().unwrap().update_seq);
 }
+
+/// Scans long enough to go in many runs, stopped anywhere, over ids that are not spread
+/// evenly, the same on one shard, several, and shards elsewhere.
+#[test]
+fn long_scans_merge_as_one() {
+    let dbs = [Db::in_memory("d", 1).unwrap(), Db::in_memory("d", 5).unwrap(), mixed(3)];
+    let docs: Vec<Doc> = (0..3000u64)
+        .map(|i| {
+            let id = format!("{:x}", i.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (i % 40));
+            let v = serde_json::json!({"_id": id, "n": i});
+            Doc::from_json(v.into()).unwrap()
+        })
+        .collect();
+    for db in &dbs {
+        db.update_docs(docs.clone(), UpdateOptions::default()).unwrap();
+    }
+    type Found = Vec<(String, String, Option<i64>)>;
+    let n_of = |f: &fairdb_db::RawFields<'_>| {
+        let v = f.get_path(&[fairdb_bjdata::Step::Key("n")], &Default::default());
+        v.unwrap()
+            .and_then(|v| fairdb_fabric::wire::as_u64(&v))
+            .map(|n| n as i64)
+    };
+    let scan = |db: &Db, start: Option<&str>, end: Option<(&str, bool)>, desc: bool, stop: usize| -> [Found; 2] {
+        let (mut a, mut b): (Found, Found) = Default::default();
+        db.scan_docs_raw(start, end, desc, &mut |id, rev, f| {
+            a.push((id, rev.to_string(), n_of(f)));
+            a.len() < stop
+        })
+        .unwrap();
+        db.scan_docs_raw_par(start, end, desc, &|_, _, f| n_of(f), &mut |id, rev, n| {
+            b.push((id, rev.to_string(), n));
+            b.len() < stop
+        })
+        .unwrap();
+        [a, b]
+    };
+    for desc in [false, true] {
+        for (start, end) in [
+            (None, None),
+            (Some(if desc { "c" } else { "3" }), None),
+            (
+                Some(if desc { "f" } else { "1" }),
+                Some((if desc { "1" } else { "f" }, false)),
+            ),
+        ] {
+            for stop in [1, 15, 16, 17, 100, 700, 2999, usize::MAX] {
+                let [want, par] = scan(&dbs[0], start, end, desc, stop);
+                assert!(want == par && !want.is_empty());
+                for db in &dbs[1..] {
+                    let [a, b] = scan(db, start, end, desc, stop);
+                    assert!(a == want, "raw {start:?} {end:?} {desc} {stop}");
+                    assert!(b == want, "par {start:?} {end:?} {desc} {stop}");
+                }
+            }
+        }
+    }
+    // documents deleted as they are found: each found once all the same
+    let db = &dbs[1];
+    let mut seen = std::collections::HashSet::new();
+    db.scan_docs_raw(None, None, false, &mut |id, rev, _| {
+        assert!(seen.insert(id.clone()), "{id} twice");
+        let v = serde_json::json!({"_id": id, "_rev": rev.to_string(), "_deleted": true});
+        let done = db.update_docs(vec![Doc::from_json(v.into()).unwrap()], UpdateOptions::default());
+        assert!(done.unwrap()[0].is_ok());
+        true
+    })
+    .unwrap();
+    assert_eq!(db.info().unwrap().doc_count, 0);
+    assert_eq!(seen.len(), dbs[0].info().unwrap().doc_count as usize);
+}
