@@ -56,12 +56,21 @@ impl Crew {
 
     /// Up to `want` threads to help, as many as may be had.
     fn grow(&mut self, want: usize) {
-        let mut n = 0;
-        let _ = self.of.fetch_update(Ordering::AcqRel, Ordering::Acquire, |busy| {
-            n = want.min(self.most.saturating_sub(busy));
-            Some(busy + n)
-        });
-        self.helpers += n;
+        // (a loop: fetch_update is deprecated in newer Rust, its successor not in older)
+        let mut busy = self.of.load(Ordering::Acquire);
+        loop {
+            let n = want.min(self.most.saturating_sub(busy));
+            match self
+                .of
+                .compare_exchange_weak(busy, busy + n, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => {
+                    self.helpers += n;
+                    return;
+                }
+                Err(now) => busy = now,
+            }
+        }
     }
 }
 
