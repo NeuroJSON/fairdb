@@ -57,6 +57,10 @@ see the README's [Upgrades](README.md#upgrades) for what a version promises abou
 
 ### Added
 
+- Bulk writes are about 1.5 times as fast for new documents (1,000 at a time: 108,000 to
+  162,000 a second) and 1.4 times for updates: documents are encoded and their revision ids
+  made on several threads before the write lock is taken, without copies, and the revision
+  replaced is read only for a `validate_doc_update` function.
 - `/{db}/_auto_purge` and `[couch_auto_purge_plugin]`: deleted documents are purged once
   older than a time to live, for a database or for all; off by default, as in CouchDB.
 - A request for several ranges of an attachment is answered with them

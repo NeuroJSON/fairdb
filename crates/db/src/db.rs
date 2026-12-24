@@ -30,6 +30,7 @@ use md5::{Digest, Md5};
 
 use crate::atts::{self, Att, AttData, StoredAtt, StoredBody};
 use crate::doc::{validate_doc_id, Doc, Revs};
+use crate::fan::Cost;
 use crate::info::{put_varint, DocTree, FullDocInfo, Leaf, RevValue};
 use crate::Error;
 
@@ -225,6 +226,12 @@ impl Default for UpdateOptions {
 pub trait Validator: Sync {
     fn validate(&self, new: &Doc, old: Option<&Doc>) -> Result<(), Error>;
 
+    /// Whether [`Validator::validate`] looks at the revision replaced: else it is not read,
+    /// and `old` is `None`.
+    fn wants_old(&self) -> bool {
+        true
+    }
+
     /// The validator as data, for a shard on another node to rebuild and run inside its own
     /// write (`None`: it cannot be sent; `Null`: no validation).
     fn wire(&self) -> Option<fairdb_jvalue::JValue> {
@@ -238,6 +245,10 @@ pub struct NoValidation;
 impl Validator for NoValidation {
     fn validate(&self, _: &Doc, _: Option<&Doc>) -> Result<(), Error> {
         Ok(())
+    }
+
+    fn wants_old(&self) -> bool {
+        false
     }
 
     fn wire(&self) -> Option<fairdb_jvalue::JValue> {
@@ -407,8 +418,63 @@ struct Prepared {
     doc: Doc,
     /// Revision path after any new revision id (newest first).
     revs: Revs,
-    /// The body to store and its encoding, unless only the revision path is merged.
-    body: Option<(StoredBody, Vec<u8>)>,
+    /// The body to store and its encodings, unless only the revision path is merged.
+    body: Option<(StoredBody, Encoded)>,
+}
+
+/// A body's encodings.
+struct Encoded {
+    /// The uncompressed form, which the revision id hashes.
+    plain: Vec<u8>,
+    /// The stored form, where it is another.
+    packed: Option<Vec<u8>>,
+}
+
+/// What a document brings that needs no look at the database: made before the write
+/// transaction, on several threads for a large batch.
+struct Ready {
+    encoded: Encoded,
+    /// The new revision's id (an interactive edit's).
+    id: Option<RevId>,
+}
+
+/// A document of a batch, with its place there.
+type Given = (usize, Doc, Option<Ready>);
+
+impl Ready {
+    /// None for a document with attachments, or array data to be stored apart; and for one
+    /// that cannot be encoded, whose error is given in its turn.
+    fn of(doc: &Doc, new_edits: bool) -> Option<Ready> {
+        if !doc.atts.is_empty() || crate::jdata::has_arrays(&doc.body) {
+            return None;
+        }
+        let body = StoredBody {
+            fields: Object::new(),
+            atts: Vec::new(),
+        };
+        let plain = body.encode_plain_with(&doc.body).ok()?;
+        Some(Ready {
+            id: new_edits.then(|| new_rev_id(doc.deleted, doc.rev().as_ref(), &plain)),
+            encoded: Encoded {
+                packed: StoredBody::pack(&plain),
+                plain,
+            },
+        })
+    }
+
+    /// Of each document of a batch.
+    fn of_all(docs: &[Doc], new_edits: bool) -> Vec<Option<Ready>> {
+        // threads pay for a large batch at once, and for a small one of large documents
+        let cost = if docs.len() >= 200 { Cost::Large } else { Cost::Small };
+        let parts: Vec<&[Doc]> = docs.chunks(docs.len().div_ceil(8).max(1)).collect();
+        let one = |part: &[Doc]| -> Result<Vec<_>, std::convert::Infallible> {
+            Ok(part.iter().map(|d| Ready::of(d, new_edits)).collect())
+        };
+        match crate::fan::each(parts, cost, one) {
+            Ok(all) => all.into_iter().flatten().collect(),
+            Err(never) => match never {},
+        }
+    }
 }
 
 impl Database {
@@ -694,10 +760,12 @@ impl Database {
         opts: UpdateOptions,
         v: &dyn Validator,
     ) -> Result<Vec<Result<Rev, Error>>, Error> {
+        let ready = Ready::of_all(&docs, opts.new_edits);
         // concurrent calls share a transaction and its commit
-        let (results, design) = self
-            .batch
-            .run(|| Ok(self.store().write()?), |txn| self.apply_docs(txn, docs, opts, v))?;
+        let (results, design) = self.batch.run(
+            || Ok(self.store().write()?),
+            |txn| self.apply_docs(txn, docs, ready, opts, v),
+        )?;
         if design {
             self.design_changed();
         }
@@ -710,6 +778,7 @@ impl Database {
         &self,
         txn: &fairdb_storage::WriteTxn,
         docs: Vec<Doc>,
+        ready: Vec<Option<Ready>>,
         opts: UpdateOptions,
         v: &dyn Validator,
     ) -> Result<(Vec<Result<Rev, Error>>, bool), Error> {
@@ -725,8 +794,8 @@ impl Database {
         let partitioned = w.get(META, crate::partition::PARTITIONED)?.is_some();
         // group by id, in order of first appearance
         let mut order: Vec<String> = Vec::new();
-        let mut groups: HashMap<String, Vec<(usize, Doc)>> = HashMap::new();
-        for (i, mut doc) in docs.into_iter().enumerate() {
+        let mut groups: HashMap<String, Vec<Given>> = HashMap::new();
+        for (i, (mut doc, ready)) in docs.into_iter().zip(ready).enumerate() {
             // revisions past revs_limit would be stemmed right after the merge: leaving them
             // out first gives the same tree, and keeps a long history (thousands of
             // revisions, #4204) from becoming a path that deep, which the tree's recursive
@@ -762,7 +831,7 @@ impl Database {
             if !groups.contains_key(&doc.id) {
                 order.push(doc.id.clone());
             }
-            groups.entry(doc.id.clone()).or_default().push((i, doc));
+            groups.entry(doc.id.clone()).or_default().push((i, doc, ready));
         }
 
         // prepare against the stored trees
@@ -815,13 +884,13 @@ impl Database {
             let old = &old_infos[id];
             let new_seq = seq + 1;
             let mut info = old.clone();
-            let mut written: Vec<(Rev, StoredBody, Leaf)> = Vec::new();
+            let mut written: Vec<(Rev, StoredBody, Option<Encoded>, Leaf)> = Vec::new();
             // the earliest creation time a replicated revision brings
             let mut created_given: Option<u64> = None;
             // the documents of this id that were applied (refused together on an overflow)
             let mut applied: Vec<usize> = Vec::new();
             for p in prepared.remove(id).unwrap_or_default() {
-                let size = p.body.as_ref().map_or(0, |(_, b)| b.len() as u64);
+                let size = p.body.as_ref().map_or(0, |(_, e)| e.plain.len() as u64);
                 // a replicated revision keeps the times it was made with (FairDB's `_times`)
                 let given = if opts.new_edits { None } else { p.doc.times };
                 if let Some(c) = given.map(|t| t.created).filter(|&c| c != 0) {
@@ -837,7 +906,7 @@ impl Database {
                     replicated_merge(&info.tree, &p.revs, &leaf, p.body.is_none())
                         .map(|t| (t, p.revs.rev().expect("revs")))
                 } else {
-                    let bytes = p.body.as_ref().map_or(&[][..], |(_, b)| b.as_slice());
+                    let bytes = p.body.as_ref().map_or(&[][..], |(_, e)| e.plain.as_slice());
                     match interactive_merge(&info, &p.doc, &p.revs, &leaf, bytes) {
                         Ok(x) => Some(x),
                         Err(e) => {
@@ -849,16 +918,18 @@ impl Database {
                 match outcome {
                     Some((tree, rev)) => {
                         info.tree = tree;
-                        if let Some((mut b, _)) = p.body {
+                        if let Some((mut b, e)) = p.body {
+                            let mut encoded = Some(e);
                             // a re-created document's new attachments take its real revpos
-                            if rev.pos != p.revs.start {
+                            if rev.pos != p.revs.start && !b.atts.is_empty() {
+                                encoded = None;
                                 for a in &mut b.atts {
                                     if a.revpos == p.revs.start {
                                         a.revpos = rev.pos;
                                     }
                                 }
                             }
-                            written.push((rev.clone(), b, leaf));
+                            written.push((rev.clone(), b, encoded, leaf));
                         }
                         results[p.idx] = Some(Ok(rev));
                         applied.push(p.idx);
@@ -898,21 +969,25 @@ impl Database {
                     info.created = c;
                 }
             }
-            // bodies: the new revisions still in the tree, and none of those stemmed away
-            let (now, _) = keytree::get(
-                &info.tree,
-                &written
-                    .iter()
-                    .map(|(r, _, _)| (r.pos, r.id.clone()))
-                    .collect::<Vec<_>>(),
-            );
-            let kept: HashSet<(Option<Leaf>, u64, RevId)> = now
-                .into_iter()
-                .map(|(v, (pos, path))| (v.leaf().cloned(), pos, path[0].clone()))
-                .collect();
-            for (rev, body, leaf) in &written {
-                if kept.contains(&(Some(leaf.clone()), rev.pos, rev.id.clone())) {
-                    w.put(BODIES, &body_key(id, rev), &body.encode()?)?;
+            // bodies: the new revisions still in the tree, and none of those stemmed away (the
+            // first revision of a new document is always there)
+            let first = old.tree.is_empty() && written.len() == 1;
+            let kept: HashSet<(Option<Leaf>, u64, RevId)> = if first {
+                HashSet::new()
+            } else {
+                let revs: Vec<_> = written.iter().map(|(r, ..)| (r.pos, r.id.clone())).collect();
+                let (now, _) = keytree::get(&info.tree, &revs);
+                now.into_iter()
+                    .map(|(v, (pos, path))| (v.leaf().cloned(), pos, path[0].clone()))
+                    .collect()
+            };
+            for (rev, body, encoded, leaf) in &written {
+                if first || kept.contains(&(Some(leaf.clone()), rev.pos, rev.id.clone())) {
+                    let key = body_key(id, rev);
+                    match encoded {
+                        Some(e) => w.put(BODIES, &key, e.packed.as_ref().unwrap_or(&e.plain))?,
+                        None => w.put(BODIES, &key, &body.encode()?)?,
+                    }
                 }
             }
             // leaves that are leaves no more, their bodies kept until compaction: stale
@@ -934,15 +1009,22 @@ impl Database {
                 let Some(b) = w.get(BODIES, &body_key(id, &rev))? else {
                     continue;
                 };
-                let Ok(b) = StoredBody::decode(&b) else { continue };
-                let mut used: HashSet<fairdb_blobstore::BlobId> = b.atts.iter().map(|a| a.blob).collect();
-                crate::jdata::blob_refs(&JValue::Object(b.fields), &mut used);
+                let Ok((fields, atts)) = StoredBody::split(&b) else {
+                    continue;
+                };
+                let mut used: HashSet<fairdb_blobstore::BlobId> = atts.iter().map(|a| a.blob).collect();
+                if crate::jdata::may_have_refs(&fields) {
+                    let Ok(fields) = fairdb_bjdata::decode(&fields) else {
+                        continue;
+                    };
+                    crate::jdata::blob_refs(&fields, &mut used);
+                }
                 if used.is_empty() {
                     continue;
                 }
                 if kept.is_none() {
                     let mut blobs = HashSet::new();
-                    for (_, nb, _) in &written {
+                    for (_, nb, ..) in &written {
                         blobs.extend(nb.atts.iter().map(|a| a.blob));
                         crate::jdata::blob_refs(&JValue::Object(nb.fields.clone()), &mut blobs);
                     }
@@ -1605,26 +1687,39 @@ fn of_document(e: &Error) -> bool {
     e.is_document_error() || matches!(e, Error::Unavailable(_))
 }
 
-/// The stored body of a prepared document: its fields and its resolved attachments.
+/// The stored body of a prepared document: its fields (taken from it) and its resolved
+/// attachments. `encoded`: the encodings, made already for a document of fields alone.
 fn prepare_body(
     w: &mut dyn Write,
-    doc: &Doc,
+    doc: &mut Doc,
     skip: usize,
     new_revpos: Option<u64>,
     comp: &crate::atts::AttCompression,
-) -> Result<(StoredBody, Vec<u8>), Error> {
+    encoded: Option<Encoded>,
+) -> Result<(StoredBody, Encoded), Error> {
+    if let Some(e) = encoded {
+        let fields = std::mem::take(&mut doc.body);
+        return Ok((
+            StoredBody {
+                fields,
+                atts: Vec::new(),
+            },
+            e,
+        ));
+    }
     let disk = ancestor_atts(w, &doc.id, &doc.revs, skip, &doc.atts)?;
     let atts = atts::resolve(w, &doc.id, &doc.atts, disk.as_deref(), new_revpos, comp)?;
     // JData array payloads go to the blobstore; the body keeps references
-    let mut fields = JValue::Object(doc.body.clone());
+    let mut fields = JValue::Object(std::mem::take(&mut doc.body));
     crate::jdata::externalize(w, &mut fields)?;
     let JValue::Object(fields) = fields else {
         unreachable!("an object stays an object")
     };
     let body = StoredBody { fields, atts };
     // revision ids hash the plain form, so they do not depend on the compressor
-    let bytes = body.encode_plain()?;
-    Ok((body, bytes))
+    let plain = body.encode_plain()?;
+    let packed = StoredBody::pack(&plain);
+    Ok((body, Encoded { plain, packed }))
 }
 
 /// `prep_and_validate_updates` for interactive edits: conflicts against the stored tree,
@@ -1632,7 +1727,7 @@ fn prepare_body(
 fn prep_interactive(
     w: &mut dyn Write,
     old: Option<&FullDocInfo>,
-    group: Vec<(usize, Doc)>,
+    group: Vec<Given>,
     allow_conflict: bool,
     v: &dyn Validator,
     comp: &crate::atts::AttCompression,
@@ -1642,7 +1737,7 @@ fn prep_interactive(
         .map(|o| o.leaves().into_iter().map(|l| l.rev).collect())
         .unwrap_or_default();
     let mut out = Vec::new();
-    for (idx, doc) in group {
+    for (idx, mut doc, ready) in group {
         let ok = match (old, doc.rev()) {
             (None, None) => true,
             (None, Some(_)) => false,
@@ -1660,8 +1755,8 @@ fn prep_interactive(
             _ => None,
         };
         let old_doc = match prior {
-            Some((o, prev)) => read_rev(w, o, &prev)?.map(|(d, _)| d),
-            None => None,
+            Some((o, prev)) if v.wants_old() => read_rev(w, o, &prev)?.map(|(d, _)| d),
+            _ => None,
         };
         if let Err(e) = v.validate(&doc, old_doc.as_ref()) {
             results[idx] = Some(Err(e));
@@ -1669,7 +1764,8 @@ fn prep_interactive(
         }
         // stubs refer to the revision edited: the first of doc.revs
         let start = doc.revs.start + 1;
-        let (body, bytes) = match prepare_body(w, &doc, 0, Some(start), comp) {
+        let (encoded, id) = ready.map_or((None, None), |r| (Some(r.encoded), r.id));
+        let (body, encoded) = match prepare_body(w, &mut doc, 0, Some(start), comp, encoded) {
             Ok(b) => b,
             Err(e) if of_document(&e) => {
                 results[idx] = Some(Err(e));
@@ -1678,7 +1774,7 @@ fn prep_interactive(
             Err(e) => return Err(e),
         };
         let prev = doc.rev();
-        let id = new_rev_id(doc.deleted, prev.as_ref(), &bytes);
+        let id = id.unwrap_or_else(|| new_rev_id(doc.deleted, prev.as_ref(), &encoded.plain));
         let mut ids = vec![id];
         ids.extend(doc.revs.ids.iter().cloned());
         let revs = Revs { start, ids };
@@ -1686,7 +1782,7 @@ fn prep_interactive(
             idx,
             doc,
             revs,
-            body: Some((body, bytes)),
+            body: Some((body, encoded)),
         });
     }
     Ok(out)
@@ -1697,47 +1793,53 @@ fn prep_interactive(
 fn prep_replicated(
     w: &mut dyn Write,
     old: Option<&FullDocInfo>,
-    group: Vec<(usize, Doc)>,
+    group: Vec<Given>,
     v: &dyn Validator,
     comp: &crate::atts::AttCompression,
     results: &mut [Option<Result<Rev, Error>>],
 ) -> Result<Vec<Prepared>, Error> {
     let mut out = Vec::new();
     // stubs refer to the closest stored ancestor of the new revision
-    let mut with_body = |w: &mut dyn Write, idx: usize, doc: Doc, results: &mut [Option<Result<Rev, Error>>]| {
-        let old_doc = closest_ancestor(w, &doc)?;
-        if let Err(e) = v.validate(&doc, old_doc.as_ref()) {
-            results[idx] = Some(Err(e));
-            return Ok(());
-        }
-        match prepare_body(w, &doc, 1, None, comp) {
-            Ok(b) => {
-                let revs = doc.revs.clone();
-                out.push(Prepared {
-                    idx,
-                    doc,
-                    revs,
-                    body: Some(b),
-                });
-                Ok(())
-            }
-            Err(e) if of_document(&e) => {
+    let mut with_body =
+        |w: &mut dyn Write, (idx, mut doc, ready): Given, results: &mut [Option<Result<Rev, Error>>]| {
+            let old_doc = if v.wants_old() {
+                closest_ancestor(w, &doc)?
+            } else {
+                None
+            };
+            if let Err(e) = v.validate(&doc, old_doc.as_ref()) {
                 results[idx] = Some(Err(e));
-                Ok(())
+                return Ok(());
             }
-            Err(e) => Err(e),
-        }
-    };
+            let encoded = ready.map(|r| r.encoded);
+            match prepare_body(w, &mut doc, 1, None, comp, encoded) {
+                Ok(b) => {
+                    let revs = doc.revs.clone();
+                    out.push(Prepared {
+                        idx,
+                        doc,
+                        revs,
+                        body: Some(b),
+                    });
+                    Ok(())
+                }
+                Err(e) if of_document(&e) => {
+                    results[idx] = Some(Err(e));
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            }
+        };
     let Some(old) = old else {
-        for (idx, doc) in group {
-            with_body(w, idx, doc, results)?;
+        for given in group {
+            with_body(w, given, results)?;
         }
         return Ok(out);
     };
     let old_leaves: HashSet<Rev> = old.leaves().into_iter().map(|l| l.rev).collect();
     let paths: Vec<_> = group
         .iter()
-        .map(|(_, d)| {
+        .map(|(_, d, _)| {
             revs_to_path(
                 d.revs.start,
                 &d.revs.ids,
@@ -1752,10 +1854,10 @@ fn prep_replicated(
         .map(|(_, (pos, p))| Rev::new(pos, p[0].clone()))
         .collect();
     let mut revs_only = Vec::new();
-    for (idx, doc) in group {
+    for (idx, doc, ready) in group {
         let rev = doc.rev().expect("checked");
         if new_leaves.contains(&rev) && !old_leaves.contains(&rev) {
-            with_body(w, idx, doc, results)?;
+            with_body(w, (idx, doc, ready), results)?;
         } else if new_tree != old.tree {
             let revs = doc.revs.clone();
             revs_only.push(Prepared {

@@ -159,6 +159,10 @@ impl fairdb_db::Validator for Checked {
         self.0.validate(new, old)
     }
 
+    fn wants_old(&self) -> bool {
+        self.0.wants_old()
+    }
+
     /// Its parts, for the node of a shard to rebuild ([`validator_of`]).
     fn wire(&self) -> Option<JValue> {
         let v = &self.0;

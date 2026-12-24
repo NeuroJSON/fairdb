@@ -132,3 +132,76 @@ fn an_update_that_panics_writes_nothing_and_the_next_works() {
     assert!(db.doc_info("p").unwrap().is_none());
     assert_eq!(db.info().unwrap().doc_count, 1);
 }
+
+/// A large batch, encoded on several threads, stores what its documents stored one at a time
+/// do: revision ids, bodies (small, compressed, with array data apart, with an attachment),
+/// and an error only for the documents that have one.
+#[test]
+fn a_large_batch_is_as_single_writes() {
+    let make = |i: usize, rev: Option<&String>| {
+        let mut v = serde_json::json!({"_id": format!("d{i:04}"), "n": i, "x": [1.5, null, {"y": "z"}]});
+        match i % 7 {
+            1 => v["long"] = "lorem ipsum ".repeat(300 + i).into(),
+            2 => {
+                v["_attachments"] =
+                    serde_json::json!({"a.txt": {"content_type": "text/plain", "data": "aGVsbG8gd29ybGQ="}});
+            }
+            3 => {
+                v["a"] = serde_json::json!({"_ArrayType_": "uint8", "_ArraySize_": [600],
+                    "_ArrayZipData_": "QUJD".repeat(200)});
+            }
+            4 if rev.is_some() => v["_deleted"] = true.into(),
+            _ => {}
+        }
+        if let Some(r) = rev {
+            v["_rev"] = r.as_str().into();
+            v["again"] = true.into();
+        }
+        // of the second round only: a revision that is not there
+        if rev.is_some() && i.is_multiple_of(50) {
+            v["_rev"] = "1-00000000000000000000000000000000".into();
+        }
+        doc(v)
+    };
+    let (many, one) = (Database::in_memory("m").unwrap(), Database::in_memory("o").unwrap());
+    let n = 500;
+    let mut revs: Vec<String> = Vec::new();
+    for round in 0..2 {
+        let rev = |i: usize| (round > 0).then(|| &revs[i]);
+        let a = many
+            .update_docs((0..n).map(|i| make(i, rev(i))).collect(), Default::default())
+            .unwrap();
+        let b: Vec<_> = (0..n)
+            .map(|i| {
+                one.update_docs(vec![make(i, rev(i))], Default::default())
+                    .unwrap()
+                    .remove(0)
+            })
+            .collect();
+        assert_eq!(format!("{a:?}"), format!("{b:?}"));
+        for (i, r) in a.iter().enumerate() {
+            assert_eq!(r.is_err(), round > 0 && i.is_multiple_of(50), "{i}: {r:?}");
+        }
+        for i in (0..n).filter(|i| round == 0 || i % 7 != 4 || i.is_multiple_of(50)) {
+            let id = format!("d{i:04}");
+            let (x, y) = (many.get_doc(&id, None).unwrap(), one.get_doc(&id, None).unwrap());
+            assert_eq!((&x.body, &x.revs, &x.atts), (&y.body, &y.revs, &y.atts));
+            assert_eq!(x.body.get("n"), Some(&serde_json::json!(i).into()));
+        }
+        if round == 0 {
+            revs = a.into_iter().map(|r| r.unwrap().to_string()).collect();
+        }
+    }
+    // as replicated: the same documents, with their revisions
+    let copy = Database::in_memory("c").unwrap();
+    let opts = UpdateOptions {
+        new_edits: false,
+        ..Default::default()
+    };
+    let docs: Vec<Doc> = (0..n).filter(|i| i % 7 == 1).map(|i| make(i, Some(&revs[i]))).collect();
+    let kept: Vec<_> = copy.update_docs(docs.clone(), opts).unwrap();
+    assert!(kept.iter().all(Result::is_ok));
+    for d in docs {
+        assert_eq!(copy.get_doc(&d.id, None).unwrap().body, d.body);
+    }
+}

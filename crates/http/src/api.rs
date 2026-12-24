@@ -1538,8 +1538,8 @@ fn validate_att_names(d: &Doc) -> Result<(), ApiError> {
 }
 
 fn bulk_docs(couch: &Couch, h: &DbHandle, req: &Req) -> ApiResult {
-    let body = req.json_object()?;
-    let list = match body.get("docs") {
+    let mut body = req.json_object()?;
+    let list = match body.shift_remove("docs") {
         Some(JValue::Array(list)) => list,
         Some(_) => return Err(ApiError::bad_request("`docs` parameter must be an array.")),
         None => return Err(ApiError::bad_request("POST body must include `docs` parameter.")),
@@ -1571,7 +1571,7 @@ fn bulk_docs(couch: &Couch, h: &DbHandle, req: &Req) -> ApiResult {
     let mut docs = Vec::new();
     let mut slots: Vec<Result<usize, Doc>> = Vec::new();
     for d in list {
-        let mut d = Doc::from_json(d.clone())?;
+        let mut d = Doc::from_json(d)?;
         validate_att_names(&d)?;
         if d.id.is_empty() {
             if !new_edits {

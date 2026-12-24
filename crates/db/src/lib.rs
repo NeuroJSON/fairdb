@@ -6,6 +6,7 @@ pub mod atts;
 mod batch;
 mod db;
 pub mod doc;
+pub mod fan;
 mod held;
 pub mod info;
 pub mod jdata;

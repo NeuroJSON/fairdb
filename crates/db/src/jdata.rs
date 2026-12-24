@@ -63,6 +63,23 @@ fn is_jdata_array(o: &Object) -> bool {
         }
 }
 
+/// Whether [`externalize`] would look at anything in these fields.
+pub(crate) fn has_arrays(o: &Object) -> bool {
+    fn walk(v: &JValue) -> bool {
+        match v {
+            JValue::Object(o) => has_arrays(o),
+            JValue::Array(a) => a.iter().any(walk),
+            _ => false,
+        }
+    }
+    is_jdata_array(o) || o.values().any(walk)
+}
+
+/// Whether encoded fields may refer to blobs: references are only in array payloads.
+pub(crate) fn may_have_refs(fields: &[u8]) -> bool {
+    memchr::memmem::find(fields, b"_ArrayZipData_").is_some()
+}
+
 /// A payload string's bytes, when storing them apart reads back exactly.
 fn canonical(s: &str) -> Option<Vec<u8>> {
     let bytes = STANDARD.decode(s).ok()?;

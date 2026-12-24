@@ -309,6 +309,10 @@ impl Validator for DdocValidator {
         }
         Ok(())
     }
+
+    fn wants_old(&self) -> bool {
+        !(self.selectors.is_empty() && self.funcs.is_empty())
+    }
 }
 
 #[cfg(test)]

@@ -621,6 +621,7 @@ dependencies = [
  "fairdb-storage",
  "flate2",
  "md-5",
+ "memchr",
  "proptest",
  "rayon",
  "serde_json",

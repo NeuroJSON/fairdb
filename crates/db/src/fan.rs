@@ -1,4 +1,4 @@
-//! The same work on several shards, or copies of one, at once.
+//! The same work on several shards, copies of one, or parts of a batch, at once.
 //!
 //! Each piece runs on a thread of its own next to the caller's, when that pays: always for
 //! work that waits (a commit, another node: [`Cost::Wait`]); for work that computes, when it

@@ -698,6 +698,12 @@ shown −15% at 1 client, but that was disk-sync noise and did not repeat.
   of an older file are still in the B-tree, which is how files from before the log move to
   it); readers keep the generations their snapshot refers to until they end.
 
+- **Batches encoded before the lock** (`Ready` in `crates/db/src/db.rs`): what a document of
+  fields alone needs no look at the database for (its BJData, compressed form and revision
+  id) is made before the write transaction, on several threads for 200 documents or more. The
+  revision an edit replaces is read only when a validation function wants it. 1,000
+  documents a request, one client, same machine and day: 108k to 162k new documents a
+  second, 73k to 103k updates.
 - **JSON output** (`JValue::write_json`): the same bytes serde_json would produce, without
   building a `serde_json::Value` copy of every response.
 - **Lazy member access** (`fairdb_bjdata::get_path`), the JSON-Mmap idea of jdai applied to

@@ -17,7 +17,6 @@
 //! the same operations.
 
 pub mod copies;
-pub mod fan;
 pub mod remote;
 pub mod sync;
 pub mod wire;
@@ -33,7 +32,7 @@ use fairdb_jvalue::{JValue, Object};
 use fairdb_revtree::Rev;
 
 pub use copies::Range;
-pub use fan::Cost;
+pub use fairdb_db::fan::{self, Cost};
 pub use remote::{Loopback, Remote, Rpc, Shard};
 
 /// Where a document id falls in the hash space: `crc32` of the id (`mem3_hash:crc32/1`), or

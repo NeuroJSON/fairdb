@@ -68,6 +68,13 @@ pub fn encode_into(v: &JValue, o: &WriteOptions, out: &mut Vec<u8>) -> Result<()
     Writer { o, out }.any(v)
 }
 
+/// [`encode`] of an object that is not in a [`JValue`].
+pub fn encode_object(m: &fairdb_jvalue::Object, o: &WriteOptions) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    Writer { o, out: &mut out }.object(m)?;
+    Ok(out)
+}
+
 /// Appends an object key (length, then the bytes) as `encode` writes one.
 pub fn write_key(out: &mut Vec<u8>, s: &str) {
     Writer {
@@ -245,6 +252,16 @@ impl Writer<'_> {
         self.word(d.to_bits(), 8);
     }
 
+    fn object(&mut self, m: &fairdb_jvalue::Object) -> Result<(), Error> {
+        self.put(b'{');
+        for (k, v) in m {
+            self.key(k);
+            self.any(v)?;
+        }
+        self.put(b'}');
+        Ok(())
+    }
+
     fn any(&mut self, v: &JValue) -> Result<(), Error> {
         match v {
             JValue::Null => self.put(b'Z'),
@@ -262,14 +279,7 @@ impl Writer<'_> {
             }
             JValue::Str(s) => self.string(s),
             JValue::Array(items) => self.array(items)?,
-            JValue::Object(m) => {
-                self.put(b'{');
-                for (k, v) in m {
-                    self.key(k);
-                    self.any(v)?;
-                }
-                self.put(b'}');
-            }
+            JValue::Object(m) => self.object(m)?,
             JValue::NdArray(a) => self.ndarray(a)?,
             JValue::Ext { kind, bytes } => {
                 if *kind > i64::MAX as u64 {

@@ -8,7 +8,7 @@ pub use decode::{
     decode, decode_all, decode_at, decode_with, get_path, has_no_ext, object_members, skip, write_json_members,
     write_json_value, ReadOptions, Step,
 };
-pub use encode::{encode, encode_into, write_key, write_string, WriteOptions};
+pub use encode::{encode, encode_into, encode_object, write_key, write_string, WriteOptions};
 
 /// A malformed or unsupported document, with the byte offset where reading stopped.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

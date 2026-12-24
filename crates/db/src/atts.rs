@@ -675,9 +675,14 @@ impl StoredBody {
     /// body is 1 KiB or more and that saves at least a tenth.
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
         let plain = self.encode_plain()?;
+        Ok(StoredBody::pack(&plain).unwrap_or(plain))
+    }
+
+    /// The stored form of an uncompressed one, unless that is the same.
+    pub(crate) fn pack(plain: &[u8]) -> Option<Vec<u8>> {
         if plain.len() >= SEGMENTED_MIN {
-            if let Some(s) = segmented(&plain) {
-                return Ok(s);
+            if let Some(s) = segmented(plain) {
+                return Some(s);
             }
         }
         if plain.len() >= 1024 {
@@ -688,22 +693,24 @@ impl StoredBody {
                     out.push(if plain[0] == 4 { 5u8 } else { 3u8 });
                     put_varint(&mut out, (plain.len() - 1) as u64);
                     out.extend(z);
-                    return Ok(out);
+                    return Some(out);
                 }
             }
         }
-        Ok(plain)
+        None
     }
 
     /// The uncompressed form, which revision ids hash: version 2, or version 4 when an
     /// attachment is gzip-encoded (each attachment then ends with a flag byte, 1 for gzip, and
     /// the encoded length). Bodies without encoded attachments keep version 2's bytes.
     pub fn encode_plain(&self) -> Result<Vec<u8>, Error> {
-        let fields = fairdb_bjdata::encode(
-            &JValue::Object(self.fields.clone()),
-            &fairdb_bjdata::WriteOptions::storage(),
-        )
-        .map_err(|e| Error::Corrupt(e.to_string()))?;
+        self.encode_plain_with(&self.fields)
+    }
+
+    /// [`StoredBody::encode_plain`] with these fields.
+    pub(crate) fn encode_plain_with(&self, fields: &Object) -> Result<Vec<u8>, Error> {
+        let fields = fairdb_bjdata::encode_object(fields, &fairdb_bjdata::WriteOptions::storage())
+            .map_err(|e| Error::Corrupt(e.to_string()))?;
         let v4 = self.atts.iter().any(|a| a.gzip);
         let mut out = vec![if v4 { 4u8 } else { 2u8 }];
         put_varint(&mut out, fields.len() as u64);
