@@ -1418,9 +1418,20 @@ understands include:
 | `[cluster]` | `q`, `n`, `nodes`, `secret`, `sync_interval_ms` |
 | `[smoosh]`, `[smoosh.<channel>]` | automatic compaction (below) |
 | `[aggregate]` | `max_memory`: bytes or `N%` of the process's memory limit, 50% by default ([Aggregation](#aggregation)) |
+| `[fairdb]` | `cache_size` (page cache for all open database and view index files together, bytes or `N%`; an eighth of the process's memory, at most 1 GiB), `cache_size_per_file` (the most one file gets; 64 MiB) ([Page cache](#page-cache)), `usage_stats`, `usage_days` ([Usage counts](#usage-counts)), `cas` |
 | `[hooks]` | change hooks: `enabled`, `allowed_hosts`, `allow_private` (false), `timeout`, `secret.<name>` ([Change hooks](#change-hooks)) |
 | `[ssl]` | HTTPS: `enable`, `port`, `cert_file`, `key_file`, `cacert_file`, `verify_ssl_certificates`, `fail_if_no_peer_cert`, `tls_versions`; FairDB's `redirect_http` and `reload_interval` ([HTTPS](#https)) |
 | `[log]` | `level` |
+
+<a id="page-cache"></a>
+**Page cache.** All open files share `[fairdb] cache_size`. A file (a database, a shard, a view
+index) gets an eighth of what is left when it is opened, at most `cache_size_per_file` and at
+least 1 MiB, even once the budget is spent, and gives it back when it is closed; a change of
+the settings applies to files opened after it. Little is lost with a small share, as the
+operating system caches the files too: raise `cache_size_per_file` for one large database read
+at random. Documents and attachments stored in the value log (4,000 bytes or more) do not use
+this cache. `_stats` (`fairdb.page_cache`) and `_prometheus` (`fairdb_page_cache_*`) show the
+budget and what is given out.
 
 **Automatic compaction** runs by default, as CouchDB's smoosh does: a database whose file is
 more than twice its data in use (`ratio_dbs`), or has more than 512 MiB to give back

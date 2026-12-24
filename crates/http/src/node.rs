@@ -99,6 +99,28 @@ fn invalidate(couch: &Couch) {
     *couch.node_config.1.write().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
+/// A setting of this section changed.
+fn changed(couch: &Couch, section: &str) {
+    invalidate(couch);
+    if section == "fairdb" {
+        configure_cache(|k| setting(couch, "fairdb", k));
+    }
+}
+
+/// The page cache's budget, by `[fairdb] cache_size` (an eighth of the process's memory, at
+/// most 1 GiB) and `cache_size_per_file` (64 MiB), for the files opened from now on.
+pub(crate) fn configure_cache(get: impl Fn(&str) -> Option<String>) {
+    use fairdb_storage::cache;
+    let total = cache::DEFAULT_TOTAL as u64;
+    let total = process_memory_limit().map_or(total, |l| (l / 8).min(total));
+    let bytes =
+        |k: &str, default: u64| usize::try_from(memory_setting(get(k).as_deref(), default)).unwrap_or(usize::MAX);
+    cache::configure(
+        bytes("cache_size", total),
+        bytes("cache_size_per_file", cache::DEFAULT_PER_FILE as u64),
+    );
+}
+
 /// The current [`Hot`] settings.
 pub fn hot(couch: &Couch) -> Arc<Hot> {
     if let Some(h) = couch.node_config.1.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
@@ -310,7 +332,7 @@ fn config(couch: &Couch, path: &[&str], req: &Req) -> ApiResult {
                     .or_default()
                     .insert(key.to_string(), v.to_string())
             });
-            invalidate(couch);
+            changed(couch, sec);
             Ok(json(200, &s(old.unwrap_or_default())))
         }
         (Method::DELETE, [sec, key]) => {
@@ -318,7 +340,7 @@ fn config(couch: &Couch, path: &[&str], req: &Req) -> ApiResult {
             if old.is_some() {
                 persist(couch, Some(req), sec, key, None)?;
             }
-            invalidate(couch);
+            changed(couch, sec);
             match old {
                 Some(v) => Ok(json(200, &s(v))),
                 None => Err(ApiError::not_found("unknown_config_value")),

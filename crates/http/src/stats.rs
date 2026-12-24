@@ -134,7 +134,7 @@ fn count(n: u64) -> JValue {
     JValue::UInt(n)
 }
 
-/// `_stats`: `{"couchdb": {...}}` with each statistic's value, type and description.
+/// `_stats`: `{"couchdb": {...}}` (and FairDB's own under `fairdb`) with each statistic's value, type and description.
 pub fn to_json(couch: &Couch) -> JValue {
     let st = &couch.stats;
     let mut methods = Object::new();
@@ -176,7 +176,33 @@ pub fn to_json(couch: &Couch) -> JValue {
         ),
         ("n", JValue::UInt(h.n as u64)),
     ]);
-    obj(vec![(
+    let cache = fairdb_storage::cache::usage();
+    let fairdb = obj(vec![(
+        "page_cache",
+        obj(vec![
+            (
+                "size",
+                stat(
+                    count(cache.total as u64),
+                    "gauge",
+                    "bytes of page cache for all open files",
+                ),
+            ),
+            (
+                "granted",
+                stat(
+                    count(cache.granted as u64),
+                    "gauge",
+                    "bytes of page cache the open files may use",
+                ),
+            ),
+            (
+                "files",
+                stat(count(cache.files as u64), "gauge", "open files with a page cache"),
+            ),
+        ]),
+    )]);
+    let couchdb = (
         "couchdb",
         obj(vec![
             (
@@ -231,7 +257,8 @@ pub fn to_json(couch: &Couch) -> JValue {
                 ),
             ),
         ]),
-    )])
+    );
+    obj(vec![couchdb, ("fairdb", fairdb)])
 }
 
 /// `_prometheus`: the same statistics in Prometheus' text format, with CouchDB's names.
@@ -307,6 +334,18 @@ pub fn to_prometheus(couch: &Couch) -> String {
     let _ = writeln!(out, "couchdb_uptime_seconds {}", couch.uptime());
     head(&mut out, "dbs", "gauge", "number of databases");
     let _ = writeln!(out, "couchdb_dbs {}", couch.all_dbs().len());
+    // FairDB: the page cache's budget
+    let cache = fairdb_storage::cache::usage();
+    for (name, n, desc) in [
+        ("size_bytes", cache.total, "page cache for all open files"),
+        ("granted_bytes", cache.granted, "page cache the open files may use"),
+        ("files", cache.files, "open files with a page cache"),
+    ] {
+        let _ = write!(
+            out,
+            "\n# HELP fairdb_page_cache_{name} {desc}\n# TYPE fairdb_page_cache_{name} gauge\nfairdb_page_cache_{name} {n}\n"
+        );
+    }
     // FairDB: each database's usage counts
     let usage = crate::usage::all_db_totals(couch);
     if !usage.is_empty() {

@@ -18,6 +18,7 @@
 //! the values either way.
 
 mod blocks;
+pub mod cache;
 pub mod faults;
 mod log;
 pub use blocks::CountBlocks;
@@ -124,6 +125,8 @@ pub struct Store {
     idle: std::sync::Arc<std::sync::Mutex<Idle>>,
     group: std::sync::Arc<Group>,
     logs: std::sync::Arc<Logs>,
+    /// The file's part of the page cache budget (none in memory), given back with the store.
+    _share: Option<cache::Share>,
 }
 
 /// Group commit, as `couch_db_updater` gathers the updates waiting for it into one write: a
@@ -203,19 +206,30 @@ impl Store {
         let broken = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let backend = faults::Backend::open(path.as_ref(), broken.clone())
             .map_err(|e| redb::DatabaseError::Storage(redb::StorageError::Io(e)))?;
-        let db = redb::Database::builder().create_with_backend(backend)?;
+        let share = cache::share();
+        let db = redb::Database::builder()
+            .set_cache_size(share.bytes())
+            .create_with_backend(backend)?;
         let logs = Logs::open(Some(path.as_ref()), &db.begin_read()?)?;
-        Store::with(db, logs, broken)
+        Store::with(db, logs, broken, Some(share))
     }
 
     /// A database held in memory, gone when dropped.
     pub fn in_memory() -> Result<Store> {
-        let db = redb::Database::builder().create_with_backend(redb::backends::InMemoryBackend::new())?;
+        // its pages are in memory already: a cache would only hold them twice
+        let db = redb::Database::builder()
+            .set_cache_size(cache::MIN_SHARE)
+            .create_with_backend(redb::backends::InMemoryBackend::new())?;
         let logs = Logs::open(None, &db.begin_read()?)?;
-        Store::with(db, logs, Default::default())
+        Store::with(db, logs, Default::default(), None)
     }
 
-    fn with(db: redb::Database, logs: Logs, broken: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<Store> {
+    fn with(
+        db: redb::Database,
+        logs: Logs,
+        broken: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        share: Option<cache::Share>,
+    ) -> Result<Store> {
         let fresh = logs.fresh;
         let s = Store {
             unavailable: false,
@@ -226,6 +240,7 @@ impl Store {
                 ..Default::default()
             }),
             logs: std::sync::Arc::new(logs),
+            _share: share,
         };
         if fresh {
             // a new store: of the current layout, recorded as such

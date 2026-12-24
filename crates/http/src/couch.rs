@@ -284,6 +284,11 @@ impl Couch {
             std::fs::create_dir_all(dir)?;
             check_dir_format(dir)?;
         }
+        // before any file is opened
+        crate::node::configure_cache(|k| {
+            let set = config.ini.iter().rev().find(|(s, key, _)| s == "fairdb" && key == k);
+            set.map(|(_, _, v)| v.clone())
+        });
         let usage = crate::usage::Usage::new(config.data_dir.as_deref());
         // `[fairdb] usage_stats = false`: no usage counts
         let off = config

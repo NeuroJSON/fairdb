@@ -43,6 +43,10 @@ see the README's [Upgrades](README.md#upgrades) for what a version promises abou
 
 ### Added
 
+- `[fairdb] cache_size`: one budget for the page caches of all open database and view index
+  files (by default an eighth of the process's memory, at most 1 GiB); each could take 1 GiB
+  before. `cache_size_per_file` (64 MiB) is the most one file gets. `_stats` and
+  `_prometheus` show the budget and what is given out.
 - On-disk format versions: each database file records its layout (`fairdb_format` in
   `GET /{db}`), the data directory its own (`FAIRDB_FORMAT`), and search indexes theirs.
   A file or directory written by a newer release is refused with a clear message instead
