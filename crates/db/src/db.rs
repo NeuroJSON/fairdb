@@ -553,8 +553,8 @@ impl Database {
     /// `(active, free)`: bytes in use (the revisions that are leaves) and bytes compaction
     /// would give back.
     pub fn space(&self) -> Result<(u64, u64), Error> {
-        let (used, free) = self.store().space()?;
-        let stale = u64_be(self.store().read()?.get(META, STALE)?).min(used);
+        let (used, free, stale) = self.store().space_and(META, STALE)?;
+        let stale = u64_be(stale).min(used);
         Ok((used - stale, free + stale))
     }
 

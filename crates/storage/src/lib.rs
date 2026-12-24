@@ -347,12 +347,27 @@ impl Store {
     /// The bytes holding data (stored and metadata) and the free ones (fragmented). Briefly
     /// takes the write transaction.
     pub fn space(&self) -> Result<(u64, u64)> {
+        let (used, free, _) = self.space_of(None)?;
+        Ok((used, free))
+    }
+
+    /// [`Store::space`], and the value of a key (of a table without large values) as of the
+    /// same instant.
+    pub fn space_and(&self, t: Table, key: &[u8]) -> Result<(u64, u64, Option<Vec<u8>>)> {
+        self.space_of(Some((t, key)))
+    }
+
+    fn space_of(&self, key: Option<(Table, &[u8])>) -> Result<(u64, u64, Option<Vec<u8>>)> {
         let w = self.db.begin_write()?;
         let st = w.stats()?;
         let log = self.logs.state();
         let out = (
             st.stored_bytes() + st.metadata_bytes() + log.live,
             st.fragmented_bytes() + log.total().saturating_sub(log.live),
+            match key {
+                Some((t, k)) => w.open_table(t.def())?.get(k)?.map(|v| v.value().to_vec()),
+                None => None,
+            },
         );
         w.abort()?;
         Ok(out)

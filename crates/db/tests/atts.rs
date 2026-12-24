@@ -561,3 +561,43 @@ fn active_stays_right_when_a_revision_is_replaced_during_compaction() {
     assert!((300_000..400_000).contains(&active), "active {active}");
     assert!(file < 2 * active, "{file} for {active}");
 }
+
+/// What is in use is right at every step of a compaction: replaced data leaves with its
+/// count, in one transaction (a reader between two saw nothing in use, and a server killed
+/// there kept a count of data long gone).
+#[test]
+fn active_stays_right_while_compaction_runs() {
+    let db = Database::in_memory("t").unwrap();
+    let noise = |seed: u64, n: usize| -> Vec<u8> {
+        let mut x = seed | 1;
+        (0..n)
+            .map(|_| {
+                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                (x >> 56) as u8
+            })
+            .collect()
+    };
+    let mut rev = None;
+    for i in 0..12u64 {
+        let mut doc = json!({"_id": "d", "pad": STANDARD.encode(noise(2 * i + 100, 3000)), "_attachments": {"a": {
+            "content_type": "application/octet-stream",
+            "data": STANDARD.encode(noise(2 * i, 200_000))}}});
+        if let Some(r) = &rev {
+            doc["_rev"] = json!(r);
+        }
+        rev = Some(put(&db, doc).unwrap().to_string());
+    }
+    let mut seen = Vec::new();
+    db.compact_with(&mut |phase, done, total| {
+        // (with no transaction open: after a phase's last commit)
+        if ["revisions", "attachments"].contains(&phase) && done == total {
+            seen.push((phase.to_string(), db.sizes().unwrap().1));
+        }
+    })
+    .unwrap();
+    seen.push(("end".into(), db.sizes().unwrap().1));
+    assert!(seen.len() >= 3, "{seen:?}");
+    for (phase, active) in &seen {
+        assert!((190_000..400_000).contains(active), "{phase}: {seen:?}");
+    }
+}

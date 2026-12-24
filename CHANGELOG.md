@@ -27,6 +27,8 @@ see the README's [Upgrades](README.md#upgrades) for what a version promises abou
 
 ### Fixed
 
+- `sizes.active` of a database could read 0 for a moment while it was compacted, and too low
+  for long when the server was killed at that moment.
 - A search index whose update was cut short by a kill or a crash could refuse every later
   update (`FileAlreadyExists`), and with it every search, until it was deleted.
 - The memory a process may use, which several limits follow, is read from its own cgroup and

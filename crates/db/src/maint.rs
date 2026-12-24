@@ -100,6 +100,15 @@ fn new_uuid(id: &str, n: usize) -> String {
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Takes `n` off the count of stale bytes.
+fn less_stale(w: &mut fairdb_storage::WriteTxn, n: u64) -> Result<(), Error> {
+    if n > 0 {
+        let now = u64_be(w.get(META, crate::db::STALE)?);
+        w.put(META, crate::db::STALE, &now.saturating_sub(n).to_be_bytes())?;
+    }
+    Ok(())
+}
+
 impl Database {
     // ---- _local documents -------------------------------------------------------------------
 
@@ -438,16 +447,12 @@ impl Database {
         // swept; what goes stale meanwhile stays, still counted, for the next compaction (so
         // the revisions pruned are those of the same snapshot)
         let snap = self.store().read()?;
-        let stale = u64_be(snap.get(META, crate::db::STALE)?);
-        self.prune_revisions(snap, progress)?;
+        // (each transaction that removes data takes it off the count too: with a commit
+        // between the two, all would seem stale, and nothing in use)
+        let mut stale = u64_be(snap.get(META, crate::db::STALE)?);
+        self.prune_revisions(snap, &mut stale, progress)?;
         self.prune_purges()?;
-        self.sweep_blobs(progress)?;
-        if stale > 0 {
-            let mut w = self.store().write()?;
-            let now = u64_be(w.get(META, crate::db::STALE)?);
-            w.put(META, crate::db::STALE, &now.saturating_sub(stale).to_be_bytes())?;
-            w.commit()?;
-        }
+        self.sweep_blobs(stale, progress)?;
         self.resegment_bodies(progress)?;
         self.store()
             .compact_log(&[BODIES, fairdb_blobstore::CHUNKS], &mut |d, t| progress("log", d, t))?;
@@ -489,10 +494,12 @@ impl Database {
     }
 
     /// Drops the bodies of the revisions that were not leaves in the snapshot `r` (not those
-    /// that stopped being leaves since).
+    /// that stopped being leaves since), and takes them off the count of stale bytes, and off
+    /// `stale`, what is left of it to take off.
     fn prune_revisions(
         &self,
         r: fairdb_storage::ReadTxn,
+        stale: &mut u64,
         progress: &mut dyn FnMut(&str, u64, u64),
     ) -> Result<(), Error> {
         let mut changed: Vec<FullDocInfo> = Vec::new();
@@ -531,6 +538,7 @@ impl Database {
         // in runs, so that writers wait for one run at most
         for run in changed.chunks(1000) {
             let mut w = self.store().write()?;
+            let mut gone_bytes = 0u64;
             for then in run {
                 // the inner revisions of the snapshot, as the document is now (it may have
                 // changed since)
@@ -543,6 +551,7 @@ impl Database {
                 let Some(old) = load_info(&w, &then.id)? else { continue };
                 let tree = keytree::map(&old.tree, |pos, k, v, leaf| {
                     if !leaf && inner.contains(&Rev::new(pos, k.clone())) {
+                        gone_bytes += v.leaf().map_or(0, |l| l.size);
                         RevValue::Missing
                     } else {
                         v.clone()
@@ -554,17 +563,27 @@ impl Database {
                 let info = FullDocInfo { tree, ..old };
                 w.put(BY_ID, info.id.as_bytes(), &info.encode())?;
             }
+            let gone_bytes = gone_bytes.min(*stale);
+            less_stale(&mut w, gone_bytes)?;
             w.commit()?;
+            *stale -= gone_bytes;
         }
         Ok(())
     }
 
-    fn sweep_blobs(&self, progress: &mut dyn FnMut(&str, u64, u64)) -> Result<(), Error> {
+    /// Removes the attachment data and array tiles no stored revision uses, and takes `stale`
+    /// off the count of stale bytes.
+    fn sweep_blobs(&self, stale: u64, progress: &mut dyn FnMut(&str, u64, u64)) -> Result<(), Error> {
         // what the stored revisions use, as of a snapshot
         let (mut live, existing, seq) = {
             let r = self.store().read()?;
             let existing = fairdb_blobstore::ids(&r)?;
             if existing.is_empty() {
+                if stale > 0 {
+                    let mut w = self.store().write()?;
+                    less_stale(&mut w, stale)?;
+                    w.commit()?;
+                }
                 return Ok(());
             }
             let seq = u64_be(r.get(META, crate::db::UPDATE_SEQ)?);
@@ -621,6 +640,7 @@ impl Database {
         if !dead.is_empty() {
             fairdb_blobstore::remove(&mut w, &dead)?;
         }
+        less_stale(&mut w, stale)?;
         w.commit()?;
         progress("attachments", 1, 1);
         Ok(())
