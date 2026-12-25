@@ -60,9 +60,9 @@
 - **First release** — one server, written in Rust, that answers CouchDB 3's HTTP API and
   replication protocol: documents and revisions, attachments, `_changes`, views (JavaScript
   map/reduce), Mango (`_find`, `_index`), users and `_security`, validation functions, show,
-  list and update functions, the replicator and its scheduler, and clustering (shards, copies
-  on several nodes, shard moves and splits). CouchDB's own Elixir test suite passes in full
-  (572 of 572), as do PouchDB's suites; CouchDB 3 and FairDB replicate with each other both
+  list and update functions, partitioned databases, the replicator and its scheduler, and
+  clustering (shards, copies on several nodes, shard moves and splits). CouchDB's own Elixir
+  test suite passes in full (702 of 702), as do PouchDB's suites; CouchDB 3 and FairDB replicate with each other both
   ways; Fauxton, CouchDB's web interface, runs on it unchanged.
 - **BJData storage** — documents are stored as [BJData](https://neurojson.org/bjdata), the
   binary JSON of the NeuroJSON project, and documents can be written and read as BJData
@@ -77,6 +77,11 @@
   queries, 3.4 times the single-document writes and twice the bulk-write throughput; a volume stored the same way reads 2.6-3 times
   faster, and 100 times faster as BJData than as a JSON list on CouchDB. See
   [Performance](#performance).
+- **Safeguards for public servers** — HTTPS built in, login lockouts, limits on connections and
+  memory, an audit trail, and backups of the running server. See
+  [Running a server](#running-a-server).
+- **Large files in little memory** — attachments are stored, sent and replicated in pieces: a
+  1 GB upload peaks at about 170 MB for the whole server.
 - **Small files** — values compressed at rest, and large ones kept byte for byte in an
   append-only value log beside the B-tree: array data takes about two thirds of CouchDB's
   space.
@@ -365,6 +370,31 @@ Each starts the server on `http://127.0.0.1:5984/`. Open `http://127.0.0.1:5984/
 make the first server admin under "Setup" (it is saved in `local.ini` in the data
 directory); to serve other machines, set `bind_address` in the settings file and see
 [Running a server](#running-a-server).
+
+### Docker
+
+The image is built from the source tree (Fauxton included; x86_64 and arm64):
+
+```shell
+git clone https://github.com/NeuroJSON/fairdb.git && cd fairdb
+docker build -t fairdb -f packaging/docker/Dockerfile .
+docker run -d --name fairdb -p 127.0.0.1:5984:5984 -v fairdb-data:/var/lib/fairdb \
+    -e COUCHDB_USER=admin -e COUCHDB_PASSWORD=change-me fairdb
+```
+
+- **An admin is required**, as in CouchDB's image: the container does not start without one.
+  `COUCHDB_USER` and `COUCHDB_PASSWORD` make it (or `FAIRDB_ADMINS=name:password,...`, or
+  `[admins]` in a settings file, which keeps the password out of `docker inspect`).
+- **Data** is in `/var/lib/fairdb`: give it a volume, or it goes with the container. The server
+  runs as user 5984; for a directory of the host's, run it as that directory's owner
+  (`--user "$(id -u):$(id -g)" -v "$PWD/data:/var/lib/fairdb"`).
+- **Settings**: mount `.ini` files into `/etc/fairdb/local.d/` (read in order of name); options
+  after the image's name go to the server (`docker run ... fairdb --log`).
+- `-p 127.0.0.1:5984:5984` serves this machine only. Before `-p 5984:5984`, which serves the
+  network, see [HTTPS](#https) (port 6984).
+- **Backups**: a `[backup] dir` on a volume of its own (see [Backups](#backups)); a whole server
+  is restored into an empty volume with `docker run --rm -v fairdb-backups:/backup
+  -v fairdb-new:/var/lib/fairdb fairdb restore /backup/NAME --data /var/lib/fairdb`.
 
 ### From source
 
@@ -1732,6 +1762,9 @@ Not in a backup: the ini files given with `--config`, TLS certificates, and the 
   place where its layout changed (in the background, as compaction does). A file a newer
   release has upgraded may not open in an older one: back the data directory up before
   upgrading. Indexes may be built again after an upgrade.
+- That is tested: a data directory written by each release is kept in `fixtures/upgrade`, and
+  `cargo test` opens every one, compares its answers with those of the release that wrote it,
+  compacts it and writes to it.
 - Packages upgrade in place: install the new one over the old. The settings file and the
   data directory are kept.
 - Every database file records its layout version (`GET /{db}` reports it as
@@ -1986,6 +2019,10 @@ CI) kills the server at random moments while writers update documents (small and
 bodies, attachments, deletions), compactions run and indexes build. After each restart, every
 acknowledged write must be there, and `_all_docs`, `_changes`, a view, a Mango index and a
 text index must agree.
+
+The upgrade test (`crates/server/tests/upgrade.rs`) opens the data directories of earlier
+releases in `fixtures/upgrade`. Each release adds its own, made from the code to be tagged:
+`cargo test -p fairdb --test upgrade -- --ignored make_the_fixture`.
 
 The fault tests (`crates/db/tests/faults.rs`, `crates/views/tests/faults.rs`) make the disk
 fail on purpose (`fairdb_storage::faults`: writes, syncs, resizes and reads of chosen files,
